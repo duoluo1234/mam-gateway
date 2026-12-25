@@ -265,7 +265,7 @@
     <main class="main">
       <section class="card hero" id="s1">
         <h1>m@m Gateway v1.0.0 · 安装与使用说明书</h1>
-        <p>100% 开源全平台双核透明网关与智能 DNS 控制面板 — 深度整合 <b>MosDNS v5</b> + <b>Mihomo (Meta) / sing-box</b>，支持 PVE LXC、KVM 虚拟机、物理机与 Docker（<code>amd64</code> + <code>arm64</code>），无缝对接 OpenWrt、爱快与 RouterOS。</p>
+        <p>100% 开源全平台双核透明代理网关与智能 DNS 牵引控制面 — 深度解耦整合 <b>MosDNS v5</b> + <b>Mihomo (Meta) / sing-box</b>，支持 PVE LXC、KVM 虚拟机、物理机与 Docker（<code>amd64</code> + <code>arm64</code>），无缝对接 OpenWrt、爱快与 RouterOS。</p>
         <div class="pills">
           <span class="pill ok">100% 开源 · MIT 协议</span>
           <span class="pill acc">MosDNS v5 · 11 万 QPS</span>
@@ -281,7 +281,7 @@
 
       <section class="card" id="s2">
         <h2>2. 系统架构与流量路径</h2>
-        <p><code>m@m</code> 采用<b>「DNS 规则（第 1 道门）与 代理分流规则（第 2 道门）彻底解耦」</b>的现代旁路由架构，所有规则集启动即全量编译进内存前缀树/基数树，实现零磁盘 IO、纳秒级分流与零 DNS 泄漏。</p>
+        <p><code>m@m</code> 采用<b>「解析层 DNS 流量牵引（Traffic Steering）与 数据面代理选路（Data-Plane Routing）彻底解耦」</b>的现代旁路由架构，所有规则集启动即全量编译进内存前缀树/基数树，实现零磁盘 IO、纳秒级分流与零 DNS 泄漏。</p>
         <div class="shot" style="padding:16px">
           <svg viewBox="0 0 960 220" width="100%" style="display:block;max-width:960px;margin:0 auto">
             <defs>
@@ -295,7 +295,7 @@
 
             <path d="M168 110 L215 110" stroke="#56a5ff" stroke-width="2.5" marker-end="url(#arr)"/>
             <rect x="218" y="30" width="230" height="160" rx="16" fill="url(#g2)" stroke="rgba(52,211,153,.45)"/>
-            <text x="333" y="60" text-anchor="middle" fill="#34d399" font-size="15" font-weight="800">第 1 道门：MosDNS v5 (:53)</text>
+            <text x="333" y="60" text-anchor="middle" fill="#34d399" font-size="15" font-weight="800">解析层牵引：MosDNS v5 (:53)</text>
             <text x="333" y="84" text-anchor="middle" fill="#e2e8f0" font-size="12">7 套开源规则集 + 自学习库 + 广告/PCDN 拦截</text>
             <text x="333" y="106" text-anchor="middle" fill="#cbd5e1" font-size="11.5">• 国内/苹果/微软/Google CN → 国内直连</text>
             <text x="333" y="126" text-anchor="middle" fill="#cbd5e1" font-size="11.5">• 海外/未知域名 → Fake-IP 或境外加密 DoH</text>
@@ -310,7 +310,7 @@
             <text x="620" y="70" text-anchor="middle" fill="#cbd5e1" font-size="11.5">不绕行代理 · 满速直连 + HTTP/3</text>
 
             <rect x="518" y="112" width="205" height="90" rx="14" fill="url(#g1)" stroke="rgba(86,165,255,.5)"/>
-            <text x="620" y="140" text-anchor="middle" fill="#56a5ff" font-size="14" font-weight="800">第 2 道门：双代理内核</text>
+            <text x="620" y="140" text-anchor="middle" fill="#56a5ff" font-size="14" font-weight="800">数据面选路：双代理内核</text>
             <text x="620" y="162" text-anchor="middle" fill="#e2e8f0" font-size="12">Mihomo (Meta) / sing-box</text>
             <text x="620" y="184" text-anchor="middle" fill="#cbd5e1" font-size="11">TUN MTU 9000 + GSO · 分流选节点</text>
 
@@ -322,7 +322,7 @@
           </svg>
         </div>
         <div class="callout">
-          <b>为什么 DNS 规则和代理分流规则不会打架？</b> 两者不是互斥关系，而是前后两道接力：MosDNS 只决定「发国内真实 IP（直出）还是发 Fake-IP/境外 IP（进代理）」；代理内核只决定「进代理后的流量走哪个国家/节点」。若开启了微软/苹果国内直连，又希望个别子域名改走代理，只需把该子域名填入最高优先级的「强制代理」名单即可覆盖。
+          <b>解析层牵引与数据面选路的解耦协作：</b>两者并非互斥冲突，而是上下游分工——MosDNS 负责解析层流量牵引（决定下发国内真实 IP 直出，还是下发 Fake-IP / 境外真实 IP 牵引进入代理 TUN）；Mihomo / sing-box 负责数据面分流选路（决定进入代理后的连接分配至哪个地区策略组或节点）。若需覆盖某条国内直连规则，将目标域名加入最高优先级的「强制代理」名单即可。
         </div>
       </section>
 
@@ -330,15 +330,15 @@
         <h2>3. MosDNS v5 智能分流、上游与缓存控制</h2>
         <div class="grid3">
           <div class="tile">
-            <b>三种分流解析模式</b>
+            <b>三模式 DNS 流量牵引 (Traffic Steering)</b>
             <div class="muted">支持 <b>Fake-IP 极速 0 泄漏</b>、<b>Real-IP 零泄漏</b>，以及 <b>Real-IP 智能分流</b>（未知先查国外 0 泄漏，命中 CN IP 自动切国内 CDN）。</div>
           </div>
           <div class="tile">
-            <b>国内域名自学习 (Auto-Learn)</b>
+            <b>漏网国内域名自学习 (Auto-Learn CN)</b>
             <div class="muted">Real-IP 智能分流下查出国内 IP 的漏网域名自动收录至 <code>learned_cn.txt</code>，下次直接国内直连，零 QPS 损耗且支持手动删改。</div>
           </div>
           <div class="tile">
-            <b>按上游指定国家组/单节点</b>
+            <b>上游专属 SOCKS5 隧道隔离</b>
             <div class="muted">每条 DNS 上游均可独立选择「直连」「默认代理」或绑定任意国家策略组/单节点，后端自动热挂本地专属 SOCKS5 通道。</div>
           </div>
         </div>
@@ -376,7 +376,7 @@
             <div class="muted"><b>MosDNS v5</b>、<b>Mihomo (Meta)</b> 与 <b>sing-box（含 reF1nd）</b>均支持直连官方 GitHub Release 自动匹配架构（<code>amd64</code>/<code>arm64</code>/CPU 指令集）一键升级、本地上传与探活失败自动回滚。</div>
           </div>
           <div class="tile">
-            <b>零重载屏蔽代理 QUIC (UDP/443)</b>
+            <b>零重载 QUIC 快速降级 (Fast Fallback)</b>
             <div class="muted">独立开关动态增删内核 <code>iptables</code> 规则，开启后对代理域名的 UDP/443 秒回 ICMP 不可达（&lt;1ms 回退 TCP），切换过程<b>不重载代理内核、不断现有连接</b>。</div>
           </div>
         </div>
@@ -399,11 +399,11 @@
         <h2>7. ECMP 错峰快慢路、硬件自愈与 RFC 9636 时区引擎</h2>
         <div class="grid3">
           <div class="tile">
-            <b>ECMP 错峰快慢路加速</b>
+            <b>ECMP 多路径轻错峰竞速 (Staggered Racing)</b>
             <div class="muted">自动探测节点多路由分叉（快慢路断层），自动绑定本机真实出口 IPv4，多路轻错峰建连毫秒级锁死快路。</div>
           </div>
           <div class="tile">
-            <b>硬件/网络自愈引擎</b>
+            <b>全平台硬件与单臂 NAT 自愈引擎</b>
             <div class="muted">自动识别 LXC/KVM/Docker/物理机，一键落地 BBR+fq、GRO 优化、单臂 v4/v6 NAT、<code>Nice</code>/<code>GOMEMLIMIT</code> 防 OOM 与 5 分钟周期自愈。</div>
           </div>
           <div class="tile">
@@ -530,7 +530,7 @@ docker compose up -d</pre>
 ' +
           '# 2. 将 Fake-IP 网段 (198.18.0.0/15) 转发至 m@m
 ' +
-          '/ip route add dst-address=198.18.0.0/15 gateway=' + m + ' comment="m@m Fake-IP 网段转发"
+          '/ip route add dst-address=198.18.0.0/15 gateway=' + m + ' comment="m@m Fake-IP 网段牵引"
 ' +
           '# 3. 下发 DHCP 首选 DNS 为 m@m
 ' +
