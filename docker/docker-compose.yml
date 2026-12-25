@@ -1,0 +1,21 @@
+services:
+  mam-gateway:
+    image: mam-gateway:latest
+    container_name: mam-gateway
+    restart: unless-stopped
+    network_mode: host
+    privileged: true
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - TZ=Asia/Shanghai
+      - MAM_PORT=80
+    volumes:
+      - ./data/mosdns:/etc/mosdns
+      - ./data/mihomo:/etc/mihomo
+      - ./data/sing-box:/etc/sing-box
+      - ./data/wireguard:/etc/wireguard
+      - ./data/mam:/etc/mam

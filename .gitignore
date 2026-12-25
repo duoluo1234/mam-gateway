@@ -1,0 +1,15 @@
+# Compiled binaries & packaged release artifacts (attach to GitHub Releases instead)
+cores/
+dist/
+mam-panel
+mam-panel-*
+*.tar.gz
+*.zip
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+.vscode/
+.idea/

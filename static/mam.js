@@ -1,0 +1,7570 @@
+(function () {
+  if (window.__LDM_WIS_MOUNTED__) return;
+  window.__LDM_WIS_MOUNTED__ = true;
+
+  /* ==========================================================================
+   * 1. Preferences & Appearance Engine (LDM Liquid Glass)
+   * ========================================================================== */
+  var PREFS_KEY = 'mam.wis.prefs.v2';
+  var PALETTES = [
+    { id: 'apple-blue', name: '晴空蓝', desc: 'Apple 默认浅色 · 纯净清爽', dark: false, bg: '#f4f5f7', accent: '#0071e3' },
+    { id: 'apple-sprout', name: '萌芽绿', desc: '自然绿芽 · 清新克制', dark: false, bg: '#f3f6f4', accent: '#1f873a' },
+    { id: 'cream', name: '米白暖纸', desc: '经典暖白 · 柔和护眼', dark: false, bg: '#f4f3ea', accent: '#d99300' },
+    { id: 'apple-dark', name: '深空黑', desc: 'Apple 系统深色 · 夜间专注', dark: true, bg: '#0c0d10', accent: '#2f88ff' },
+    { id: 'obsidian-telemetry', name: '深空遥测台', desc: '精密仪器蓝黑 · 微明度阶梯 + 语义光带', dark: true, bg: '#070b14', accent: '#38bdf8' }
+  ];
+  var WALLPAPERS = [
+    { id: 'aurora', name: '极光幻彩', tone: 'dark' },
+    { id: 'titanium', name: '深空钛金', tone: 'dark' },
+    { id: 'telemetry', name: '深空遥测网格', tone: 'dark' },
+    { id: 'glacier', name: '冰川晨曦', tone: 'light' },
+    { id: 'solar', name: '流光暖阳', tone: 'light' }
+  ];
+
+  function loadPrefs() {
+    var def = {
+      palette: 'apple-blue',
+      material: 'glass',
+      wallpaper: 'aurora',
+      glassTone: 'dark',
+      blur: 18,
+      alpha: 34,
+      perfLite: false,
+      customWp: '',
+      layout: 'left',
+      width: 'wide',
+      collapsed: false,
+      collapsedManual: false,
+      brandName: 'm@m Gateway'
+    };
+    try {
+      var raw = localStorage.getItem(PREFS_KEY);
+      if (raw) return Object.assign(def, JSON.parse(raw));
+    } catch (e) {}
+    return def;
+  }
+  var prefs = loadPrefs();
+  function savePrefs() {
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (e) {}
+  }
+  function isMobileDrawerMode() {
+    var w = window.innerWidth || document.documentElement.clientWidth || 1280;
+    var h = window.innerHeight || document.documentElement.clientHeight || 800;
+    return w <= 820 || (w <= 1024 && h > w);
+  }
+  function isCompactDesktopMode() {
+    var w = window.innerWidth || document.documentElement.clientWidth || 1280;
+    return !isMobileDrawerMode() && w <= 1180;
+  }
+  var drawerOpen = false;
+  function setDrawerOpen(open) {
+    drawerOpen = !!open && isMobileDrawerMode();
+    document.documentElement.setAttribute('data-wis-drawer-open', drawerOpen ? '1' : '0');
+    var btn = document.getElementById('wis-collapse-btn');
+    if (btn) btn.setAttribute('aria-expanded', drawerOpen ? 'true' : 'false');
+  }
+  function syncResponsiveMode() {
+    var html = document.documentElement;
+    var mobile = isMobileDrawerMode();
+    html.setAttribute('data-wis-mobile', mobile ? '1' : '0');
+    if (!mobile && drawerOpen) setDrawerOpen(false);
+    var effectiveCollapsed = mobile ? false : (prefs.collapsedManual ? !!prefs.collapsed : (isCompactDesktopMode() || !!prefs.collapsed));
+    html.setAttribute('data-wis-collapsed', effectiveCollapsed ? '1' : '0');
+    var btn = document.getElementById('wis-collapse-btn');
+    if (btn && typeof ICONS !== 'undefined') {
+      btn.innerHTML = mobile ? ICONS.menu : ICONS.sidebar;
+      btn.title = mobile ? '展开/收起导航菜单' : '折叠/展开侧栏';
+      btn.setAttribute('aria-label', btn.title);
+      btn.setAttribute('aria-expanded', mobile ? (drawerOpen ? 'true' : 'false') : (effectiveCollapsed ? 'false' : 'true'));
+    }
+  }
+  function applyPrefs() {
+    var html = document.documentElement;
+    var isTel = prefs.material === 'telemetry';
+    var isGlass = prefs.material === 'glass';
+    var telLight = isTel && prefs.telTone === 'light';
+    var pal = isTel
+      ? (PALETTES.find(function (p) { return p.id === 'obsidian-telemetry'; }) || PALETTES[0])
+      : (PALETTES.find(function (p) { return p.id === prefs.palette; }) || PALETTES[0]);
+    var isDark = isTel ? !telLight : (isGlass ? (prefs.glassTone !== 'light') : pal.dark);
+    html.setAttribute('data-wis-palette', pal.id);
+    html.setAttribute('data-wis-material', isTel ? 'telemetry' : (isGlass ? 'glass' : 'solid'));
+    html.setAttribute('data-wis-wp', isTel ? 'telemetry' : (prefs.wallpaper || 'aurora'));
+    html.setAttribute('data-wis-glass', isDark ? 'dark' : 'light');
+    html.setAttribute('data-wis-tel-tone', telLight ? 'light' : 'dark');
+    html.setAttribute('data-wis-layout', prefs.layout === 'top' ? 'top' : 'left');
+    html.setAttribute('data-wis-width', prefs.width || 'wide');
+    html.setAttribute('data-wis-perf-lite', prefs.perfLite ? '1' : '0');
+    html.setAttribute('data-wis-tel-grid', prefs.telGrid === false ? '0' : '1');
+    html.setAttribute('data-wis-tel-compact', prefs.telCompact ? '1' : '0');
+    html.setAttribute('data-theme', isDark ? 'dark' : 'light');
+    syncResponsiveMode();
+    html.style.setProperty('--lg-blur', (Number(prefs.blur) || 18) + 'px');
+    html.style.setProperty('--lg-alpha', ((Number(prefs.alpha) || 34) / 100).toFixed(2));
+    var wpEl = document.getElementById('wis-wallpaper');
+    if (wpEl) {
+      if (isGlass && prefs.customWp) {
+        wpEl.style.backgroundImage = 'url("' + prefs.customWp + '")';
+        wpEl.style.backgroundSize = 'cover';
+      } else {
+        wpEl.style.backgroundImage = '';
+      }
+    }
+    document.querySelectorAll('.wis-brand-name').forEach(function (el) { el.textContent = prefs.brandName || 'm@m Gateway'; });
+    document.title = (prefs.brandName || 'm@m Gateway') + ' · 统一控制台';
+  }
+  applyPrefs();
+
+  /* ==========================================================================
+   * 2. Navigation & Route Map (6 Primary Modules × Secondary Pill Tabs)
+   * ========================================================================== */
+  var ICONS = {
+    overview: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>',
+    monitor: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+    outbound: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M2 12h20"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>',
+    inbounds: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/><path d="M9 21v-6a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v6"/></svg>',
+    rules: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M8 3H3v5"/><path d="M12 22v-8.3a4 4 0 0 0-1.172-2.872L3 3"/><path d="m15 9 6-6"/></svg>',
+    dns: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="6" rx="2"/><rect x="2" y="14" width="20" height="6" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg>',
+    settings: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+    search: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+    sun: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+    moon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+    palette: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>',
+    sidebar: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>',
+    menu: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>',
+    more: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>'
+  };
+
+  var NAV_ITEMS = [
+    {
+      id: 'overview', label: '概览', icon: ICONS.overview, defaultTab: 'main',
+      tabs: []
+    },
+    {
+      id: 'monitor', label: '监控', icon: ICONS.monitor, defaultTab: 'connections',
+      tabs: [
+        { id: 'connections', label: '实时连接', kind: 'custom' },
+        { id: 'clients', label: '内网客户端', kind: 'custom' },
+        { id: 'dns-logs', label: 'DNS 日志与拨测', kind: 'custom' },
+        { id: 'service-logs', label: '服务日志', kind: 'custom' }
+      ]
+    },
+    {
+      id: 'outbound', label: '出口', icon: ICONS.outbound, defaultTab: 'groups',
+      tabs: [
+        { id: 'groups', label: '节点组', kind: 'custom' },
+        { id: 'nodes', label: '节点与订阅', kind: 'custom' },
+        { id: 'ecmp', label: '⚡ ECMP 快路', kind: 'custom' }
+      ]
+    },
+    {
+      id: 'inbounds', label: '入站', icon: ICONS.inbounds, defaultTab: 'wg',
+      tabs: [
+        { id: 'wg', label: 'WireGuard 回家', kind: 'custom' },
+        { id: 'proxy', label: '代理入站', kind: 'custom' }
+      ]
+    },
+    {
+      id: 'rules', label: '规则', icon: ICONS.rules, defaultTab: 'proxy',
+      tabs: [
+        { id: 'proxy', label: '分流规则', kind: 'custom' },
+        { id: 'radar', label: '📡 分流雷达', kind: 'custom' },
+        { id: 'dns', label: 'DNS 规则与名单', kind: 'custom' }
+      ]
+    },
+    {
+      id: 'dns', label: 'DNS', icon: ICONS.dns, defaultTab: 'upstreams',
+      tabs: [
+        { id: 'upstreams', label: '上游与状态', kind: 'custom' },
+        { id: 'upstreams-health', label: '上游健康看板', kind: 'custom' },
+        { id: 'cache', label: '缓存与开关', kind: 'custom' }
+      ]
+    },
+    {
+      id: 'settings', label: '设置', icon: ICONS.settings, defaultTab: 'proxy',
+      tabs: [
+        { id: 'proxy', label: '代理与内核', kind: 'custom' },
+        { id: 'network', label: '网络优化', kind: 'custom' },
+        { id: 'snapshots', label: '配置快照', kind: 'custom' },
+        { id: 'upgrade', label: '面板更新', kind: 'custom' },
+        { id: 'panel', label: '面板与外观', kind: 'custom' },
+        { id: 'mcp', label: 'MCP 接入', kind: 'custom' },
+        { id: 'guide', label: '接入指南', kind: 'custom' }
+      ]
+    }
+  ];
+
+  var curSection = 'overview';
+  var curTab = 'main';
+  var pendingDryRunHost = '';
+  var pollTimer = null;
+  var connAutoTimer = null;
+  var connPrevSample = null;
+  var ovPrevSample = null;
+  var inlineDrawer = {};
+  var managedRulesDraft = null;
+  var presetRulesCache = [];
+  var ruleTargets = ['🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点', 'DIRECT', 'REJECT'];
+  var latestOverview = null;
+  var latestConns = null;
+  var panoPaused = false;
+  var panoFilter = 'all';
+  var ovDistDim = 'node';
+  var ovRankDim = 'domain';
+  var connViewPaused = false;
+  var connShowIP = false;
+  var connRegexMode = false;
+
+  /* ==========================================================================
+   * 3. Helpers
+   * ========================================================================== */
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+  function fmtTarget(t) {
+    if (t === 'DIRECT') return '国内直连';
+    if (t === 'REJECT') return '拒绝拦截';
+    return t || '-';
+  }
+  function fmtBytes(b) {
+    b = Number(b) || 0;
+    if (b < 1024) return b.toFixed(0) + ' B';
+    if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+    if (b < 1073741824) return (b / 1048576).toFixed(2) + ' MB';
+    return (b / 1073741824).toFixed(2) + ' GB';
+  }
+  function fmtUptime(sec) {
+    sec = Math.max(0, Math.floor(Number(sec) || 0));
+    var d = Math.floor(sec / 86400);
+    var h = Math.floor((sec % 86400) / 3600);
+    var m = Math.floor((sec % 3600) / 60);
+    if (d > 0) return d + ' 天 ' + h + ' 小时';
+    if (h > 0) return h + ' 小时 ' + m + ' 分钟';
+    return m + ' 分钟';
+  }
+  function toast(msg, isErr) {
+    var stack = document.getElementById('toast-stack');
+    if (!stack) {
+      stack = document.createElement('div');
+      stack.id = 'toast-stack';
+      stack.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:120;display:flex;flex-direction:column;gap:8px';
+      document.body.appendChild(stack);
+    }
+    var d = document.createElement('div');
+    d.style.cssText = 'padding:10px 14px;border-radius:12px;font-size:13px;font-weight:600;color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.22);background:' + (isErr ? '#e0484e' : '#1f9d55');
+    d.textContent = msg;
+    stack.appendChild(d);
+    setTimeout(function () { d.remove(); }, 2800);
+  }
+  async function api(path, opt) {
+    var r = await fetch('/api/mam' + path, opt || {});
+    var j = await r.json();
+    if (!r.ok && j && j.error) throw new Error(j.error);
+    return j;
+  }
+  async function dnsApi(path) {
+    var r = await fetch('/api/v1' + path);
+    if (!r.ok) return null;
+    return await r.json();
+  }
+  function copyText(txt) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(function () { toast('已复制到剪贴板'); }).catch(function () { fallbackCopy(txt); });
+    } else fallbackCopy(txt);
+  }
+  function fallbackCopy(txt) {
+    var ta = document.createElement('textarea');
+    ta.value = txt;
+    ta.style.cssText = 'position:fixed;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); toast('已复制到剪贴板'); } catch (e) { toast('复制失败', true); }
+    ta.remove();
+  }
+  function stopTimers() {
+    if (connAutoTimer) { clearInterval(connAutoTimer); connAutoTimer = null; }
+  }
+
+  /* ==========================================================================
+   * 4. Shell Mounting & Native MosDNS Bridge
+   * ========================================================================== */
+  function clickNativeNav(nativeId) {
+    var side = document.getElementById('side-nav');
+    if (side) {
+      var btn = side.querySelector('[data-route="' + nativeId + '"],[data-page="' + nativeId + '"],[data-view="' + nativeId + '"]');
+      if (btn) { btn.click(); return; }
+      var labelMap = { overview: '运行概览', logs: '查询日志', upstreams: 'DNS 管理', rules: '规则管理', management: '系统管理' };
+      var want = labelMap[nativeId];
+      if (want) {
+        var found = Array.from(side.querySelectorAll('button,a')).find(function (el) {
+          return (el.textContent || '').indexOf(want) !== -1;
+        });
+        if (found) { found.click(); return; }
+      }
+    }
+    if (window.location.hash !== '#' + nativeId) {
+      window.location.hash = '#' + nativeId;
+    }
+  }
+
+  function findSection(id) {
+    return NAV_ITEMS.find(function (n) { return n.id === id; }) || NAV_ITEMS[0];
+  }
+
+  function navigate(sectionId, tabId, extra) {
+    stopTimers();
+    var sec = findSection(sectionId);
+    curSection = sec.id;
+    curTab = tabId || sec.defaultTab;
+    if (extra && extra.testHost) pendingDryRunHost = extra.testHost;
+
+    var tabObj = sec.tabs.find(function (t) { return t.id === curTab; });
+    if (sec.tabs.length && !tabObj) {
+      curTab = sec.defaultTab;
+      tabObj = sec.tabs.find(function (t) { return t.id === curTab; });
+    }
+
+    // Update URL hash cleanly (for native tabs, keep MosDNS hash synced via click)
+    if (!tabObj || tabObj.kind !== 'native') {
+      var h = '#/wis/' + curSection + (curTab && curTab !== 'main' ? ('/' + curTab) : '');
+      if (window.location.hash !== h) history.replaceState(null, '', h);
+    }
+
+    renderChromeState();
+    var nativePage = document.getElementById('page-content');
+    var customView = document.getElementById('wis-custom-view');
+    if (!nativePage || !customView) return;
+
+    if (tabObj && tabObj.kind === 'native') {
+      customView.style.display = 'none';
+      nativePage.style.display = '';
+      clickNativeNav(tabObj.nativeId);
+    } else {
+      nativePage.style.display = 'none';
+      customView.style.display = '';
+      renderCustomPage();
+    }
+  }
+
+  function renderChromeState() {
+    var sec = findSection(curSection);
+    // Highlight sidebar, topbar nav & mobile tabbar
+    document.querySelectorAll('[data-wis-nav]').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.wisNav === curSection);
+    });
+    document.querySelectorAll('[data-wis-mnav]').forEach(function (b) {
+      var id = b.dataset.wisMnav;
+      var isMore = id === 'more' && (curSection === 'inbounds' || curSection === 'dns' || curSection === 'settings');
+      b.classList.toggle('on', id === curSection || isMore);
+    });
+
+    var titleEl = document.getElementById('wis-page-title');
+    if (titleEl) titleEl.textContent = sec.label;
+
+    var subbar = document.getElementById('wis-subbar');
+    if (subbar) {
+      if (!sec.tabs.length) {
+        subbar.style.display = 'none';
+        subbar.innerHTML = '';
+      } else {
+        subbar.style.display = 'flex';
+        var rightHtml = '';
+        if (curSection === 'outbound' && curTab === 'groups') {
+          rightHtml = '<div class="wis-row">' +
+            '<button class="wis-btn sm" id="wis-btn-exp">全部展开</button>' +
+            '<button class="wis-btn sm" id="wis-btn-col">全部收起</button>' +
+            '<button class="wis-btn sm pri" id="wis-btn-eval">全组优先级测速</button>' +
+            '<button class="wis-btn sm" id="wis-btn-addgrp">＋ 新建分组</button>' +
+          '</div>';
+        }
+        subbar.innerHTML = '<nav class="wis-tabs" aria-label="' + esc(sec.label) + '">' +
+          sec.tabs.map(function (t) {
+            return '<button type="button" class="wis-tab ' + (t.id === curTab ? 'on' : '') + '" data-wis-tab="' + esc(t.id) + '">' + esc(t.label) + '</button>';
+          }).join('') +
+        '</nav>' + rightHtml;
+
+        subbar.querySelectorAll('[data-wis-tab]').forEach(function (tb) {
+          tb.onclick = function () { navigate(curSection, tb.dataset.wisTab); };
+        });
+        var bExp = document.getElementById('wis-btn-exp');
+        if (bExp) bExp.onclick = function () { (window.__LDM_REGION_LIST__ || []).forEach(function (k) { inlineDrawer[k] = true; }); loadGroups(); };
+        var bCol = document.getElementById('wis-btn-col');
+        if (bCol) bCol.onclick = function () { inlineDrawer = {}; loadGroups(); };
+        var bEval = document.getElementById('wis-btn-eval');
+        if (bEval) bEval.onclick = async function () {
+          bEval.disabled = true; bEval.textContent = '测速评估中…';
+          try {
+            await api('/policy/eval', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ test: true }) });
+            toast('已完成全组优先级竞速评估');
+            loadGroups();
+          } catch (e) { toast('评估失败: ' + e.message, true); }
+          finally { bEval.disabled = false; bEval.textContent = '全组优先级测速'; }
+        };
+        var bAddGrp = document.getElementById('wis-btn-addgrp');
+        if (bAddGrp) bAddGrp.onclick = openAddGroupModal;
+      }
+    }
+
+    var darkBtn = document.getElementById('wis-dark-btn');
+    if (darkBtn) {
+      var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+      darkBtn.innerHTML = isDark ? ICONS.sun : ICONS.moon;
+      darkBtn.title = isDark ? '切至浅色' : '切至深空黑';
+    }
+  }
+
+  function mountShell() {
+    var pageContent = document.getElementById('page-content');
+    if (!pageContent || document.getElementById('wis-stage')) return;
+    document.body.classList.add('wis-mounted');
+
+    // 0. Fullscreen Mesh / Custom Wallpaper Backdrop for Liquid Glass
+    var wp = document.createElement('div');
+    wp.className = 'wis-wallpaper';
+    wp.id = 'wis-wallpaper';
+    document.body.insertBefore(wp, document.body.firstChild);
+    applyPrefs();
+
+    var navHtml = NAV_ITEMS.map(function (n) {
+      return '<button type="button" class="wis-nav-btn" data-wis-nav="' + n.id + '">' +
+        '<span class="wis-nav-ico">' + n.icon + '</span>' +
+        '<span class="wis-nav-label">' + esc(n.label) + '</span>' +
+      '</button>';
+    }).join('');
+
+    // 1. Floating Left Sidebar (Collapsible Drawer on Mobile/Portrait)
+    var backdrop = document.createElement('div');
+    backdrop.className = 'wis-side-backdrop';
+    backdrop.id = 'wis-side-backdrop';
+    document.body.appendChild(backdrop);
+
+    var aside = document.createElement('aside');
+    aside.className = 'wis-side';
+    aside.id = 'wis-side';
+    aside.innerHTML =
+      '<div class="wis-brand">' +
+        '<div class="wis-logo" style="font-size:11px;letter-spacing:-0.4px">m@m</div>' +
+        '<div class="wis-brand-text"><div class="wis-brand-name">' + esc(prefs.brandName) + '</div><div class="wis-brand-sub">MosDNS · 双核网关</div></div>' +
+        '<button type="button" class="wis-side-close" id="wis-side-close" title="收起侧栏" aria-label="收起侧栏">✕</button>' +
+      '</div>' +
+      '<nav class="wis-nav" aria-label="主导航">' + navHtml + '</nav>' +
+      '<div class="wis-side-foot" id="wis-side-foot" title="点击查看网关运行摘要">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0">' +
+          '<div style="display:flex;align-items:center;gap:7px;min-width:0"><span class="wis-dot" id="wis-side-dot" style="flex:none"></span><span class="wis-side-foot-t wis-side-foot-meta" id="wis-side-st" style="font-weight:700">检测中…</span></div>' +
+          '<span class="wis-mono wis-muted wis-side-foot-detail" id="wis-side-up" style="font-size:11px;flex:none">--</span>' +
+        '</div>' +
+        '<div class="wis-side-foot-detail" style="display:flex;flex-direction:column;gap:6px">' +
+          '<div style="height:1px;background:rgba(255,255,255,.08)"></div>' +
+          '<div>' +
+            '<div style="display:flex;justify-content:space-between;align-items:baseline;font-size:11px;margin-bottom:3px"><span class="wis-muted">CPU</span><b class="wis-mono" id="wis-side-cpu">--%</b></div>' +
+            '<div id="wis-side-cpu-bar" style="height:5px;border-radius:999px;background:rgba(255,255,255,.12);overflow:hidden;display:flex;gap:1px"></div>' +
+          '</div>' +
+          '<div>' +
+            '<div style="display:flex;justify-content:space-between;align-items:baseline;font-size:11px;margin-bottom:3px"><span class="wis-muted">内存</span><span><b class="wis-mono" id="wis-side-mem">-- MB</b> <span class="wis-muted wis-mono" id="wis-side-mem-pct" style="font-size:10.5px">--%</span></span></div>' +
+            '<div id="wis-side-mem-bar" style="height:5px;border-radius:999px;background:rgba(255,255,255,.12);overflow:hidden;display:flex;gap:1px"></div>' +
+          '</div>' +
+          '<div id="wis-side-procs" style="display:flex;flex-direction:column;gap:2px;padding-top:4px;border-top:1px solid rgba(255,255,255,.06);font-size:10.5px"></div>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(aside);
+
+    // 2. Stage Wrapper
+    var stage = document.createElement('div');
+    stage.className = 'wis-stage';
+    stage.id = 'wis-stage';
+    stage.innerHTML =
+      '<div class="wis-inner" id="wis-inner">' +
+        '<header class="wis-topbar">' +
+          '<div class="wis-top-l">' +
+            '<div class="wis-top-brand"><div class="wis-logo" style="width:28px;height:28px;font-size:10px;letter-spacing:-0.4px">m@m</div><span class="wis-brand-name" style="font-size:14.5px">' + esc(prefs.brandName) + '</span></div>' +
+            '<button type="button" class="wis-ico-btn wis-collapse-btn" id="wis-collapse-btn" title="折叠/展开侧栏">' + ICONS.sidebar + '</button>' +
+            '<h1 class="wis-page-h" id="wis-page-title">概览</h1>' +
+            '<button type="button" class="wis-search-btn wis-global-search-btn" id="wis-cmd-btn" title="全局搜索：页面 / 规则 / 节点 / 设备 / 查域名 (⌘K 或 /)">' +
+              ICONS.search + '<span>全局搜索：规则 / 节点 / 设备 / 查域名…</span><kbd>⌘K</kbd>' +
+            '</button>' +
+            '<nav class="wis-top-nav" aria-label="顶部导航">' + navHtml + '</nav>' +
+          '</div>' +
+          '<div class="wis-top-r">' +
+            '<button type="button" class="wis-health-pill wis-dns-pill" id="wis-dns-pill" title="DNS 核心状态与版本（点击进入 DNS 管理）">' +
+              '<span class="wis-dot" id="wis-dns-dot"></span>' +
+              '<span id="wis-dns-st">DNS</span>' +
+              '<span class="wis-health-meta" id="wis-dns-meta">mosdns</span>' +
+            '</button>' +
+            '<button type="button" class="wis-health-pill" id="wis-health-pill" title="查看网关运行摘要与快捷重载">' +
+              '<span class="wis-dot" id="wis-top-dot"></span>' +
+              '<span id="wis-top-st">运行中</span>' +
+              '<span class="wis-health-meta" id="wis-top-meta"></span>' +
+            '</button>' +
+            '<button type="button" class="wis-priv-btn" id="wis-privacy-btn" title="一键截图脱敏：模糊 IP、域名、订阅链接、密钥、MAC 与二维码"><span class="wis-priv-ico">👁</span><span class="wis-priv-txt">脱敏</span></button>' +
+            '<button type="button" class="wis-ico-btn" id="wis-dark-btn" title="切换深浅色">' + ICONS.moon + '</button>' +
+            '<button type="button" class="wis-ico-btn" id="wis-appear-btn" title="外观与布局设置">' + ICONS.palette + '</button>' +
+          '</div>' +
+        '</header>' +
+        '<div class="wis-subbar" id="wis-subbar" style="display:none"></div>' +
+        '<div id="wis-custom-view"></div>' +
+      '</div>';
+    document.body.appendChild(stage);
+
+    // Move MosDNS native #page-content inside .wis-inner so native views inherit layout seamlessly
+    document.getElementById('wis-inner').appendChild(pageContent);
+
+    // 3. Mobile Bottom TabBar (5 items: 概览 / 监控 / 出口 / 规则 / 更多)
+    var mbar = document.createElement('nav');
+    mbar.className = 'wis-mbar';
+    mbar.id = 'wis-mbar';
+    mbar.setAttribute('aria-label', '移动端主导航');
+    mbar.innerHTML =
+      '<button type="button" class="wis-mbar-btn" data-wis-mnav="overview">' + ICONS.overview + '<span>概览</span></button>' +
+      '<button type="button" class="wis-mbar-btn" data-wis-mnav="monitor">' + ICONS.monitor + '<span>监控</span></button>' +
+      '<button type="button" class="wis-mbar-btn" data-wis-mnav="outbound">' + ICONS.outbound + '<span>出口</span></button>' +
+      '<button type="button" class="wis-mbar-btn" data-wis-mnav="rules">' + ICONS.rules + '<span>规则</span></button>' +
+      '<button type="button" class="wis-mbar-btn" data-wis-mnav="more">' + ICONS.more + '<span>更多</span></button>';
+    document.body.appendChild(mbar);
+
+    // Bind chrome events
+    document.querySelectorAll('[data-wis-nav]').forEach(function (b) {
+      b.onclick = function () {
+        if (drawerOpen) setDrawerOpen(false);
+        navigate(b.dataset.wisNav);
+      };
+    });
+    document.querySelectorAll('[data-wis-mnav]').forEach(function (b) {
+      b.onclick = function () {
+        if (drawerOpen) setDrawerOpen(false);
+        if (b.dataset.wisMnav === 'more') openMobileMoreModal();
+        else navigate(b.dataset.wisMnav);
+      };
+    });
+    document.getElementById('wis-collapse-btn').onclick = function () {
+      if (isMobileDrawerMode()) {
+        setDrawerOpen(!drawerOpen);
+        return;
+      }
+      var curCol = document.documentElement.getAttribute('data-wis-collapsed') === '1';
+      prefs.collapsed = !curCol;
+      prefs.collapsedManual = true;
+      savePrefs();
+      applyPrefs();
+    };
+    backdrop.onclick = function () { setDrawerOpen(false); };
+    var sideCloseBtn = document.getElementById('wis-side-close');
+    if (sideCloseBtn) sideCloseBtn.onclick = function () { setDrawerOpen(false); };
+
+    // Lightweight touch swipe gesture for mobile drawer (left-edge swipe right to open, swipe left to close)
+    var touchStartX = 0, touchStartY = 0, touchTrack = false;
+    document.addEventListener('touchstart', function (e) {
+      if (!isMobileDrawerMode() || !e.touches || e.touches.length !== 1) return;
+      var t = e.touches[0];
+      touchStartX = t.clientX;
+      touchStartY = t.clientY;
+      touchTrack = drawerOpen || touchStartX <= 24;
+    }, { passive: true });
+    document.addEventListener('touchend', function (e) {
+      if (!touchTrack || !isMobileDrawerMode() || !e.changedTouches || !e.changedTouches.length) return;
+      touchTrack = false;
+      var t = e.changedTouches[0];
+      var dx = t.clientX - touchStartX;
+      var dy = Math.abs(t.clientY - touchStartY);
+      if (dy > Math.abs(dx) * 0.75) return;
+      if (!drawerOpen && touchStartX <= 24 && dx > 52) setDrawerOpen(true);
+      else if (drawerOpen && dx < -48) setDrawerOpen(false);
+    }, { passive: true });
+
+    window.addEventListener('resize', syncResponsiveMode);
+    window.addEventListener('orientationchange', function () { setTimeout(syncResponsiveMode, 80); });
+    syncResponsiveMode();
+
+    // Screenshot Privacy / Redaction Mode (一键截图脱敏)
+    var PRIV_RE = /(\b(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2}|:\d+)?\b|(?:[0-9a-fA-F]{0,4}:){3,7}[0-9a-fA-F]{0,4}|\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b|(?:https?|vless|vmess|trojan|ss|socks5):\/\/\S+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|pbk\s+[A-Za-z0-9_-]{6,}|sid\s+[0-9a-fA-F]{4,})/i;
+    var privOn = false;
+    try { privOn = localStorage.getItem('ldm.privacy') === '1'; } catch (e) {}
+    var privScanTimer = null;
+    function scanPrivacyNodes() {
+      if (!privOn) return;
+      var roots = [document.getElementById('wis-stage'), document.getElementById('wis-modal-bg')];
+      roots.forEach(function (root) {
+        if (!root) return;
+        root.querySelectorAll('td, .wis-mono, pre, code, input[type="text"], input[type="url"], textarea').forEach(function (el) {
+          if (el.closest('header.wis-topbar') || el.closest('.wis-subbar') || el.closest('#ik-traffic-bar')) return;
+          if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+            var v = el.value || '';
+            if (PRIV_RE.test(v)) el.classList.add('ldm-auto-mask');
+            else el.classList.remove('ldm-auto-mask');
+            return;
+          }
+          if (el.children.length > 3) return;
+          var txt = (el.textContent || '').trim();
+          if (!txt || txt.length > 600) return;
+          if (PRIV_RE.test(txt)) el.classList.add('ldm-auto-mask');
+        });
+      });
+    }
+    function schedulePrivacyScan() {
+      if (!privOn) return;
+      if (privScanTimer) clearTimeout(privScanTimer);
+      privScanTimer = setTimeout(scanPrivacyNodes, 80);
+    }
+    function applyPrivacyMode(on, silent) {
+      privOn = !!on;
+      document.body.classList.toggle('ldm-privacy', privOn);
+      try { localStorage.setItem('ldm.privacy', privOn ? '1' : '0'); } catch (e) {}
+      var btn = document.getElementById('wis-privacy-btn');
+      if (btn) {
+        btn.classList.toggle('on', privOn);
+        btn.innerHTML = privOn
+          ? '<span class="wis-priv-ico">🙈</span><span class="wis-priv-txt">脱敏中</span>'
+          : '<span class="wis-priv-ico">👁</span><span class="wis-priv-txt">脱敏</span>';
+      }
+      if (privOn) {
+        scanPrivacyNodes();
+      } else {
+        document.querySelectorAll('.ldm-auto-mask').forEach(function (el) { el.classList.remove('ldm-auto-mask'); });
+      }
+      if (!silent) toast(privOn ? '已开启截图脱敏模式（IP / 域名 / 订阅 / 密钥 / 二维码已打码）' : '已关闭截图脱敏模式');
+    }
+    var privBtn = document.getElementById('wis-privacy-btn');
+    if (privBtn) privBtn.onclick = function () { applyPrivacyMode(!privOn); };
+    if (window.MutationObserver) {
+      var privObs = new MutationObserver(schedulePrivacyScan);
+      privObs.observe(document.body, { childList: true, subtree: true });
+    }
+    applyPrivacyMode(privOn, true);
+    document.getElementById('wis-dark-btn').onclick = function () {
+      var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+      if (prefs.material === 'telemetry') {
+        prefs.telTone = isDark ? 'light' : 'dark';
+      } else if (prefs.material === 'glass') {
+        prefs.glassTone = isDark ? 'light' : 'dark';
+        if (!prefs.customWp) prefs.wallpaper = isDark ? 'glacier' : 'aurora';
+      } else {
+        prefs.palette = isDark ? 'apple-blue' : 'apple-dark';
+      }
+      savePrefs();
+      applyPrefs();
+      renderChromeState();
+    };
+    document.getElementById('wis-appear-btn').onclick = openAppearanceModal;
+    document.getElementById('wis-cmd-btn').onclick = openCommandPalette;
+    document.getElementById('wis-dns-pill').onclick = function () { navigate('dns'); };
+    document.getElementById('wis-health-pill').onclick = openHealthSummaryModal;
+    document.getElementById('wis-side-foot').onclick = function () {
+      if (drawerOpen) setDrawerOpen(false);
+      openHealthSummaryModal();
+    };
+
+    // Global Ctrl+K / Cmd+K and '/' shortcut
+    window.addEventListener('keydown', function (e) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openCommandPalette();
+        return;
+      }
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        var tag = (document.activeElement && document.activeElement.tagName) || '';
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !(document.activeElement && document.activeElement.isContentEditable)) {
+          e.preventDefault();
+          openCommandPalette();
+          return;
+        }
+      }
+      if (e.key === 'Escape') {
+        if (drawerOpen) setDrawerOpen(false);
+        else closeModal();
+      }
+    });
+
+    // Restore route from initial hash
+    var h = window.location.hash || '';
+    if (h.indexOf('#/wis/') === 0) {
+      var parts = h.slice(6).split('/');
+      navigate(parts[0] || 'overview', parts[1] || '');
+    } else if (h.indexOf('#/proxy/') === 0) {
+      var mapOld = { groups: ['outbound', 'groups'], subs: ['outbound', 'nodes'], rules: ['rules', 'proxy'], conns: ['monitor', 'connections'], logs: ['monitor', 'service-logs'], guide: ['settings', 'guide'] };
+      var oldTab = h.slice(8);
+      var mapped = mapOld[oldTab] || ['outbound', 'groups'];
+      navigate(mapped[0], mapped[1]);
+    } else if (h === '#logs') navigate('monitor', 'dns-logs');
+    else if (h === '#upstreams') navigate('dns', 'upstreams');
+    else if (h === '#rules') navigate('rules', 'dns');
+    else if (h === '#management') navigate('dns', 'cache');
+    else navigate('overview', 'main');
+
+    refreshHealthPill();
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(function () { if (!document.hidden) refreshHealthPill(); }, 8000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) refreshHealthPill();
+    });
+  }
+
+  var healthInFlight = false;
+  async function refreshHealthPill() {
+    if (healthInFlight) return;
+    healthInFlight = true;
+    try {
+      var d = await api('/overview');
+      latestOverview = d;
+      var bk = d.backend || {};
+      var activeCore = bk.active || 'mihomo';
+      var okP = (d.services && (d.services.proxy === 'active' || d.services.mihomo === 'active' || d.services.singbox === 'active'));
+      var okD = d.services && d.services.mosdns === 'active';
+      var ver = activeCore === 'sing-box' ? (bk.singbox_version || 'sing-box') : ((d.mihomo && d.mihomo.version && d.mihomo.version.version) || bk.mihomo_version || 'mihomo');
+      var sys = d.system || {};
+      var memUsed = sys.mem_used_mb || 0;
+      var memTot = sys.mem_total_mb || 1;
+      var memPct = Math.max(1, Math.min(100, Math.round((memUsed / memTot) * 100)));
+      var cpuPct = typeof sys.cpu_pct === 'number' ? sys.cpu_pct : 0;
+      var procs = Array.isArray(sys.procs) ? sys.procs : [];
+      var fmtUp = function (sec) {
+        sec = Number(sec || 0);
+        if (sec >= 86400) return Math.floor(sec / 86400) + 'd ' + Math.floor((sec % 86400) / 3600) + 'h';
+        if (sec >= 3600) return Math.floor(sec / 3600) + 'h ' + Math.floor((sec % 3600) / 60) + 'm';
+        return Math.max(1, Math.floor(sec / 60)) + 'm';
+      };
+
+      var mem = memUsed + ' MB';
+      var stText = (okP && okD) ? '运行中' : (!okP ? '代理未运行' : 'DNS 异常');
+      var dotCls = (okP && okD) ? 'wis-dot' : 'wis-dot bad';
+
+      var td = document.getElementById('wis-top-dot');
+      var sd = document.getElementById('wis-side-dot');
+      if (td) td.className = dotCls;
+      if (sd) sd.className = dotCls;
+      var ts = document.getElementById('wis-top-st');
+      var ss = document.getElementById('wis-side-st');
+      if (ts) ts.textContent = (okP && okD) ? '运行中 · 已同步' : stText;
+      if (ss) ss.textContent = stText;
+      var su = document.getElementById('wis-side-up');
+      if (su) su.textContent = fmtUp(sys.uptime_sec);
+      var sc = document.getElementById('wis-side-cpu');
+      if (sc) sc.textContent = cpuPct.toFixed(1) + '%';
+      var tm = document.getElementById('wis-top-meta');
+      var sm = document.getElementById('wis-side-mem');
+      var smp = document.getElementById('wis-side-mem-pct');
+      var coreLabel = activeCore === 'sing-box' ? ('sing-box ' + ver) : ('mihomo ' + ver);
+      if (tm) tm.textContent = coreLabel + ' · ' + mem;
+      if (sm) sm.textContent = mem;
+      if (smp) smp.textContent = memPct + '%';
+
+      // 顶栏 DNS 核心版本胶囊
+      var dnsDot = document.getElementById('wis-dns-dot');
+      var dnsSt = document.getElementById('wis-dns-st');
+      var dnsMeta = document.getElementById('wis-dns-meta');
+      var ldnsInfo = d.mosdns || {};
+      var ldnsVer = ldnsInfo.version || '';
+      var ldnsProc = procs.find(function (p) { return p.key === 'mosdns'; });
+      var ldnsMemTxt = (ldnsProc && typeof ldnsProc.mem_mb === 'number' && ldnsProc.mem_mb > 0) ? (' · ' + Math.round(ldnsProc.mem_mb) + ' MB') : '';
+      if (dnsDot) dnsDot.className = okD ? 'wis-dot' : 'wis-dot bad';
+      if (dnsSt) dnsSt.textContent = okD ? 'DNS' : 'DNS 异常';
+      if (dnsMeta) dnsMeta.textContent = 'mosdns' + (ldnsVer ? (' ' + ldnsVer) : '') + ldnsMemTxt;
+
+      // 多色分段进度条（CPU & 内存）+ 每核心明细
+      var cpuBar = document.getElementById('wis-side-cpu-bar');
+      if (cpuBar) {
+        var cSum = 0;
+        var segs = procs.map(function (p) {
+          var w = Math.max(p.cpu_pct > 0 ? 2 : 0, Math.min(100, p.cpu_pct));
+          cSum += p.cpu_pct;
+          return w > 0 ? ('<i style="display:block;height:100%;width:' + w.toFixed(1) + '%;background:' + p.color + '" title="' + esc(p.label + ' CPU ' + p.cpu_pct + '%') + '"></i>') : '';
+        }).join('');
+        var cOther = Math.max(0, cpuPct - cSum);
+        if (cOther > 0.1 || (!segs && cpuPct > 0)) {
+          segs += '<i style="display:block;height:100%;width:' + Math.max(2, Math.min(100, cOther || cpuPct)).toFixed(1) + '%;background:#94a3b8" title="系统其他"></i>';
+        }
+        cpuBar.innerHTML = segs;
+      }
+      var memBar = document.getElementById('wis-side-mem-bar');
+      if (memBar) {
+        var mSum = 0;
+        var mSegs = procs.map(function (p) {
+          mSum += (p.mem_mb || 0);
+          var pct = Math.max(p.mem_mb > 0 ? 2.2 : 0, (p.mem_mb / memTot) * 100);
+          return pct > 0 ? ('<i style="display:block;height:100%;width:' + pct.toFixed(1) + '%;background:' + p.color + '" title="' + esc(p.label + ' ' + p.mem_mb + ' MB') + '"></i>') : '';
+        }).join('');
+        var mOther = Math.max(0, memUsed - mSum);
+        if (mOther > 1) {
+          var oPct = Math.max(2, (mOther / memTot) * 100);
+          mSegs += '<i style="display:block;height:100%;width:' + oPct.toFixed(1) + '%;background:#f59e0b" title="系统/缓存 ' + Math.round(mOther) + ' MB"></i>';
+        }
+        memBar.innerHTML = mSegs;
+      }
+      var procsEl = document.getElementById('wis-side-procs');
+      if (procsEl && procs.length) {
+        procsEl.innerHTML = procs.map(function (p) {
+          return '<div style="display:flex;justify-content:space-between;align-items:center;gap:4px">' +
+            '<span style="display:inline-flex;align-items:center;gap:5px;color:var(--w-muted,#94a3b8)"><i style="display:inline-block;width:6px;height:6px;border-radius:50%;background:' + p.color + '"></i>' + esc(p.label) + '</span>' +
+            '<span class="wis-mono" style="color:var(--w-fg,#e2e8f0)">' + Number(p.cpu_pct || 0).toFixed(1) + '% · ' + Math.round(p.mem_mb || 0) + 'M</span>' +
+          '</div>';
+        }).join('');
+      }
+    } catch (e) {}
+    finally { healthInFlight = false; }
+  }
+
+  /* ==========================================================================
+   * 5. Modal System (Summary / Appearance / Command Palette / Mobile More)
+   * ========================================================================== */
+  function closeModal() {
+    var old = document.getElementById('wis-modal-bg');
+    if (old) old.remove();
+  }
+  function openModal(title, bodyHtml, footerHtml) {
+    closeModal();
+    var bg = document.createElement('div');
+    bg.className = 'wis-modal-bg';
+    bg.id = 'wis-modal-bg';
+    bg.innerHTML =
+      '<div class="wis-modal-panel" role="dialog" aria-modal="true">' +
+        '<div class="wis-card-hd" style="margin-bottom:14px">' +
+          '<div class="wis-card-t" style="font-size:16px">' + esc(title) + '</div>' +
+          '<button type="button" class="wis-btn sm ghost" id="wis-modal-x">关闭</button>' +
+        '</div>' +
+        '<div id="wis-modal-body">' + bodyHtml + '</div>' +
+        (footerHtml ? '<div class="wis-row" style="justify-content:flex-end;margin-top:16px;padding-top:12px;border-top:1px solid var(--w-line)">' + footerHtml + '</div>' : '') +
+      '</div>';
+    bg.addEventListener('click', function (e) { if (e.target === bg) closeModal(); });
+    document.body.appendChild(bg);
+    document.getElementById('wis-modal-x').onclick = closeModal;
+    return bg;
+  }
+
+  function openHealthSummaryModal() {
+    var d = latestOverview || {};
+    var sys = d.system || {};
+    var svc = d.services || {};
+    var mh = d.mihomo || {};
+    var bk = d.backend || {};
+    var activeCore = bk.active || 'mihomo';
+    var ver = activeCore === 'sing-box' ? (bk.singbox_version || '--') : ((mh.version && mh.version.version) || bk.mihomo_version || '--');
+    var proxyActive = (svc.proxy === 'active' || svc.mihomo === 'active' || svc.singbox === 'active');
+    var html =
+      '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px">' +
+        '<div class="wis-tile"><div class="wis-muted">MosDNS 内核</div><div style="font-weight:700;margin-top:4px">' + (svc.mosdns === 'active' ? '<span class="wis-pill ok">运行中</span>' : '<span class="wis-pill bad">' + esc(svc.mosdns || '未知') + '</span>') + '</div></div>' +
+        '<div class="wis-tile"><div class="wis-muted">当前代理内核 (' + esc(activeCore) + ')</div><div style="font-weight:700;margin-top:4px">' + esc(ver) + ' · ' + (proxyActive ? '<span class="wis-pill ok">运行中</span>' : '<span class="wis-pill bad">异常</span>') + '</div></div>' +
+        '<div class="wis-tile"><div class="wis-muted">容器运行时长</div><div class="wis-mono" style="font-weight:700;margin-top:4px">' + fmtUptime(sys.uptime_sec) + '</div></div>' +
+        '<div class="wis-tile"><div class="wis-muted">CPU 负载 / 核心</div><div class="wis-mono" style="font-weight:700;margin-top:4px">' + (Number(sys.load1 || 0).toFixed(2)) + ' · ' + (sys.cpus || '-') + ' 核</div></div>' +
+        '<div class="wis-tile"><div class="wis-muted">系统内存</div><div class="wis-mono" style="font-weight:700;margin-top:4px">' + (sys.mem_used_mb || 0) + ' / ' + (sys.mem_total_mb || 0) + ' MB</div></div>' +
+        '<div class="wis-tile"><div class="wis-muted">TUN / 网卡参数</div><div class="wis-mono" style="font-weight:700;margin-top:4px">MTU ' + esc(sys.utun_mtu || '--') + ' · GRO ' + esc(sys.eth0_gro || '--') + '</div></div>' +
+        '<div class="wis-tile"><div class="wis-muted">FakeIP 网段</div><div class="wis-mono" style="font-weight:700;margin-top:4px">198.18.0.0/15</div></div>' +
+        '<div class="wis-tile"><div class="wis-muted">活跃连接 / 累计流量</div><div class="wis-mono" style="font-weight:700;margin-top:4px">' + (mh.active_conns || 0) + ' 条 · ↓' + fmtBytes(mh.download_total) + '</div></div>' +
+      '</div>';
+    var foot =
+      '<button type="button" class="wis-btn" id="m-act-ldns">重启 MosDNS</button>' +
+      '<button type="button" class="wis-btn" id="m-act-mh">重启当前代理内核</button>' +
+      '<button type="button" class="wis-btn pri" id="m-act-reload">热重载代理配置</button>';
+    openModal('网关运行摘要', html, foot);
+    document.getElementById('m-act-reload').onclick = async function () {
+      try { var r = await api('/service/reload', { method: 'POST' }); toast(r.msg || '已热重载'); closeModal(); refreshHealthPill(); } catch (e) { toast(e.message, true); }
+    };
+    document.getElementById('m-act-mh').onclick = async function () {
+      if (!confirm('确认重启当前代理内核？存量代理连接将短暂重连。')) return;
+      try { var r = await api('/service/restart-mihomo', { method: 'POST' }); toast(r.msg || '已重启'); closeModal(); setTimeout(refreshHealthPill, 1500); } catch (e) { toast(e.message, true); }
+    };
+    document.getElementById('m-act-ldns').onclick = async function () {
+      if (!confirm('确认重启 MosDNS 服务？')) return;
+      try { var r = await api('/service/restart-mosdns', { method: 'POST' }); toast(r.msg || '已重启'); closeModal(); setTimeout(refreshHealthPill, 1500); } catch (e) { toast(e.message, true); }
+    };
+  }
+
+  function renderAppearanceBody() {
+    var isGlass = prefs.material === 'glass';
+    var isTel = prefs.material === 'telemetry';
+    return '<div style="display:flex;flex-direction:column;gap:14px">' +
+      '<div><div class="wis-muted" style="margin-bottom:8px;font-weight:700">界面主题与材质</div><div class="wis-row">' +
+        '<button type="button" class="wis-btn ' + (isTel ? 'pri' : '') + '" data-set-mat="telemetry">🛰️ 深空遥测台（精密仪器）</button>' +
+        '<button type="button" class="wis-btn ' + (isGlass ? 'pri' : '') + '" data-set-mat="glass">Liquid Glass（液态毛玻璃）</button>' +
+        '<button type="button" class="wis-btn ' + (!isGlass && !isTel ? 'pri' : '') + '" data-set-mat="solid">纯净实色（5 套主题）</button>' +
+      '</div></div>' +
+      (isTel ? (
+        '<div class="wis-tile" style="display:flex;flex-direction:column;gap:10px">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><b>🛰️ 深空精密遥测台 · Obsidian Telemetry</b><span class="wis-pill acc wis-mono">' + (prefs.telTone === 'light' ? '白昼仪器模式' : '深空夜航模式') + '</span></div>' +
+          '<div class="wis-muted" style="font-size:12px">微明度阶梯面块（用块不用框）· 电光蓝主强调 · 顶部 2px 语义光带 · 等宽对齐数字 · 概览/连接表/规则/雷达全套精密适配</div>' +
+          '<div class="wis-row">' +
+            '<button type="button" class="wis-btn sm ' + (prefs.telTone !== 'light' ? 'pri' : '') + '" data-set-teltone="dark">🌙 深空夜航 (暗)</button>' +
+            '<button type="button" class="wis-btn sm ' + (prefs.telTone === 'light' ? 'pri' : '') + '" data-set-teltone="light">☀️ 白昼仪器 (亮)</button>' +
+            '<button type="button" class="wis-btn sm ' + (prefs.telGrid !== false ? 'pri' : '') + '" id="wis-tel-grid">' + (prefs.telGrid !== false ? '精密点阵底纹：已开' : '精密点阵底纹：已关') + '</button>' +
+            '<button type="button" class="wis-btn sm ' + (prefs.telCompact ? 'pri' : '') + '" id="wis-tel-compact">' + (prefs.telCompact ? '超高密度行距：已开' : '超高密度行距：标准') + '</button>' +
+          '</div>' +
+        '</div>'
+      ) : isGlass ? (
+        '<div><div class="wis-muted" style="margin-bottom:8px;font-weight:700">内置 Mesh 光晕壁纸</div>' +
+          '<div class="wis-wp-grid">' + WALLPAPERS.map(function (w) {
+            return '<button type="button" class="wis-wp-btn ' + w.id + ' ' + (!prefs.customWp && prefs.wallpaper === w.id ? 'on' : '') + '" data-set-wp="' + w.id + '" data-wp-tone="' + w.tone + '">' + esc(w.name) + '</button>';
+          }).join('') + '</div>' +
+          '<div class="wis-row" style="margin-top:8px">' +
+            '<button type="button" class="wis-btn sm ' + (prefs.glassTone === 'dark' ? 'pri' : '') + '" data-set-gt="dark">深色玻璃</button>' +
+            '<button type="button" class="wis-btn sm ' + (prefs.glassTone === 'light' ? 'pri' : '') + '" data-set-gt="light">浅色玻璃</button>' +
+            '<button type="button" class="wis-btn sm ' + (prefs.perfLite ? 'pri' : '') + '" id="wis-perf-lite">' + (prefs.perfLite ? '省电降级：已开' : '低配省电降级') + '</button>' +
+            '<label class="wis-btn sm" style="cursor:pointer">上传本地壁纸<input type="file" id="wis-wp-file" accept="image/*" hidden /></label>' +
+            (prefs.customWp ? '<button type="button" class="wis-btn sm danger" id="wis-wp-clear">清除自选壁纸</button>' : '') +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">' +
+            '<div class="wis-tile"><div class="wis-row" style="justify-content:space-between;font-size:12px"><span>模糊度</span><b class="wis-mono" id="wis-blur-v">' + (prefs.blur || 18) + 'px</b></div><input type="range" id="wis-blur-r" min="6" max="30" step="2" value="' + (prefs.blur || 18) + '" style="width:100%;margin-top:4px" /></div>' +
+            '<div class="wis-tile"><div class="wis-row" style="justify-content:space-between;font-size:12px"><span>遮盖度</span><b class="wis-mono" id="wis-alpha-v">' + (prefs.alpha || 34) + '%</b></div><input type="range" id="wis-alpha-r" min="16" max="72" step="2" value="' + (prefs.alpha || 34) + '" style="width:100%;margin-top:4px" /></div>' +
+          '</div>' +
+        '</div>'
+      ) : (
+        '<div><div class="wis-muted" style="margin-bottom:8px;font-weight:700">精选实色主题（5 套）</div><div class="wis-pal-grid">' +
+          PALETTES.map(function (p) {
+            return '<button type="button" class="wis-pal-card ' + (prefs.palette === p.id ? 'on' : '') + '" data-set-pal="' + p.id + '">' +
+              '<span class="wis-pal-swatch" style="background:' + p.bg + '"><i style="background:' + p.accent + '"></i></span>' +
+              '<div><div style="font-weight:700;font-size:13px">' + esc(p.name) + '</div><div class="wis-muted" style="font-size:11px">' + esc(p.desc) + '</div></div>' +
+            '</button>';
+          }).join('') +
+        '</div></div>'
+      )) +
+      '<div><div class="wis-muted" style="margin-bottom:8px;font-weight:700">导航布局</div><div class="wis-row">' +
+        '<button type="button" class="wis-btn ' + (prefs.layout === 'left' ? 'pri' : '') + '" data-set-lay="left">左侧悬浮栏</button>' +
+        '<button type="button" class="wis-btn ' + (prefs.layout === 'top' ? 'pri' : '') + '" data-set-lay="top">顶部水平栏</button>' +
+      '</div></div>' +
+      '<div><div class="wis-muted" style="margin-bottom:8px;font-weight:700">内容区宽度</div><div class="wis-row">' +
+        '<button type="button" class="wis-btn ' + (prefs.width === 'standard' ? 'pri' : '') + '" data-set-wid="standard">标准 (1240px)</button>' +
+        '<button type="button" class="wis-btn ' + (prefs.width === 'wide' ? 'pri' : '') + '" data-set-wid="wide">宽屏 (1520px)</button>' +
+        '<button type="button" class="wis-btn ' + (prefs.width === 'full' ? 'pri' : '') + '" data-set-wid="full">全宽 (100%)</button>' +
+      '</div></div>' +
+      '<div><div class="wis-muted" style="margin-bottom:8px;font-weight:700">品牌名称（仅本机浏览器）</div><div class="wis-row">' +
+        '<input class="wis-inp" id="wis-brand-inp" value="' + esc(prefs.brandName) + '" placeholder="m@m Gateway" />' +
+        '<button type="button" class="wis-btn pri" id="wis-brand-save">保存</button>' +
+      '</div></div>' +
+    '</div>';
+  }
+
+  function bindAppearanceEvents(container, rerenderFn) {
+    container.querySelectorAll('[data-set-pal]').forEach(function (b) {
+      b.onclick = function () { prefs.palette = b.dataset.setPal; savePrefs(); applyPrefs(); renderChromeState(); rerenderFn(); };
+    });
+    container.querySelectorAll('[data-set-mat]').forEach(function (b) {
+      b.onclick = function () { prefs.material = b.dataset.setMat; savePrefs(); applyPrefs(); renderChromeState(); rerenderFn(); };
+    });
+    container.querySelectorAll('[data-set-wp]').forEach(function (b) {
+      b.onclick = function () { prefs.customWp = ''; prefs.wallpaper = b.dataset.setWp; prefs.glassTone = b.dataset.wpTone || 'dark'; savePrefs(); applyPrefs(); renderChromeState(); rerenderFn(); };
+    });
+    container.querySelectorAll('[data-set-gt]').forEach(function (b) {
+      b.onclick = function () { prefs.glassTone = b.dataset.setGt; savePrefs(); applyPrefs(); renderChromeState(); rerenderFn(); };
+    });
+    var br = container.querySelector('#wis-blur-r');
+    if (br) br.oninput = function () { prefs.blur = Number(br.value); document.getElementById('wis-blur-v').textContent = prefs.blur + 'px'; savePrefs(); applyPrefs(); };
+    var ar = container.querySelector('#wis-alpha-r');
+    if (ar) ar.oninput = function () { prefs.alpha = Number(ar.value); document.getElementById('wis-alpha-v').textContent = prefs.alpha + '%'; savePrefs(); applyPrefs(); };
+    var wf = container.querySelector('#wis-wp-file');
+    if (wf) wf.onchange = function () {
+      var f = wf.files && wf.files[0]; if (!f) return;
+      var rd = new FileReader();
+      rd.onload = function () { prefs.customWp = String(rd.result || ''); savePrefs(); applyPrefs(); rerenderFn(); toast('已应用本地壁纸'); };
+      rd.readAsDataURL(f);
+    };
+    var wc = container.querySelector('#wis-wp-clear');
+    if (wc) wc.onclick = function () { prefs.customWp = ''; savePrefs(); applyPrefs(); rerenderFn(); };
+    var pl = container.querySelector('#wis-perf-lite');
+    if (pl) pl.onclick = function () { prefs.perfLite = !prefs.perfLite; savePrefs(); applyPrefs(); rerenderFn(); };
+    container.querySelectorAll('[data-set-teltone]').forEach(function (b) {
+      b.onclick = function () { prefs.telTone = b.dataset.setTeltone; savePrefs(); applyPrefs(); renderChromeState(); rerenderFn(); };
+    });
+    var tg = container.querySelector('#wis-tel-grid');
+    if (tg) tg.onclick = function () { prefs.telGrid = (prefs.telGrid === false); savePrefs(); applyPrefs(); rerenderFn(); };
+    var tc = container.querySelector('#wis-tel-compact');
+    if (tc) tc.onclick = function () { prefs.telCompact = !prefs.telCompact; savePrefs(); applyPrefs(); rerenderFn(); };
+    container.querySelectorAll('[data-set-lay]').forEach(function (b) {
+      b.onclick = function () { prefs.layout = b.dataset.setLay; savePrefs(); applyPrefs(); rerenderFn(); };
+    });
+    container.querySelectorAll('[data-set-wid]').forEach(function (b) {
+      b.onclick = function () { prefs.width = b.dataset.setWid; savePrefs(); applyPrefs(); rerenderFn(); };
+    });
+    var bs = container.querySelector('#wis-brand-save');
+    if (bs) bs.onclick = function () {
+      var v = (container.querySelector('#wis-brand-inp').value || '').trim() || 'm@m Gateway';
+      prefs.brandName = v; savePrefs(); applyPrefs(); toast('品牌名称已更新');
+    };
+  }
+
+  function openAppearanceModal() {
+    openModal('外观与布局', renderAppearanceBody(), '<button type="button" class="wis-btn pri" id="wis-ap-done">完成</button>');
+    var body = document.getElementById('wis-modal-body');
+    bindAppearanceEvents(body, function () {
+      body.innerHTML = renderAppearanceBody();
+      bindAppearanceEvents(body, arguments.callee);
+    });
+    document.getElementById('wis-ap-done').onclick = closeModal;
+  }
+
+  function openMobileMoreModal() {
+    var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    var html =
+      '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:14px">' +
+        '<button type="button" class="wis-tile" style="text-align:left;cursor:pointer" data-mm-go="inbounds/wg"><div style="font-weight:700">入站与回家</div><div class="wis-muted">WireGuard 与加密代理入站</div></button>' +
+        '<button type="button" class="wis-tile" style="text-align:left;cursor:pointer" data-mm-go="dns/upstreams"><div style="font-weight:700">DNS 管理</div><div class="wis-muted">上游、ECS 与缓存</div></button>' +
+        '<button type="button" class="wis-tile" style="text-align:left;cursor:pointer" data-mm-go="settings/proxy"><div style="font-weight:700">系统与内核</div><div class="wis-muted">Mihomo / sing-box 升级</div></button>' +
+        '<button type="button" class="wis-tile" style="text-align:left;cursor:pointer" data-mm-go="monitor/dns-logs"><div style="font-weight:700">DNS 日志</div><div class="wis-muted">MosDNS 查询审计</div></button>' +
+      '</div>' +
+      '<div class="wis-row">' +
+        '<button type="button" class="wis-btn" id="mm-dark">' + (isDark ? '切至浅色' : '切至深色') + '</button>' +
+        '<button type="button" class="wis-btn" id="mm-appear">外观与布局</button>' +
+        '<button type="button" class="wis-btn pri" id="mm-cmd">快捷跳转 / 查域名</button>' +
+      '</div>';
+    openModal('更多功能与工具', html);
+    document.querySelectorAll('[data-mm-go]').forEach(function (b) {
+      b.onclick = function () { var p = b.dataset.mmGo.split('/'); closeModal(); navigate(p[0], p[1]); };
+    });
+    document.getElementById('mm-dark').onclick = function () { document.getElementById('wis-dark-btn').click(); closeModal(); };
+    document.getElementById('mm-appear').onclick = function () { closeModal(); openAppearanceModal(); };
+    document.getElementById('mm-cmd').onclick = function () { closeModal(); openCommandPalette(); };
+  }
+
+  var globalSearchCache = { at: 0, rules: [], proxies: [], devices: [] };
+  async function loadGlobalSearchData(force) {
+    if (!force && globalSearchCache.at && (Date.now() - globalSearchCache.at) < 30000) {
+      return globalSearchCache;
+    }
+    var rules = [];
+    var proxies = [];
+    var devices = [];
+    try {
+      var res = await Promise.all([
+        api('/rules/managed').catch(function () { return null; }),
+        api('/proxies').catch(function () { return null; }),
+        ensureROSDevMap(false).catch(function () { return {}; })
+      ]);
+      if (res[0] && Array.isArray(res[0].items)) {
+        rules = res[0].items;
+      }
+      if (res[1] && res[1].proxies) {
+        var pm = res[1].proxies;
+        Object.keys(pm).forEach(function (k) {
+          if (k === 'GLOBAL' || k === 'DIRECT' || k === 'REJECT' || k === 'COMPATIBLE' || k === 'PASS') return;
+          var p = pm[k] || {};
+          var hist = Array.isArray(p.history) ? p.history : [];
+          var lastDelay = hist.length ? Number(hist[hist.length - 1].delay || 0) : 0;
+          var isGroup = Array.isArray(p.all) && p.all.length > 0;
+          proxies.push({
+            name: p.name || k,
+            type: p.type || '',
+            now: p.now || '',
+            delay: lastDelay,
+            isGroup: isGroup
+          });
+        });
+      }
+      var dm = res[2] || {};
+      Object.keys(dm).forEach(function (ip) {
+        var d = dm[ip] || {};
+        devices.push({ ip: ip, name: d.name || ip, mac: d.mac || '' });
+      });
+    } catch (e) {}
+    globalSearchCache = { at: Date.now(), rules: rules, proxies: proxies, devices: devices };
+    return globalSearchCache;
+  }
+
+  function openCommandPalette() {
+    var cmds = [
+      { group: '页面', label: '概览总控台', sub: 'KPI · 流量全景 · DNS 排行与上游', kw: 'overview 概览 首页 星云', run: function () { navigate('overview', 'main'); } },
+      { group: '页面', label: '实时连接', sub: '监控 · 活跃连接、速率与连接详情', kw: 'connections 实时连接 监控 流量', run: function () { navigate('monitor', 'connections'); } },
+      { group: '页面', label: '内网客户端', sub: '监控 · 局域网设备名、实时流量与管控', kw: 'clients devices 内网 客户端 设备', run: function () { navigate('monitor', 'clients'); } },
+      { group: '页面', label: 'DNS 查询日志', sub: '监控 · MosDNS 原生查询审计日志', kw: 'dns logs 日志 查询 审计', run: function () { navigate('monitor', 'dns-logs'); } },
+      { group: '页面', label: '服务运行日志', sub: '监控 · Mihomo / MosDNS / m@m Panel 日志', kw: 'service logs journalctl 服务日志', run: function () { navigate('monitor', 'service-logs'); } },
+      { group: '页面', label: '出口节点组', sub: '出口 · 地区与业务组、P1/P2/P3 竞速测速', kw: 'groups 节点组 策略组 出口 测速', run: function () { navigate('outbound', 'groups'); } },
+      { group: '页面', label: '节点与订阅管理', sub: '出口 · 订阅刷新、挂载与全量节点延迟', kw: 'nodes providers 节点 订阅', run: function () { navigate('outbound', 'nodes'); } },
+      { group: '页面', label: 'ECMP 多路快路竞速', sub: '出口 · 探测快慢路、一键生成 4 路并发 ECMP 加速节点', kw: 'ecmp fast path 选路 探测 快路 9929', run: function () { navigate('outbound', 'ecmp'); } },
+      { group: '页面', label: 'WireGuard 回家通道', sub: '入站 · 内核态 L3 VPN，官方 App 扫码直连家里与分流', kw: 'wireguard wg vpn 回家 入站 扫码', run: function () { navigate('inbounds', 'wg'); } },
+      { group: '页面', label: '加密代理入站', sub: '入站 · SS / Trojan / VLESS / WS 双内核同步入站', kw: 'inbounds home proxy 回家 入站 ss trojan vless ws reality', run: function () { navigate('inbounds', 'proxy'); } },
+      { group: '页面', label: '分流规则与 Dry-Run', sub: '规则 · 域名路由探测、MRS 规则集与自定义域名', kw: 'rules dryrun 分流 规则 探测', run: function () { navigate('rules', 'proxy'); } },
+      { group: '页面', label: '分流雷达（检测台）', sub: '规则 · 多出口识别、防泄露体检与流媒体/AI 解锁检测', kw: 'radar unlock 雷达 检测 解锁 流媒体', run: function () { navigate('rules', 'radar'); } },
+      { group: '页面', label: 'DNS 规则与名单', sub: '规则 · MosDNS 名单、AdGuard 与自定义分流', kw: 'dns rules adguard 名单 拦截', run: function () { navigate('rules', 'dns'); } },
+      { group: '页面', label: 'DNS 上游服务器', sub: 'DNS · 国内外上游配置、ECS 与采纳统计', kw: 'dns upstream 上游 doh dot', run: function () { navigate('dns', 'upstreams'); } },
+      { group: '页面', label: 'DNS 上游健康看板', sub: 'DNS · 上游可用率、响应延迟与故障状态', kw: 'dns health 健康 看板', run: function () { navigate('dns', 'upstreams-health'); } },
+      { group: '页面', label: 'DNS 缓存与功能开关', sub: 'DNS · 缓存清理、限额与学习统计', kw: 'dns cache 缓存 开关', run: function () { navigate('dns', 'cache'); } },
+      { group: '页面', label: '代理内核升级与管理', sub: '设置 · Mihomo / sing-box 双内核切换与升级', kw: 'kernel mihomo singbox 内核 升级 回滚', run: function () { navigate('settings', 'proxy'); } },
+      { group: '页面', label: '网络环境体检与针对性优化', sub: '设置 · 自动识别 LXC/VM/网卡、BBR/缓冲/GRO 一键调优', kw: 'network netopt bbr gro sysctl 网络 优化 quic', run: function () { navigate('settings', 'network'); } },
+      { group: '页面', label: '配置快照与回滚', sub: '设置 · 全量配置打包备份与一键秒级还原', kw: 'snapshots backup 快照 备份 回滚', run: function () { navigate('settings', 'snapshots'); } },
+      { group: '页面', label: 'm@m Panel 面板安全更新', sub: '设置 · 上传二进制/发布包或直链更新，探活失败自动回退', kw: 'upgrade rollback panel 更新 回滚 升级 面板', run: function () { navigate('settings', 'upgrade'); } },
+      { group: '页面', label: '面板外观与布局定制', sub: '设置 · 4 套实色 / 毛玻璃 / 左侧或顶部栏', kw: 'appearance theme 主题 外观 布局 玻璃', run: function () { navigate('settings', 'panel'); } },
+      { group: '页面', label: 'MCP AI 协议接入', sub: '设置 · 标准 /mcp 端点与客户端接入指引', kw: 'mcp ai 协议 接入', run: function () { navigate('settings', 'mcp'); } },
+      { group: '页面', label: '主路由接入指南', sub: '设置 · RouterOS / OpenWrt / 爱快一键命令', kw: 'guide ros openwrt ikuai 接入 指南', run: function () { navigate('settings', 'guide'); } },
+      { group: '动作', label: '打开网关运行摘要与快捷重载', sub: '查看核心状态、一键重载代理与清理缓存', kw: 'health summary reload 重载 摘要 健康', tag: '操作', run: function () { openHealthSummaryModal(); } },
+      { group: '动作', label: '切换一键截图脱敏', sub: '模糊公网 IP、域名、订阅链接、密钥与二维码', kw: 'privacy mask 脱敏 隐藏 截图', tag: '操作', run: function () { var b = document.getElementById('wis-privacy-btn'); if (b) b.click(); } },
+      { group: '动作', label: '切换深色 / 浅色主题', sub: '即时切换全局明暗护眼模式', kw: 'dark light theme 深色 浅色 夜间', tag: '操作', run: function () { var b = document.getElementById('wis-dark-btn'); if (b) b.click(); } }
+    ];
+    openModal('全局搜索 (⌘K / /)',
+      '<input class="wis-inp" id="wis-cmd-inp" style="width:100%;box-sizing:border-box;padding:10px 12px;font-size:13.5px" placeholder="搜页面、分流规则、代理节点、内网设备，或输入域名实时查出口…" />' +
+      '<div id="wis-cmd-stat" class="wis-muted" style="margin-top:6px;font-size:11.5px;display:flex;justify-content:space-between;align-items:center"><span>正在同步规则、节点与设备索引…</span><span>↑↓ 选择 · Enter 直达 · Esc 关闭</span></div>' +
+      '<div id="wis-cmd-probe" style="display:none;margin-top:8px"></div>' +
+      '<div id="wis-cmd-list" style="margin-top:8px;display:flex;flex-direction:column;gap:4px;max-height:400px;overflow:auto"></div>'
+    );
+    var inp = document.getElementById('wis-cmd-inp');
+    var statEl = document.getElementById('wis-cmd-stat');
+    var probeEl = document.getElementById('wis-cmd-probe');
+    var listEl = document.getElementById('wis-cmd-list');
+    var curItems = [];
+    var selIdx = 0;
+    var dynData = globalSearchCache;
+    var probeTimer = 0;
+    var probeSeq = 0;
+
+    function normalizeDomainInput(raw) {
+      var s = String(raw || '').trim().toLowerCase();
+      s = s.replace(/^https?:\/\//, '').replace(/[/?#].*$/, '').replace(/:\d+$/, '').replace(/\.$/, '');
+      return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(s) ? s : '';
+    }
+
+    function triggerInlineDomainProbe(host) {
+      if (probeTimer) clearTimeout(probeTimer);
+      if (!probeEl) return;
+      if (!host) {
+        probeEl.style.display = 'none';
+        probeEl.innerHTML = '';
+        return;
+      }
+      probeEl.style.display = 'block';
+      probeEl.innerHTML = '<div class="wis-tile" style="padding:10px 12px;font-size:12.5px"><span class="wis-muted">🔍 正在实时探测 <b>' + esc(host) + '</b> 的 DNS 与代理出口…</span></div>';
+      var seq = ++probeSeq;
+      probeTimer = setTimeout(async function () {
+        try {
+          var r = await api('/rules/dryrun?host=' + encodeURIComponent(host));
+          if (seq !== probeSeq || !document.getElementById('wis-cmd-probe')) return;
+          var dl = r.dns_layer || {};
+          var dnsBadge = dl.is_fakeip
+            ? '<span class="wis-pill acc">Fake-IP ' + esc((dl.ips && dl.ips[0]) || '') + '</span>'
+            : '<span class="wis-pill ok">直连 DNS ' + esc((dl.ips && dl.ips[0]) || '') + '</span>';
+          var chainTxt = '';
+          if (Array.isArray(r.chain) && r.chain.length) {
+            chainTxt = r.chain.join(' → ');
+          } else if (r.proxy) {
+            chainTxt = r.proxy + (r.selected_node && r.selected_node !== r.proxy ? (' → ' + r.selected_node) : '');
+          } else {
+            chainTxt = '未识别到具体出口';
+          }
+          var isDirect = r.proxy === 'DIRECT';
+          var isReject = r.proxy === 'REJECT';
+          var outCls = isDirect ? 'ok' : (isReject ? 'bad' : 'acc');
+          var ruleTxt = (r.ruleType ? (r.ruleType + (r.rule && r.rule !== r.ruleType ? (': ' + r.rule) : '')) : (r.rule || '-'));
+          probeEl.innerHTML =
+            '<div class="wis-tile" style="padding:10px 12px;display:flex;flex-direction:column;gap:6px;border-color:var(--w-accent)">' +
+              '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+                '<div style="font-weight:700;font-size:13px">🌐 ' + esc(host) + '</div>' +
+                '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">' + dnsBadge + '<span class="wis-pill ' + outCls + '">' + esc(chainTxt) + '</span></div>' +
+              '</div>' +
+              '<div class="wis-muted" style="font-size:11.5px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+                '<span>命中规则：' + esc(ruleTxt) + '</span>' +
+                '<button type="button" class="wis-btn sm" id="wis-cmd-probe-detail" style="padding:2px 8px;font-size:11px">详细 Dry-Run →</button>' +
+              '</div>' +
+            '</div>';
+          var dbtn = document.getElementById('wis-cmd-probe-detail');
+          if (dbtn) dbtn.onclick = function () { closeModal(); navigate('rules', 'proxy', { testHost: host }); };
+        } catch (e) {
+          if (seq !== probeSeq || !document.getElementById('wis-cmd-probe')) return;
+          probeEl.innerHTML = '<div class="wis-tile" style="padding:10px 12px;font-size:12px;color:#f87171">探测失败：' + esc(e.message || String(e)) + '</div>';
+        }
+      }, 280);
+    }
+
+    function renderList() {
+      var rawVal = (inp.value || '').trim();
+      var q = rawVal.toLowerCase();
+      var dom = normalizeDomainInput(rawVal);
+      triggerInlineDomainProbe(dom);
+      curItems = [];
+      if (dom) {
+        curItems.push({
+          group: '域名探测',
+          label: '在规则页打开详细探测：' + dom,
+          sub: '前往「规则 → 分流规则」查看完整 DNS 日志与规则链路',
+          tag: 'Dry-Run',
+          acc: true,
+          run: function () { navigate('rules', 'proxy', { testHost: dom }); }
+        });
+      }
+      if (q) {
+        // 1. 匹配托管分流规则
+        (dynData.rules || []).forEach(function (r) {
+          var hay = ((r.name || '') + ' ' + (r.desc || '') + ' ' + (r.key || '') + ' ' + (r.target || '')).toLowerCase();
+          if (hay.indexOf(q) !== -1) {
+            curItems.push({
+              group: '分流规则',
+              label: r.name || r.key || '规则',
+              sub: (r.desc ? r.desc + ' · ' : '') + '出口：' + (r.target || '-') + (r.enabled === false ? '（已停用）' : ''),
+              tag: r.target || '规则',
+              acc: r.enabled !== false,
+              run: function () { navigate('rules', 'proxy'); }
+            });
+          }
+        });
+        // 2. 匹配策略组与代理节点
+        (dynData.proxies || []).forEach(function (p) {
+          var hay = (p.name + ' ' + p.type + ' ' + p.now).toLowerCase();
+          if (hay.indexOf(q) !== -1) {
+            var delayTxt = p.delay > 0 ? (p.delay + 'ms') : (p.isGroup && p.now ? ('→ ' + p.now) : p.type);
+            curItems.push({
+              group: p.isGroup ? '策略组' : '代理节点',
+              label: p.name,
+              sub: p.isGroup ? ('策略组 (' + p.type + ')' + (p.now ? ' · 当前：' + p.now : '')) : ('协议：' + p.type + (p.delay > 0 ? ' · 最近延迟 ' + p.delay + 'ms' : '')),
+              tag: delayTxt || '节点',
+              acc: p.delay > 0 && p.delay < 150,
+              run: function () { navigate('outbound', p.isGroup ? 'groups' : 'nodes'); }
+            });
+          }
+        });
+        // 3. 匹配内网设备
+        (dynData.devices || []).forEach(function (d) {
+          var hay = (d.name + ' ' + d.ip + ' ' + d.mac).toLowerCase();
+          if (hay.indexOf(q) !== -1) {
+            curItems.push({
+              group: '内网设备',
+              label: d.name !== d.ip ? (d.name + ' (' + d.ip + ')') : d.ip,
+              sub: d.mac ? ('MAC: ' + d.mac + ' · 点击查看客户端流量') : '点击查看局域网客户端流量',
+              tag: '设备',
+              run: function () { navigate('monitor', 'clients'); }
+            });
+          }
+        });
+      }
+      // 4. 匹配页面与快捷动作
+      cmds.forEach(function (c) {
+        if (!q || c.label.toLowerCase().indexOf(q) !== -1 || c.sub.toLowerCase().indexOf(q) !== -1 || c.kw.indexOf(q) !== -1) {
+          curItems.push(c);
+        }
+      });
+
+      // 限制展示条目数保持流畅
+      if (curItems.length > 40) curItems = curItems.slice(0, 40);
+      if (selIdx >= curItems.length) selIdx = 0;
+
+      var html = '';
+      var lastGroup = '';
+      curItems.forEach(function (it, i) {
+        var g = it.group || '页面';
+        if (g !== lastGroup) {
+          html += '<div class="wis-cmd-grp">' + esc(g) + '</div>';
+          lastGroup = g;
+        }
+        html += '<button type="button" class="wis-cmd-item ' + (i === selIdx ? 'on' : '') + '" data-ci="' + i + '">' +
+          '<div style="min-width:0"><div style="font-weight:700;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(it.label) + '</div><div class="wis-muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(it.sub) + '</div></div>' +
+          '<span class="wis-pill ' + (it.acc ? 'acc' : '') + '" style="flex:0 0 auto;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(it.tag || '跳转') + '</span>' +
+        '</button>';
+      });
+      listEl.innerHTML = html || '<div class="wis-muted" style="padding:16px;text-align:center">未找到匹配项，可直接输入完整域名探测分流</div>';
+      listEl.querySelectorAll('[data-ci]').forEach(function (b) {
+        b.onclick = function () { var item = curItems[Number(b.dataset.ci)]; closeModal(); if (item) item.run(); };
+      });
+      var activeBtn = listEl.querySelector('.wis-cmd-item.on');
+      if (activeBtn && activeBtn.scrollIntoView) activeBtn.scrollIntoView({ block: 'nearest' });
+    }
+    inp.oninput = function () { selIdx = 0; renderList(); };
+    inp.onkeydown = function (e) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); selIdx = (selIdx + 1) % Math.max(1, curItems.length); renderList(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); selIdx = (selIdx - 1 + Math.max(1, curItems.length)) % Math.max(1, curItems.length); renderList(); }
+      else if (e.key === 'Enter' && curItems[selIdx]) { e.preventDefault(); var it = curItems[selIdx]; closeModal(); it.run(); }
+    };
+    renderList();
+    setTimeout(function () { inp.focus(); }, 20);
+    loadGlobalSearchData(false).then(function (data) {
+      dynData = data;
+      if (statEl) {
+        statEl.innerHTML = '<span>已索引：' + (data.rules.length) + ' 条规则 · ' + (data.proxies.length) + ' 个节点/组 · ' + (data.devices.length) + ' 台设备</span><span>↑↓ 选择 · Enter 直达</span>';
+      }
+      if (document.getElementById('wis-cmd-inp')) renderList();
+    });
+  }
+
+  /* ==========================================================================
+   * 6. Custom Pages Router
+   * ========================================================================== */
+  function renderCustomPage() {
+    if (curSection === 'overview') loadOverviewPage();
+    else if (curSection === 'monitor' && curTab === 'connections') loadConnectionsPage();
+    else if (curSection === 'monitor' && curTab === 'clients') loadClientsPage();
+    else if (curSection === 'monitor' && curTab === 'service-logs') loadServiceLogsPage();
+    else if (curSection === 'outbound' && curTab === 'groups') loadGroups();
+    else if (curSection === 'outbound' && curTab === 'nodes') loadNodesAndSubsPage();
+    else if (curSection === 'outbound' && curTab === 'ecmp') loadECMPPage();
+    else if (curSection === 'inbounds' && curTab === 'wg') loadWireGuardPage();
+    else if (curSection === 'inbounds') loadInboundsPage();
+    else if (curSection === 'rules' && curTab === 'proxy') loadRulesPage();
+    else if (curSection === 'rules' && curTab === 'radar') loadSplitRadarPage();
+    else if (curSection === 'monitor' && curTab === 'dns-logs') loadMosDNSLogsPage();
+    else if (curSection === 'rules' && curTab === 'dns') loadMosDNSRulesPage();
+    else if (curSection === 'dns' && curTab === 'upstreams') loadMosDNSUpstreamsPage();
+    else if (curSection === 'dns' && curTab === 'upstreams-health') loadMosDNSHealthPage();
+    else if (curSection === 'dns' && curTab === 'cache') loadMosDNSCachePage();
+    else if (curSection === 'settings' && curTab === 'proxy') loadSettingsProxyPage();
+    else if (curSection === 'settings' && curTab === 'network') loadSettingsNetworkPage();
+    else if (curSection === 'settings' && curTab === 'snapshots') loadSnapshotsPage();
+    else if (curSection === 'settings' && curTab === 'upgrade') loadSettingsUpgradePage();
+    else if (curSection === 'settings' && curTab === 'panel') loadSettingsPanelPage();
+    else if (curSection === 'settings' && curTab === 'mcp') loadSettingsMCPPage();
+    else if (curSection === 'settings' && curTab === 'guide') loadGuidePage();
+  }
+
+  // ROS 设备名映射全局缓存（30s TTL）
+  var rosDevMap = {};
+  var rosDevFetchedAt = 0;
+  async function ensureROSDevMap(force) {
+    if (!force && rosDevFetchedAt && (Date.now() - rosDevFetchedAt) < 30000) return rosDevMap;
+    try {
+      var r = await api('/ros/devices' + (force ? '?refresh=1' : ''));
+      if (r && r.devices) {
+        rosDevMap = r.devices;
+        rosDevFetchedAt = Date.now();
+      }
+    } catch (e) {}
+    return rosDevMap;
+  }
+  function fmtClientIP(ip) {
+    if (!ip) return '-';
+    var d = rosDevMap[ip];
+    if (d && d.name && d.name !== ip) return d.name + ' (' + ip + ')';
+    return ip;
+  }
+
+  // 星云核心 Canvas 控制器（三线轨道 + 星尘交互 + 点击星爆）
+  var nebulaState = {
+    rafId: 0,
+    theme: (function () { try { return localStorage.getItem('ldm_nebula_theme') || 'cyan'; } catch (e) { return 'cyan'; } })(),
+    wans: [
+      { label: '移动', down_bps: 0, up_bps: 0, running: true },
+      { label: '联通', down_bps: 0, up_bps: 0, running: true },
+      { label: '9929', down_bps: 0, up_bps: 0, running: true }
+    ]
+  };
+  var NEBULA_THEMES = {
+    cyan:   { accent: '#67e8f9', accent2: '#38bdf8', core: '#38bdf8', glow: 'rgba(56,189,248,0.22)', bg: 'radial-gradient(circle at 30% 30%, #a5f3fc, #0284c7)' },
+    violet: { accent: '#d8b4fe', accent2: '#a855f7', core: '#a855f7', glow: 'rgba(168,85,247,0.22)', bg: 'radial-gradient(circle at 30% 30%, #f3e8ff, #7e22ce)' },
+    rose:   { accent: '#fda4af', accent2: '#fb7185', core: '#fb7185', glow: 'rgba(251,113,133,0.22)', bg: 'radial-gradient(circle at 30% 30%, #ffe4e6, #e11d48)' },
+    amber:  { accent: '#fde68a', accent2: '#fbbf24', core: '#fbbf24', glow: 'rgba(251,191,36,0.22)',  bg: 'radial-gradient(circle at 30% 30%, #fef3c7, #d97706)' }
+  };
+
+  function applyNebulaTheme(cardEl, key) {
+    var t = NEBULA_THEMES[key] || NEBULA_THEMES.cyan;
+    nebulaState.theme = NEBULA_THEMES[key] ? key : 'cyan';
+    try { localStorage.setItem('ldm_nebula_theme', nebulaState.theme); } catch (e) {}
+    if (!cardEl) return;
+    cardEl.style.setProperty('--nb-accent', t.accent);
+    cardEl.style.setProperty('--nb-accent2', t.accent2);
+    cardEl.style.setProperty('--nb-glow', t.glow);
+    cardEl.querySelectorAll('.nebula-swatch').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.nbTheme === nebulaState.theme);
+    });
+  }
+
+  function mountNebulaCanvas(canvas) {
+    if (!canvas) return;
+    if (nebulaState.rafId) { cancelAnimationFrame(nebulaState.rafId); nebulaState.rafId = 0; }
+    var ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var W = 230, H = 196;
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    ctx.scale(dpr, dpr);
+    var cx = W / 2, cy = H / 2;
+
+    var stars = [];
+    for (var i = 0; i < 36; i++) {
+      stars.push({
+        x: Math.random() * W, y: Math.random() * H,
+        vx: (Math.random() - 0.5) * 0.22, vy: (Math.random() - 0.5) * 0.22,
+        r: 0.7 + Math.random() * 1.4, a: 0.25 + Math.random() * 0.5
+      });
+    }
+    var bursts = [];
+    var mouse = { x: -999, y: -999 };
+    var orbits = [
+      { rx: 64, ry: 22, tilt: -0.42, angle: 0.2, color: '#22d3ee' },
+      { rx: 78, ry: 28, tilt: 0.28,  angle: 2.3, color: '#38bdf8' },
+      { rx: 52, ry: 20, tilt: 0.96,  angle: 4.5, color: '#a78bfa' }
+    ];
+
+    canvas.onmousemove = function (e) {
+      var rect = canvas.getBoundingClientRect();
+      mouse.x = (e.clientX - rect.left) * (W / rect.width);
+      mouse.y = (e.clientY - rect.top) * (H / rect.height);
+    };
+    canvas.onmouseleave = function () { mouse.x = -999; mouse.y = -999; };
+    canvas.onclick = function () {
+      var th = NEBULA_THEMES[nebulaState.theme] || NEBULA_THEMES.cyan;
+      for (var k = 0; k < 28; k++) {
+        var ang = (Math.PI * 2 * k) / 28 + (Math.random() - 0.5) * 0.25;
+        var spd = 1.4 + Math.random() * 2.8;
+        bursts.push({ x: cx, y: cy, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, life: 1, color: k % 2 ? th.accent : '#ffffff' });
+      }
+    };
+
+    var tick = 0;
+    function frame() {
+      if (!document.body.contains(canvas) || curSection !== 'overview') {
+        nebulaState.rafId = 0;
+        return;
+      }
+      nebulaState.rafId = requestAnimationFrame(frame);
+      if (document.hidden) return;
+      tick += 0.025;
+      ctx.clearRect(0, 0, W, H);
+      var th = NEBULA_THEMES[nebulaState.theme] || NEBULA_THEMES.cyan;
+
+      // Ambient glow
+      var pulse = 1 + Math.sin(tick * 1.4) * 0.06;
+      var bgGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, 78 * pulse);
+      bgGrad.addColorStop(0, th.glow);
+      bgGrad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = bgGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 82, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Stardust with mouse stir
+      for (var s = 0; s < stars.length; s++) {
+        var st = stars[s];
+        var dx = st.x - mouse.x, dy = st.y - mouse.y;
+        var dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist > 1 && dist < 56) {
+          st.vx += (dx / dist) * 0.14;
+          st.vy += (dy / dist) * 0.14;
+        }
+        st.vx *= 0.96; st.vy *= 0.96;
+        st.x += st.vx; st.y += st.vy;
+        if (st.x < 4) st.x = W - 4; else if (st.x > W - 4) st.x = 4;
+        if (st.y < 4) st.y = H - 4; else if (st.y > H - 4) st.y = 4;
+        ctx.fillStyle = 'rgba(226,232,240,' + st.a.toFixed(2) + ')';
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 3 orbits driven by live WAN speeds
+      for (var o = 0; o < orbits.length; o++) {
+        var ob = orbits[o];
+        var wInfo = (nebulaState.wans && nebulaState.wans[o]) || { down_bps: 0, up_bps: 0, running: true };
+        var mbps = ((wInfo.down_bps || 0) + (wInfo.up_bps || 0)) / 1e6;
+        var boost = Math.min(1, mbps / 80);
+        ob.angle += 0.012 + boost * 0.085;
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(ob.tilt);
+        ctx.strokeStyle = ob.color;
+        ctx.globalAlpha = wInfo.running === false ? 0.12 : (0.22 + boost * 0.45);
+        ctx.lineWidth = 1 + boost * 1.1;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, ob.rx, ob.ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Orbiting energy particle + tail
+        if (wInfo.running !== false) {
+          for (var t = 3; t >= 0; t--) {
+            var a = ob.angle - t * 0.12;
+            var px = Math.cos(a) * ob.rx;
+            var py = Math.sin(a) * ob.ry;
+            ctx.globalAlpha = t === 0 ? 0.95 : (0.42 - t * 0.1);
+            ctx.fillStyle = t === 0 ? '#ffffff' : ob.color;
+            ctx.beginPath();
+            ctx.arc(px, py, t === 0 ? (2.2 + boost * 1.6) : (1.5 - t * 0.25), 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
+
+      // Core sphere
+      var coreR = 16 * pulse;
+      var cGrad = ctx.createRadialGradient(cx - 5, cy - 5, 2, cx, cy, coreR);
+      cGrad.addColorStop(0, '#ffffff');
+      cGrad.addColorStop(0.35, th.accent);
+      cGrad.addColorStop(1, th.core);
+      ctx.save();
+      ctx.shadowColor = th.core;
+      ctx.shadowBlur = 20;
+      ctx.fillStyle = cGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, coreR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Starburst particles
+      for (var b = bursts.length - 1; b >= 0; b--) {
+        var p = bursts[b];
+        p.x += p.vx; p.y += p.vy;
+        p.vx *= 0.95; p.vy *= 0.95;
+        p.life -= 0.032;
+        if (p.life <= 0) { bursts.splice(b, 1); continue; }
+        ctx.globalAlpha = p.life;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 1.8 * p.life + 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+    nebulaState.rafId = requestAnimationFrame(frame);
+  }
+
+  /* ==========================================================================
+   * 7. Overview Page (6-KPI Strip + 12-Col Grid + Panorama + DNS Insights)
+   * ========================================================================== */
+  async function loadOverviewPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML =
+      '<div id="ov-alerts"></div>' +
+      '<div class="nebula-card" id="ov-nebula-card" style="display:none">' +
+        '<div class="nebula-stage" title="点击核心触发星爆 · 移动鼠标搅动星尘"><canvas id="ov-nebula-cv"></canvas></div>' +
+        '<div class="nebula-body">' +
+          '<div class="nebula-top">' +
+            '<div class="nebula-title"><b>星云核心</b><span>NEBULA CORE · TRI-LINE</span></div>' +
+            '<div id="nb-ros-checks" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"></div>' +
+          '</div>' +
+          '<div class="nebula-hero-row">' +
+            '<div class="nebula-hero-left">' +
+              '<div class="nebula-main-num">' +
+                '<span class="nebula-big wis-mono" id="nb-dn-mbps">0.0</span>' +
+                '<span class="nebula-unit">Mbps 总下行</span>' +
+              '</div>' +
+              '<div class="nebula-sub">总上行 <b class="wis-mono" id="nb-up-mbps">0.0 Mbps</b> · <span id="nb-state-txt">核心呼吸中 · 待机</span></div>' +
+            '</div>' +
+            '<div class="nebula-stats-inline">' +
+              '<div class="nebula-stat-box">' +
+                '<div class="nebula-stat-ico conn">☍</div>' +
+                '<div class="nebula-stat-cols">' +
+                  '<div class="nebula-stat-col"><span class="nebula-stat-k">连接数</span><span class="nebula-stat-v wis-mono" id="nb-ctot">--</span></div>' +
+                  '<div class="nebula-stat-col"><span class="nebula-stat-k">TCP</span><span class="nebula-stat-v wis-mono" id="nb-ctcp">--</span></div>' +
+                  '<div class="nebula-stat-col"><span class="nebula-stat-k">UDP</span><span class="nebula-stat-v wis-mono" id="nb-cudp">--</span></div>' +
+                  '<div class="nebula-stat-col"><span class="nebula-stat-k">ICMP</span><span class="nebula-stat-v wis-mono" id="nb-cicmp">0</span></div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="nebula-stat-box clickable" data-go="monitor/clients">' +
+                '<div class="nebula-stat-ico usr">👤</div>' +
+                '<div class="nebula-stat-cols">' +
+                  '<div class="nebula-stat-col"><span class="nebula-stat-k">当前设备</span><span class="nebula-stat-v wis-mono" id="nb-ucur">--</span></div>' +
+                  '<div class="nebula-stat-col"><span class="nebula-stat-k">峰值</span><span class="nebula-stat-v wis-mono" id="nb-upeak">--</span></div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="nebula-stat-box">' +
+                '<div class="nebula-stat-ico pps">PPS</div>' +
+                '<div class="nebula-stat-cols">' +
+                  '<div class="nebula-stat-col"><span class="nebula-stat-k">PPS</span><span class="nebula-stat-v wis-mono" id="nb-pps">--</span></div>' +
+                  '<div class="nebula-stat-col"><span class="nebula-stat-k">SYN</span><span class="nebula-stat-v wis-mono" id="nb-syn">--</span></div>' +
+                  '<div class="nebula-stat-col"><span class="nebula-stat-k">SYN ACK</span><span class="nebula-stat-v wis-mono" id="nb-synack">--</span></div>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="nebula-meter"><i id="nb-meter-fill"></i></div>' +
+          '<div class="nebula-palette">' +
+            '<span class="wis-muted" style="font-size:12px">星云配色</span>' +
+            '<button type="button" class="nebula-swatch" data-nb-theme="cyan" style="background:radial-gradient(circle at 30% 30%,#a5f3fc,#0284c7);color:#38bdf8" title="青蓝星云"></button>' +
+            '<button type="button" class="nebula-swatch" data-nb-theme="violet" style="background:radial-gradient(circle at 30% 30%,#f3e8ff,#7e22ce);color:#a855f7" title="幻紫星云"></button>' +
+            '<button type="button" class="nebula-swatch" data-nb-theme="rose" style="background:radial-gradient(circle at 30% 30%,#ffe4e6,#e11d48);color:#fb7185" title="珊瑚星云"></button>' +
+            '<button type="button" class="nebula-swatch" data-nb-theme="amber" style="background:radial-gradient(circle at 30% 30%,#fef3c7,#d97706);color:#fbbf24" title="琥珀星云"></button>' +
+          '</div>' +
+          '<div class="nebula-hint">移动鼠标搅动星尘 · 点击核心触发星爆 · 三条轨道 = 三条线路，流量越大转得越亮</div>' +
+          '<div class="nebula-lines" id="nb-lines"></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="ik-bar" id="ik-traffic-bar">' +
+        '<div class="ik-card"><div class="ik-ico">⇅</div><div class="ik-cols">' +
+          '<div class="ik-col"><div class="ik-k">上行</div><div class="ik-v" id="ik-up">--</div></div>' +
+          '<div class="ik-col"><div class="ik-k">下行</div><div class="ik-v" id="ik-dn">--</div></div>' +
+        '</div></div>' +
+        '<div class="ik-card"><div class="ik-ico conn">☍</div><div class="ik-cols">' +
+          '<div class="ik-col"><div class="ik-k">连接数</div><div class="ik-v" id="ik-ctot">--</div></div>' +
+          '<div class="ik-col"><div class="ik-k">TCP</div><div class="ik-v" id="ik-ctcp">--</div></div>' +
+          '<div class="ik-col"><div class="ik-k">UDP</div><div class="ik-v" id="ik-cudp">--</div></div>' +
+          '<div class="ik-col"><div class="ik-k">ICMP</div><div class="ik-v" id="ik-cicmp">0</div></div>' +
+        '</div></div>' +
+        '<div class="ik-card" style="cursor:pointer" data-go="monitor/clients"><div class="ik-ico usr">👤</div><div class="ik-cols">' +
+          '<div class="ik-col"><div class="ik-k">当前设备</div><div class="ik-v" id="ik-ucur">--</div></div>' +
+          '<div class="ik-col"><div class="ik-k">峰值</div><div class="ik-v" id="ik-upeak">--</div></div>' +
+        '</div></div>' +
+        '<div class="ik-card"><div class="ik-ico pps">PPS</div><div class="ik-cols">' +
+          '<div class="ik-col"><div class="ik-k">PPS</div><div class="ik-v" id="ik-pps">--</div></div>' +
+          '<div class="ik-col"><div class="ik-k">SYN</div><div class="ik-v" id="ik-syn">--</div></div>' +
+          '<div class="ik-col"><div class="ik-k">SYN ACK</div><div class="ik-v" id="ik-synack">--</div></div>' +
+        '</div></div>' +
+      '</div>' +
+      '<div class="wis-kpis" id="ov-kpis">' +
+        '<div class="wis-kpi" data-go="monitor/dns-logs"><div class="wis-kpi-k"><span>DNS 响应</span><span class="wis-pill ok">MosDNS</span></div><div class="wis-kpi-v" id="k-dns-ms">--</div><div class="wis-kpi-s" id="k-dns-tot">-- 次解析</div></div>' +
+        '<div class="wis-kpi" data-go="dns/cache"><div class="wis-kpi-k"><span>缓存命中</span><span class="wis-pill ok">热路径</span></div><div class="wis-kpi-v" id="k-cache">--</div><div class="wis-kpi-s" id="k-cache-s">MosDNS 缓存</div></div>' +
+        '<div class="wis-kpi" id="k-host-card"><div class="wis-kpi-k"><span>主机负载</span><span class="wis-pill" id="k-cpu-tag">-- 核</span></div><div class="wis-kpi-v" id="k-mem">--</div><div class="wis-kpi-s" id="k-load">负载 --</div></div>' +
+        '<div class="wis-kpi" data-go="settings/proxy"><div class="wis-kpi-k"><span>代理累计</span><span class="wis-pill acc">TUN</span></div><div class="wis-kpi-v" id="k-tot">--</div><div class="wis-kpi-s" id="k-tot-s">MTU 9000 · GSO</div></div>' +
+      '</div>' +
+      '<div class="wis-grid12" style="margin-top:10px">' +
+        '<section class="wis-card wis-s8">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">入站协议状态 <span class="wis-pill ok" id="ov-inb-listen">● 监听中</span></div>' +
+            '<div class="wis-row">' +
+              '<button type="button" class="wis-btn sm ghost" data-go="inbounds/proxy">管理 →</button>' +
+            '</div>' +
+          '</div>' +
+          '<div id="ov-dist-body"><div class="wis-muted">采集入站协议状态中…</div></div>' +
+        '</section>' +
+        '<section class="wis-card wis-s4">' +
+          '<div class="wis-card-hd"><div class="wis-card-t">出口与节点</div><button type="button" class="wis-btn sm ghost" data-go="outbound/groups">管理 →</button></div>' +
+          '<div id="ov-out-body"><div class="wis-muted">读取节点组中…</div></div>' +
+        '</section>' +
+        '<section class="wis-card wis-s12">' +
+          '<div class="wis-card-hd" style="margin-bottom:4px">' +
+            '<div class="wis-card-t">近 10 分钟流量 &amp; DNS QPS 趋势 <span class="wis-muted" id="ov-trend-meta" style="font-size:11.5px;font-weight:500"></span></div>' +
+            '<div class="wis-row" style="gap:10px;font-size:11px;color:var(--w-muted,#94a3b8)">' +
+              '<span><i style="display:inline-block;width:8px;height:3px;border-radius:2px;background:#3b82f6;vertical-align:middle;margin-right:4px"></i>下行</span>' +
+              '<span><i style="display:inline-block;width:8px;height:3px;border-radius:2px;background:#34d399;vertical-align:middle;margin-right:4px"></i>上行</span>' +
+              '<span><i style="display:inline-block;width:8px;height:2px;border-top:2px dashed #a78bfa;vertical-align:middle;margin-right:4px"></i>DNS QPS</span>' +
+            '</div>' +
+          '</div>' +
+          '<div id="ov-trend-body" style="height:86px;position:relative"><div class="wis-muted" style="line-height:86px;text-align:center;font-size:12px">正在采集实时趋势…</div></div>' +
+        '</section>' +
+        '<section class="wis-card wis-s12">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">流量路径全景 <span class="wis-pill acc" id="ov-pano-core-pill">MosDNS → 代理 TUN</span></div>' +
+            '<div class="wis-row">' +
+              '<div class="wis-tabs">' +
+                '<button type="button" class="wis-tab ' + (panoFilter === 'all' ? 'on' : '') + '" data-pf="all">全部</button>' +
+                '<button type="button" class="wis-tab ' + (panoFilter === 'proxy' ? 'on' : '') + '" data-pf="proxy">代理</button>' +
+                '<button type="button" class="wis-tab ' + (panoFilter === 'direct' ? 'on' : '') + '" data-pf="direct">直连</button>' +
+              '</div>' +
+              '<button type="button" class="wis-btn sm" id="ov-pano-pause">' + (panoPaused ? '恢复飞线' : '暂停飞线') + '</button>' +
+              '<button type="button" class="wis-btn sm ghost" data-go="monitor/connections">实时连接 →</button>' +
+            '</div>' +
+          '</div>' +
+          '<div id="ov-pano-body"><div class="wis-muted">加载分流全景中…</div></div>' +
+        '</section>' +
+        '<section class="wis-card wis-s6">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">DNS 审计排行</div>' +
+            '<div class="wis-row">' +
+              '<div class="wis-tabs">' +
+                '<button type="button" class="wis-tab ' + (ovRankDim === 'domain' ? 'on' : '') + '" data-rk="domain">热门域名</button>' +
+                '<button type="button" class="wis-tab ' + (ovRankDim === 'client' ? 'on' : '') + '" data-rk="client">设备</button>' +
+                '<button type="button" class="wis-tab ' + (ovRankDim === 'slowest' ? 'on' : '') + '" data-rk="slowest">最慢</button>' +
+              '</div>' +
+              '<button type="button" class="wis-btn sm" id="ov-rank-full">完整排行 ↗</button>' +
+              '<button type="button" class="wis-btn sm ghost" data-go="monitor/dns-logs">全部日志 →</button>' +
+            '</div>' +
+          '</div>' +
+          '<div id="ov-rank-body"><div class="wis-muted">加载审计排行中…</div></div>' +
+        '</section>' +
+        '<section class="wis-card wis-s6">' +
+          '<div class="wis-card-hd"><div class="wis-card-t">DNS 上游统计</div><button type="button" class="wis-btn sm ghost" data-go="dns/upstreams">上游设置 →</button></div>' +
+          '<div id="ov-up-body"><div class="wis-muted">加载上游状态中…</div></div>' +
+        '</section>' +
+      '</div>';
+
+    root.querySelectorAll('[data-go]').forEach(function (el) {
+      el.onclick = function () { var p = el.dataset.go.split('/'); navigate(p[0], p[1]); };
+    });
+    document.getElementById('k-host-card').onclick = openHealthSummaryModal;
+    root.querySelectorAll('[data-ov-dist]').forEach(function (b) {
+      b.onclick = function () { ovDistDim = b.dataset.ovDist; loadOverviewPage(); };
+    });
+    root.querySelectorAll('[data-pf]').forEach(function (b) {
+      b.onclick = function () { panoFilter = b.dataset.pf; loadOverviewPage(); };
+    });
+    root.querySelectorAll('[data-rk]').forEach(function (b) {
+      b.onclick = function () { ovRankDim = b.dataset.rk; loadOverviewPage(); };
+    });
+    var fullRkBtn = document.getElementById('ov-rank-full');
+    if (fullRkBtn) fullRkBtn.onclick = function () { openFullDNSRankModal(ovRankDim); };
+    document.getElementById('ov-pano-pause').onclick = function () { panoPaused = !panoPaused; loadOverviewPage(); };
+
+    var ovInFlight = false;
+    var lastROSHealth = null;
+    var lastROSHealthAt = 0;
+    async function refreshOverviewData() {
+      if (curSection !== 'overview' || document.hidden || ovInFlight) return;
+      ovInFlight = true;
+      try {
+        var needHealth = !lastROSHealth || (Date.now() - lastROSHealthAt) > 25000;
+        var res = await Promise.all([
+          api('/overview'),
+          api('/connections'),
+          api('/proxies'),
+          dnsApi('/querylog/stats'),
+          dnsApi('/querylog/entries?limit=150'),
+          dnsApi('/querylog/rank/' + ovRankDim + '?limit=8'),
+          dnsApi('/status'),
+          api('/traffic-bar').catch(function () { return null; }),
+          api('/inbounds').catch(function () { return null; }),
+          api('/inbounds/activity').catch(function () { return null; }),
+          api('/traffic-trend').catch(function () { return null; }),
+          api('/ros/wans').catch(function () { return null; }),
+          needHealth ? api('/ros/health').catch(function () { return null; }) : Promise.resolve(lastROSHealth),
+          ensureROSDevMap(false),
+          api('/wg').catch(function () { return null; })
+        ]);
+        var ov = res[0] || {};
+        var conns = res[1] || {};
+        var proxies = (res[2] && res[2].proxies) || {};
+        var dnsStats = res[3] || {};
+        var dnsLogs = (res[4] && res[4].logs) || [];
+        var rankData = res[5];
+        var dnsStatus = res[6] || {};
+        var tb = (res[7] && res[7].data) || null;
+        var inbData = res[8] || {};
+        var inbAct = res[9] || {};
+        var trendData = res[10] || {};
+        var rosWans = res[11] || null;
+        if (needHealth && res[12]) { lastROSHealth = res[12]; lastROSHealthAt = Date.now(); }
+        var rosHealth = lastROSHealth;
+        var wgData = res[14] || null;
+        if (tb) {
+          var fmtBitRate = function (bps) {
+            if (!bps) return '0 K';
+            if (bps >= 1e9) return (bps / 1e9).toFixed(2) + ' G';
+            if (bps >= 1e6) return (bps / 1e6).toFixed(2) + ' M';
+            return (bps / 1e3).toFixed(0) + ' K';
+          };
+          var setT = function (id, val) { var el = document.getElementById(id); if (el) el.textContent = String(val); };
+          setT('ik-up', fmtBitRate(tb.up_bps));
+          setT('ik-dn', fmtBitRate(tb.down_bps));
+          setT('ik-ctot', tb.conns_total);
+          setT('ik-ctcp', tb.conns_tcp);
+          setT('ik-cudp', tb.conns_udp);
+          setT('ik-cicmp', tb.conns_icmp);
+          setT('ik-ucur', tb.clients_cur);
+          setT('ik-upeak', tb.clients_peak);
+          setT('ik-pps', tb.pps);
+          setT('ik-syn', tb.syn_rate);
+          setT('ik-synack', tb.syn_ack_rate);
+          setT('nb-ctot', tb.conns_total);
+          setT('nb-ctcp', tb.conns_tcp);
+          setT('nb-cudp', tb.conns_udp);
+          setT('nb-cicmp', tb.conns_icmp);
+          setT('nb-ucur', tb.clients_cur);
+          setT('nb-upeak', tb.clients_peak);
+          setT('nb-pps', tb.pps);
+          setT('nb-syn', tb.syn_rate);
+          setT('nb-synack', tb.syn_ack_rate);
+
+          // Render Nebula Core Tri-Line Hero Card + ROS health pills (and hide redundant ik-bar)
+          var nbCard = document.getElementById('ov-nebula-card');
+          var ikBarEl = document.getElementById('ik-traffic-bar');
+          var wanArr = (rosWans && rosWans.available && rosWans.wans) ? rosWans.wans : [];
+          if (nbCard && (wanArr.length || (rosHealth && rosHealth.available))) {
+            if (ikBarEl) ikBarEl.style.display = 'none';
+            if (nbCard.style.display === 'none') {
+              nbCard.style.display = 'grid';
+              applyNebulaTheme(nbCard, nebulaState.theme);
+              nbCard.querySelectorAll('.nebula-swatch').forEach(function (sw) {
+                sw.onclick = function () { applyNebulaTheme(nbCard, sw.dataset.nbTheme); };
+              });
+              mountNebulaCanvas(document.getElementById('ov-nebula-cv'));
+            }
+            if (wanArr.length) nebulaState.wans = wanArr;
+            var totDnMbps = (tb.down_bps || 0) / 1e6;
+            var totUpMbps = (tb.up_bps || 0) / 1e6;
+            var dnEl = document.getElementById('nb-dn-mbps');
+            var upEl = document.getElementById('nb-up-mbps');
+            var stEl = document.getElementById('nb-state-txt');
+            var mtEl = document.getElementById('nb-meter-fill');
+            if (dnEl) dnEl.textContent = totDnMbps >= 100 ? totDnMbps.toFixed(0) : totDnMbps.toFixed(1);
+            if (upEl) upEl.textContent = (totUpMbps >= 100 ? totUpMbps.toFixed(0) : totUpMbps.toFixed(1)) + ' Mbps';
+            if (stEl) {
+              var stTxt = totDnMbps >= 300 ? '核心疾速运转 · 高速吞吐'
+                : (totDnMbps >= 50 ? '核心活跃巡航 · 畅通'
+                : (totDnMbps >= 5 ? '核心平稳运行 · 轻载' : '核心呼吸中 · 待机'));
+              stEl.textContent = stTxt;
+            }
+            if (mtEl) {
+              var mPct = Math.max(2, Math.min(100, (totDnMbps / 500) * 100));
+              mtEl.style.width = mPct.toFixed(1) + '%';
+            }
+            var chkBox = document.getElementById('nb-ros-checks');
+            if (chkBox && rosHealth && rosHealth.checks) {
+              chkBox.innerHTML = rosHealth.checks.map(function (c) {
+                var cls = c.ok ? 'ok' : (c.status === 'bad' ? 'bad' : 'warn');
+                return '<span class="wis-pill ' + cls + '" title="' + esc(c.detail || '') + '" style="font-size:11px">' + (c.ok ? '✓ ' : '⚠ ') + esc(c.label) + '</span>';
+              }).join('');
+            }
+            var linesBox = document.getElementById('nb-lines');
+            if (linesBox && wanArr.length) {
+              var lineColors = ['#22d3ee', '#38bdf8', '#a78bfa', '#34d399'];
+              var maxLineMbps = Math.max(10, Math.max.apply(null, wanArr.map(function (w) { return (w.down_bps || 0) / 1e6; })));
+              linesBox.innerHTML = wanArr.map(function (w, idx) {
+                var col = lineColors[idx % lineColors.length];
+                var dMbps = (w.down_bps || 0) / 1e6;
+                var pct = w.running ? Math.max(dMbps > 0.05 ? 3 : 1, Math.min(100, (dMbps / maxLineMbps) * 100)) : 0;
+                return '<div class="nebula-line">' +
+                  '<span class="nebula-line-lbl" style="color:' + col + '">' +
+                    '<i style="width:6px;height:6px;border-radius:50%;background:' + (w.running ? col : '#ef4444') + ';box-shadow:0 0 6px ' + (w.running ? col : '#ef4444') + '"></i>' +
+                    esc(w.label || w.name) +
+                  '</span>' +
+                  '<div class="nebula-line-track"><div class="nebula-line-fill" style="width:' + pct.toFixed(1) + '%;background:' + col + ';box-shadow:0 0 8px ' + col + '"></div></div>' +
+                  '<span class="nebula-line-val wis-mono">' + dMbps.toFixed(1) + ' Mbps</span>' +
+                '</div>';
+              }).join('');
+            }
+          }
+        }
+
+        // Alerts
+        var alerts = [];
+        var proxyOK = ov.services && (ov.services.proxy === 'active' || ov.services.mihomo === 'active' || ov.services.singbox === 'active');
+        if (!proxyOK) alerts.push('代理内核未运行');
+        if (ov.services && ov.services.mosdns !== 'active') alerts.push('MosDNS 核心未运行');
+        var alEl = document.getElementById('ov-alerts');
+        if (alEl) {
+          alEl.innerHTML = alerts.length ? '<div class="wis-alert bad" style="margin-bottom:12px"><span>⚠️ ' + esc(alerts.join(' · ')) + '</span><button class="wis-btn sm pri" id="al-fix">打开运行摘要</button></div>' : '';
+          var af = document.getElementById('al-fix'); if (af) af.onclick = openHealthSummaryModal;
+        }
+
+        // Speeds
+        var nowTs = Date.now();
+        var sDown = 0, sUp = 0;
+        if (ovPrevSample && nowTs > ovPrevSample.ts) {
+          var dt = (nowTs - ovPrevSample.ts) / 1000;
+          sDown = Math.max(0, ((conns.downloadTotal || 0) - ovPrevSample.down) / dt);
+          sUp = Math.max(0, ((conns.uploadTotal || 0) - ovPrevSample.up) / dt);
+        }
+        ovPrevSample = { ts: nowTs, down: conns.downloadTotal || 0, up: conns.uploadTotal || 0 };
+
+        var connArr = conns.connections || [];
+        var tcpCnt = 0, udpCnt = 0, cliSet = {};
+        connArr.forEach(function (c) {
+          var m = c.metadata || {};
+          if (m.network === 'udp') udpCnt++; else tcpCnt++;
+          if (m.sourceIP) cliSet[m.sourceIP] = 1;
+        });
+
+        // Cache hit calc from MosDNS stats (fallback to dnsLogs)
+        var cacheHits = typeof dnsStats.cache_hits === 'number' ? dnsStats.cache_hits : 0;
+        var cachePct = typeof dnsStats.cache_hit_rate === 'number' ? Math.round(dnsStats.cache_hit_rate) : 0;
+        if (!cacheHits && dnsLogs.length) {
+          dnsLogs.forEach(function (e) { if (e.cache) cacheHits++; });
+          cachePct = Math.round((cacheHits / dnsLogs.length) * 100);
+        }
+
+        var setText = function (id, v) { var el = document.getElementById(id); if (el) el.textContent = v; };
+        setText('k-dl', fmtBytes(sDown) + '/s');
+        setText('k-ul', '↑ ' + fmtBytes(sUp) + '/s');
+        setText('k-conn', connArr.length + ' 条');
+        setText('k-conn-s', Object.keys(cliSet).length + ' 设备 · TCP ' + tcpCnt + ' / UDP ' + udpCnt);
+        var dnsMainMs = typeof dnsStats.p50_latency_ms === 'number' && dnsStats.total_queries > 0
+          ? (dnsStats.p50_latency_ms < 1 ? '< 1 ms' : dnsStats.p50_latency_ms.toFixed(1) + ' ms')
+          : (typeof dnsStats.average_duration_ms === 'number' ? dnsStats.average_duration_ms.toFixed(1) + ' ms' : '--');
+        var dnsSubTxt = (dnsStats.total_queries || 0).toLocaleString() + ' 次解析' +
+          (typeof dnsStats.average_duration_ms === 'number' && dnsStats.total_queries > 0 ? (' · 均值 ' + dnsStats.average_duration_ms.toFixed(1) + 'ms') : '');
+        setText('k-dns-ms', dnsMainMs);
+        setText('k-dns-tot', dnsSubTxt);
+        setText('k-cache', cachePct + '%');
+        setText('k-cache-s', typeof dnsStats.cache_size === 'number' ? ('缓存 ' + dnsStats.cache_size + ' 条 · 命中 ' + cacheHits + ' 次') : ('近 ' + dnsLogs.length + ' 次命中 ' + cacheHits + ' 次'));
+        setText('k-cpu-tag', (ov.system ? ov.system.cpus : '-') + ' 核');
+        setText('k-mem', (ov.system ? ov.system.mem_used_mb : 0) + ' MB');
+        setText('k-load', '负载 ' + Number((ov.system && ov.system.load1) || 0).toFixed(2) + ' · 总 ' + (ov.system ? ov.system.mem_total_mb : 0) + 'M');
+        setText('k-tot', fmtBytes((conns.downloadTotal || 0) + (conns.uploadTotal || 0)));
+        setText('k-tot-s', '↓' + fmtBytes(conns.downloadTotal) + ' · ↑' + fmtBytes(conns.uploadTotal));
+
+        // Inbound Protocol Status (WispBoo-style card)
+        var distEl = document.getElementById('ov-dist-body');
+        if (distEl) {
+          var customItems = Array.isArray(inbData.items) ? inbData.items : [];
+          var enabledCustom = customItems.filter(function (x) { return x && x.enabled; });
+          var listenTotal = 2 + customItems.length;
+          var listenOn = 2 + enabledCustom.length;
+          var listenBadge = document.getElementById('ov-inb-listen');
+          if (listenBadge) listenBadge.textContent = '● ' + listenOn + '/' + listenTotal + ' 监听';
+
+          var tunCnt = 0, tunBytes = 0, mixCnt = 0, mixBytes = 0, cusCnt = 0, cusBytes = 0;
+          var customPorts = {};
+          customItems.forEach(function (it) { if (it && it.port) customPorts[String(it.port)] = it; });
+
+          connArr.forEach(function (c) {
+            var m = c.metadata || {};
+            var t = String(m.type || '').toLowerCase();
+            var bytes = (c.download || 0) + (c.upload || 0);
+            if (t.indexOf('http') >= 0 || t.indexOf('socks') >= 0 || t.indexOf('mixed') >= 0 || String(m.inboundPort || '') === '7890') {
+              mixCnt++; mixBytes += bytes;
+            } else if (customPorts[String(m.inboundPort || '')] || t.indexOf('vless') >= 0 || t.indexOf('trojan') >= 0 || t.indexOf('shadowsocks') >= 0 || t.indexOf('hysteria') >= 0 || t.indexOf('tuic') >= 0) {
+              cusCnt++; cusBytes += bytes;
+            } else {
+              tunCnt++; tunBytes += bytes;
+            }
+          });
+          if (typeof inbAct.active_count === 'number' && inbAct.active_count > cusCnt) {
+            cusCnt = inbAct.active_count;
+          }
+
+          var allInbCnt = tunCnt + mixCnt + cusCnt;
+          var pTun = allInbCnt ? Math.round((tunCnt / allInbCnt) * 100) : 0;
+          var pMix = allInbCnt ? Math.round((mixCnt / allInbCnt) * 100) : 0;
+          var pCus = allInbCnt ? Math.max(0, 100 - pTun - pMix) : 0;
+
+          var byInb = (inbAct && inbAct.by_inbound) || {};
+          var uniqCli = Number(inbAct.unique_clients || 0);
+          var recentCnt = Number(inbAct.recent_count || 0);
+          var wgCfg = (wgData && wgData.config) || null;
+          var wgPeers = (wgData && wgData.peers) || [];
+          var wgActive = !!(wgData && wgData.running && wgCfg && wgCfg.enabled);
+          var wgOnline = 0, wgBytes = 0;
+          wgPeers.forEach(function (p) {
+            if (p.online || (p.latest_handshake && p.latest_handshake > 0 && (Date.now() / 1000 - p.latest_handshake) < 180)) wgOnline++;
+            wgBytes += Number(p.rx_bytes || 0) + Number(p.tx_bytes || 0);
+          });
+          var wgRowHtml = wgCfg ? (
+            '<div class="wb-pano-item" data-ov-wg-go="1" style="padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer">' +
+              '<div style="min-width:0;flex:1">' +
+                '<div class="wis-row" style="gap:7px;flex-wrap:nowrap">' +
+                  '<i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:' + (wgActive ? '#34d399' : '#64748b') + ';flex:none"></i>' +
+                  '<b style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">WireGuard 回家 (' + esc(wgCfg.interface || 'wg0') + ')</b>' +
+                  '<span class="wis-pill ' + (wgActive ? 'acc' : '') + '" style="font-size:10px;padding:1px 6px">WIREGUARD</span>' +
+                '</div>' +
+                '<div class="wis-mono wis-muted" style="font-size:11px;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+                  'UDP :' + esc(wgCfg.port || 51820) + (wgCfg.endpoint ? (' · ' + esc(wgCfg.endpoint)) : '') + ' · ' + wgPeers.length + ' 设备' +
+                '</div>' +
+              '</div>' +
+              '<div style="text-align:right;flex:none">' +
+                '<div style="font-size:12px"><span class="wis-pill ' + (wgActive ? 'ok' : '') + '" style="font-size:10.5px">' + (wgActive ? (wgOnline + ' 在线') : '已停用') + '</span></div>' +
+                '<div class="wis-mono wis-muted" style="font-size:11px;margin-top:4px">' + fmtBytes(wgBytes) + '</div>' +
+              '</div>' +
+            '</div>'
+          ) : '';
+          var totalInbEnabled = enabledCustom.length + (wgActive ? 1 : 0);
+          var totalInbCount = customItems.length + (wgCfg ? 1 : 0);
+          var rightBody = '';
+          if (!customItems.length && !wgCfg) {
+            rightBody = '<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:18px 0">' +
+              '<div class="wis-muted" style="font-size:12.5px">尚未添加自定义协议入站</div>' +
+              '<button type="button" class="wis-btn sm" data-ov-inb-go="1">+ 去添加入站</button>' +
+            '</div>';
+          } else {
+            rightBody = '<div style="display:flex;flex-direction:column;gap:8px;flex:1">' +
+              wgRowHtml +
+              customItems.map(function (it) {
+                var st = byInb[it.id] || byInb[it.name] || {};
+                var onCnt = Number(st.active || st.count || 0);
+                var trBytes = Number(st.bytes || ((st.download || 0) + (st.upload || 0)) || 0);
+                var protoLbl = String(it.protocol || 'custom').toUpperCase();
+                var dotColor = it.enabled ? '#34d399' : '#64748b';
+                return '<div class="wb-pano-item" data-ov-inb-go="1" style="padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:12px">' +
+                  '<div style="min-width:0;flex:1">' +
+                    '<div class="wis-row" style="gap:7px;flex-wrap:nowrap">' +
+                      '<i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:' + dotColor + ';flex:none"></i>' +
+                      '<b style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(it.name || it.id) + '</b>' +
+                      '<span class="wis-pill ' + (it.enabled ? 'acc' : '') + '" style="font-size:10px;padding:1px 6px">' + esc(protoLbl) + '</span>' +
+                    '</div>' +
+                    '<div class="wis-mono wis-muted" style="font-size:11px;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+                      esc((it.listen || '::') + ':' + it.port) + (it.sni ? (' · SNI ' + esc(it.sni)) : '') +
+                    '</div>' +
+                  '</div>' +
+                  '<div style="text-align:right;flex:none">' +
+                    '<div style="font-size:12px"><span class="wis-pill ' + (it.enabled ? 'ok' : '') + '" style="font-size:10.5px">' + (it.enabled ? (onCnt + ' 在线') : '已停用') + '</span></div>' +
+                    '<div class="wis-mono wis-muted" style="font-size:11px;margin-top:4px">' + fmtBytes(trBytes) + '</div>' +
+                  '</div>' +
+                '</div>';
+              }).join('') +
+            '</div>';
+          }
+
+          distEl.style.height = 'calc(100% - 36px)';
+          distEl.innerHTML =
+            '<div class="ov-inb-grid">' +
+              '<div class="ov-inb-left">' +
+                '<div>' +
+                  '<div class="wis-muted" style="font-size:12px;margin-bottom:6px">入站活跃连接构成</div>' +
+                  '<div style="display:flex;align-items:baseline;gap:8px">' +
+                    '<span class="wis-mono" style="font-size:30px;font-weight:800;line-height:1">' + allInbCnt + '</span>' +
+                    '<span class="wis-muted" style="font-size:12.5px">透明网关</span>' +
+                  '</div>' +
+                  '<div style="margin-top:12px;height:7px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden;display:flex;gap:2px">' +
+                    (pTun ? '<i style="display:block;height:100%;width:' + pTun + '%;background:#3b82f6"></i>' : '') +
+                    (pMix ? '<i style="display:block;height:100%;width:' + pMix + '%;background:#34d399"></i>' : '') +
+                    (pCus ? '<i style="display:block;height:100%;width:' + pCus + '%;background:#a78bfa"></i>' : '') +
+                  '</div>' +
+                  '<div class="wis-row" style="gap:12px;margin-top:9px;font-size:11.5px;color:var(--w-muted,#94a3b8)">' +
+                    '<span><i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#3b82f6;margin-right:4px"></i>透明 ' + tunCnt + '</span>' +
+                    '<span><i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#34d399;margin-right:4px"></i>Mixed ' + mixCnt + '</span>' +
+                    '<span><i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#a78bfa;margin-right:4px"></i>自定义 ' + cusCnt + '</span>' +
+                  '</div>' +
+                '</div>' +
+                '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' +
+                  '<div class="wis-tile" style="padding:10px 11px">' +
+                    '<div class="wis-row" style="justify-content:space-between;font-size:12px"><b>透明</b><span class="wis-muted">' + tunCnt + ' 连接</span></div>' +
+                    '<div class="wis-mono" style="font-size:14px;font-weight:700;margin-top:5px">' + fmtBytes(tunBytes) + '</div>' +
+                    '<div class="wis-mono wis-muted" style="font-size:10.5px;margin-top:3px">utun · MTU 9000</div>' +
+                  '</div>' +
+                  '<div class="wis-tile" style="padding:10px 11px">' +
+                    '<div class="wis-row" style="justify-content:space-between;font-size:12px"><b>Mixed</b><span class="wis-muted">' + mixCnt + ' 连接</span></div>' +
+                    '<div class="wis-mono" style="font-size:14px;font-weight:700;margin-top:5px">' + fmtBytes(mixBytes) + '</div>' +
+                    '<div class="wis-mono wis-muted" style="font-size:10.5px;margin-top:3px">:7890 · :53</div>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+              '<div style="border-radius:12px;background:rgba(9,14,28,.45);border:1px solid rgba(255,255,255,.07);padding:12px 14px;display:flex;flex-direction:column;justify-content:space-between;gap:10px">' +
+                '<div class="wis-row" style="justify-content:space-between">' +
+                  '<span class="wis-muted" style="font-size:12px;font-weight:600">回家与自定义协议入站（' + totalInbEnabled + '/' + totalInbCount + ' 启用）</span>' +
+                  '<button type="button" class="wis-btn sm ghost" data-ov-inb-go="1" style="padding:2px 8px;font-size:11px">配置入站 →</button>' +
+                '</div>' +
+                rightBody +
+                '<div class="wis-row" style="justify-content:space-between;padding-top:8px;border-top:1px solid rgba(255,255,255,.06);font-size:11.5px;color:var(--w-muted,#94a3b8)">' +
+                  '<span>近期独立来源 <b style="color:var(--w-fg,#f1f5f9)">' + uniqCli + '</b> · 连入记录 <b style="color:var(--w-fg,#f1f5f9)">' + recentCnt + '</b></span>' +
+                  '<span style="cursor:pointer;color:var(--w-accent,#60a5fa)" data-ov-inb-go="1">查看连入详情 ↗</span>' +
+                '</div>' +
+              '</div>' +
+            '</div>';
+          distEl.querySelectorAll('[data-ov-inb-go]').forEach(function (el) {
+            el.onclick = function () { navigate('inbounds', 'proxy'); };
+          });
+          distEl.querySelectorAll('[data-ov-wg-go]').forEach(function (el) {
+            el.onclick = function () { navigate('inbounds', 'wg'); };
+          });
+        }
+
+        // Outbound Summary (with per-group live speed & traffic share bar)
+        var outEl = document.getElementById('ov-out-body');
+        if (outEl) {
+          var showGrps = ['🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点']
+            .filter(function (g) { return proxies[g]; });
+
+          var grpBytes = {}, grpConns = {};
+          var totalGrpBytes = 0;
+          connArr.forEach(function (c) {
+            var ch = c.chains || [];
+            var b = (c.download || 0) + (c.upload || 0);
+            var matchedRegion = false;
+            showGrps.forEach(function (gn) {
+              if (ch.indexOf(gn) >= 0) {
+                grpBytes[gn] = (grpBytes[gn] || 0) + b;
+                grpConns[gn] = (grpConns[gn] || 0) + 1;
+                if (gn !== '🚀 默认代理') matchedRegion = true;
+              }
+            });
+            if (matchedRegion) totalGrpBytes += b;
+          });
+          if (!totalGrpBytes) {
+            showGrps.forEach(function (gn) {
+              if (gn !== '🚀 默认代理') totalGrpBytes += (grpBytes[gn] || 0);
+            });
+          }
+          var defaultBytes = grpBytes['🚀 默认代理'] || 0;
+          var denomBytes = Math.max(totalGrpBytes, defaultBytes, 1);
+
+          if (!window.__ldmPrevGrp) window.__ldmPrevGrp = { ts: 0, bytes: {} };
+          var prevG = window.__ldmPrevGrp;
+          var dtG = (prevG.ts && nowTs > prevG.ts) ? ((nowTs - prevG.ts) / 1000) : 0;
+
+          outEl.innerHTML = showGrps.map(function (gName) {
+            var g = proxies[gName];
+            var chain = [];
+            var curN = g && g.now ? g.now : '';
+            var seenN = {};
+            for (var hop = 0; hop < 6 && curN && !seenN[curN]; hop++) {
+              seenN[curN] = true;
+              chain.push(curN);
+              var np = proxies[curN];
+              if (!np || !np.now) break;
+              curN = np.now;
+            }
+            var leafNow = chain.length ? chain[chain.length - 1] : '-';
+            var chainTip = chain.length > 1 ? ('实际链路：' + chain.map(fmtTarget).join(' → ')) : fmtTarget(leafNow);
+            var dly = getEffectiveDelay(proxies, gName, 0);
+            var cls = dly <= 0 ? '' : (dly < 120 ? 'ok' : (dly < 250 ? 'warn' : 'bad'));
+            var curB = grpBytes[gName] || 0;
+            var cnt = grpConns[gName] || 0;
+            var prevB = prevG.bytes[gName] || 0;
+            var spd = (dtG > 0.2 && curB >= prevB) ? ((curB - prevB) / dtG) : 0;
+            var pct = curB > 0 ? Math.min(100, Math.max(1, Math.round((curB / denomBytes) * 100))) : 0;
+            var midTop = spd >= 1024
+              ? ('<span class="wis-mono" style="color:var(--w-accent,#60a5fa);font-weight:700">↓ ' + fmtBytes(spd) + '/s</span>')
+              : (cnt > 0 ? ('<span class="wis-mono wis-muted">' + cnt + ' 连接 · ' + fmtBytes(curB) + '</span>') : '<span class="wis-muted">空闲</span>');
+
+            return '<div class="wis-bar-row ov-out-row" style="cursor:pointer;padding:4px 0;border-bottom:1px dashed rgba(255,255,255,.07)" data-ov-grp="1">' +
+              '<div style="min-width:0">' +
+                '<div class="wis-bar-name" style="font-weight:700;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(gName) + '</div>' +
+                '<div class="wis-muted" style="font-size:11px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(chainTip) + '">→ ' + esc(fmtTarget(leafNow)) + '</div>' +
+              '</div>' +
+              '<div style="min-width:0">' +
+                '<div style="display:flex;justify-content:space-between;align-items:baseline;font-size:11px;margin-bottom:4px">' +
+                  midTop +
+                  '<span class="wis-mono" style="color:' + (pct > 0 ? 'var(--w-fg,#e2e8f0)' : 'var(--w-muted,#64748b)') + ';font-weight:600">' + pct + '%</span>' +
+                '</div>' +
+                '<div style="height:5px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden">' +
+                  '<div style="height:100%;width:' + pct + '%;border-radius:999px;background:linear-gradient(90deg,#3b82f6,#34d399);transition:width .35s ease"></div>' +
+                '</div>' +
+              '</div>' +
+              '<span class="wis-pill ' + cls + '" style="flex:none">' + (dly > 0 ? dly + 'ms' : '未测') + '</span>' +
+            '</div>';
+          }).join('') || '<div class="wis-muted">暂无节点组</div>';
+
+          window.__ldmPrevGrp = { ts: nowTs, bytes: grpBytes };
+          outEl.querySelectorAll('[data-ov-grp]').forEach(function (r) { r.onclick = function () { navigate('outbound', 'groups'); }; });
+        }
+
+        // 10-min Traffic & DNS QPS Sparkline
+        var trEl = document.getElementById('ov-trend-body');
+        if (trEl) {
+          var pts = Array.isArray(trendData.points) ? trendData.points : [];
+          var fmtBpsShort = function (bps) {
+            if (!bps) return '0 K';
+            if (bps >= 1e9) return (bps / 1e9).toFixed(2) + ' Gbps';
+            if (bps >= 1e6) return (bps / 1e6).toFixed(1) + ' Mbps';
+            return (bps / 1e3).toFixed(0) + ' Kbps';
+          };
+          if (pts.length >= 2) {
+            var W = 1000, H = 86, padL = 66, padR = 54, padT = 8, padB = 10;
+            var plotW = W - padL - padR, usableH = H - padT - padB;
+            var maxBps = 100000, maxQps = 5;
+            pts.forEach(function (p) {
+              if (p.down_bps > maxBps) maxBps = p.down_bps;
+              if (p.up_bps > maxBps) maxBps = p.up_bps;
+              if (p.dns_qps > maxQps) maxQps = p.dns_qps;
+            });
+            var xAt = function (i) { return padL + (i / (pts.length - 1)) * plotW; };
+            var yAt = function (val, maxV) { return padT + usableH - Math.min(1, (val || 0) / maxV) * usableH; };
+            var toPath = function (getter, maxV) {
+              return pts.map(function (p, i) {
+                return (i === 0 ? 'M' : 'L') + xAt(i).toFixed(1) + ',' + yAt(getter(p), maxV).toFixed(1);
+              }).join(' ');
+            };
+            var dPath = toPath(function (p) { return p.down_bps; }, maxBps);
+            var uPath = toPath(function (p) { return p.up_bps; }, maxBps);
+            var qPath = toPath(function (p) { return p.dns_qps; }, maxQps);
+            var dArea = dPath + ' L' + (padL + plotW).toFixed(1) + ',' + (H - padB) + ' L' + padL + ',' + (H - padB) + ' Z';
+            var lastP = pts[pts.length - 1];
+            var metaEl = document.getElementById('ov-trend-meta');
+            var defaultMeta = '当前 ↓ ' + fmtBpsShort(lastP.down_bps) + ' · ↑ ' + fmtBpsShort(lastP.up_bps) + ' · DNS ' + Number(lastP.dns_qps || 0).toFixed(1) + ' qps · 峰值 ↓ ' + fmtBpsShort(maxBps);
+            if (metaEl && !trEl.dataset.hovering) metaEl.textContent = defaultMeta;
+
+            var yMid = padT + usableH / 2;
+            var yBot = H - padB;
+            trEl.innerHTML =
+              '<svg id="ov-trend-svg" viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:86px;display:block;cursor:crosshair">' +
+                '<defs><linearGradient id="tr-dl-g" x1="0" y1="0" x2="0" y2="1">' +
+                  '<stop offset="0%" stop-color="#3b82f6" stop-opacity="0.32"/>' +
+                  '<stop offset="100%" stop-color="#3b82f6" stop-opacity="0.01"/>' +
+                '</linearGradient></defs>' +
+                // 水平参考线
+                '<line x1="' + padL + '" y1="' + padT + '" x2="' + (W - padR) + '" y2="' + padT + '" stroke="rgba(255,255,255,0.06)" stroke-dasharray="3 4"/>' +
+                '<line x1="' + padL + '" y1="' + yMid.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + yMid.toFixed(1) + '" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 4"/>' +
+                '<line x1="' + padL + '" y1="' + yBot + '" x2="' + (W - padR) + '" y2="' + yBot + '" stroke="rgba(255,255,255,0.1)"/>' +
+                // 左侧带宽 Y 轴刻度
+                '<text x="' + (padL - 6) + '" y="' + (padT + 4) + '" text-anchor="end" fill="#60a5fa" font-size="10.5" font-family="ui-monospace,Menlo,monospace">' + esc(fmtBpsShort(maxBps)) + '</text>' +
+                '<text x="' + (padL - 6) + '" y="' + (yMid + 3).toFixed(1) + '" text-anchor="end" fill="#94a3b8" font-size="10" font-family="ui-monospace,Menlo,monospace">' + esc(fmtBpsShort(maxBps / 2)) + '</text>' +
+                '<text x="' + (padL - 6) + '" y="' + (yBot + 2) + '" text-anchor="end" fill="#64748b" font-size="10" font-family="ui-monospace,Menlo,monospace">0</text>' +
+                // 右侧 DNS QPS Y 轴刻度
+                '<text x="' + (W - padR + 6) + '" y="' + (padT + 4) + '" text-anchor="start" fill="#a78bfa" font-size="10.5" font-family="ui-monospace,Menlo,monospace">' + maxQps.toFixed(0) + ' qps</text>' +
+                '<text x="' + (W - padR + 6) + '" y="' + (yMid + 3).toFixed(1) + '" text-anchor="start" fill="#94a3b8" font-size="10" font-family="ui-monospace,Menlo,monospace">' + (maxQps / 2).toFixed(0) + '</text>' +
+                '<text x="' + (W - padR + 6) + '" y="' + (yBot + 2) + '" text-anchor="start" fill="#64748b" font-size="10" font-family="ui-monospace,Menlo,monospace">0</text>' +
+                // 曲线与面积
+                '<path d="' + dArea + '" fill="url(#tr-dl-g)"/>' +
+                '<path d="' + dPath + '" fill="none" stroke="#3b82f6" stroke-width="2" vector-effect="non-scaling-stroke"/>' +
+                '<path d="' + uPath + '" fill="none" stroke="#34d399" stroke-width="1.6" vector-effect="non-scaling-stroke"/>' +
+                '<path d="' + qPath + '" fill="none" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>' +
+                // 悬停准星线与圆点
+                '<line id="tr-cursor" x1="0" y1="' + padT + '" x2="0" y2="' + yBot + '" stroke="rgba(255,255,255,0.35)" stroke-dasharray="2 2" style="display:none"/>' +
+                '<circle id="tr-dot-d" r="3.5" fill="#3b82f6" stroke="#fff" stroke-width="1" style="display:none"/>' +
+                '<circle id="tr-dot-q" r="3" fill="#a78bfa" stroke="#fff" stroke-width="1" style="display:none"/>' +
+              '</svg>';
+
+            var svgEl = document.getElementById('ov-trend-svg');
+            if (svgEl) {
+              svgEl.onmousemove = function (ev) {
+                var rc = svgEl.getBoundingClientRect();
+                var relX = ((ev.clientX - rc.left) / rc.width) * W;
+                var ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
+                var idx = Math.round(ratio * (pts.length - 1));
+                var p = pts[idx];
+                if (!p) return;
+                trEl.dataset.hovering = '1';
+                var cx = xAt(idx);
+                var cur = document.getElementById('tr-cursor');
+                var dd = document.getElementById('tr-dot-d');
+                var dq = document.getElementById('tr-dot-q');
+                if (cur) { cur.setAttribute('x1', cx); cur.setAttribute('x2', cx); cur.style.display = ''; }
+                if (dd) { dd.setAttribute('cx', cx); dd.setAttribute('cy', yAt(p.down_bps, maxBps)); dd.style.display = ''; }
+                if (dq) { dq.setAttribute('cx', cx); dq.setAttribute('cy', yAt(p.dns_qps, maxQps)); dq.style.display = ''; }
+                if (metaEl) {
+                  var dt = new Date((p.ts || 0) * 1000);
+                  var tsStr = String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0') + ':' + String(dt.getSeconds()).padStart(2, '0');
+                  metaEl.textContent = '[' + tsStr + '] ↓ ' + fmtBpsShort(p.down_bps) + ' · ↑ ' + fmtBpsShort(p.up_bps) + ' · DNS ' + Number(p.dns_qps || 0).toFixed(1) + ' qps · ' + (p.conns || 0) + ' 连接';
+                }
+              };
+              svgEl.onmouseleave = function () {
+                delete trEl.dataset.hovering;
+                ['tr-cursor', 'tr-dot-d', 'tr-dot-q'].forEach(function (id) {
+                  var el = document.getElementById(id); if (el) el.style.display = 'none';
+                });
+                if (metaEl) metaEl.textContent = defaultMeta;
+              };
+            }
+          }
+        }
+
+        // Panorama
+        var panoEl = document.getElementById('ov-pano-body');
+        var coreLabel = (ov.backend && ov.backend.active === 'sing-box') ? 'sing-box' : 'Mihomo';
+        var corePill = document.getElementById('ov-pano-core-pill');
+        if (corePill) corePill.textContent = 'MosDNS → ' + coreLabel + ' TUN';
+        if (panoEl) {
+          var filteredConns = connArr.filter(function (c) {
+            var leaf = (c.chains && c.chains[0]) || 'DIRECT';
+            if (panoFilter === 'proxy') return leaf !== 'DIRECT';
+            if (panoFilter === 'direct') return leaf === 'DIRECT';
+            return true;
+          });
+          panoEl.innerHTML = renderPanoramaWidget(
+            { connections: filteredConns, downloadTotal: conns.downloadTotal, uploadTotal: conns.uploadTotal },
+            dnsStats, dnsLogs, sDown, sUp, panoPaused, coreLabel
+          );
+          hydratePanoramaSVG(panoEl, panoPaused, sDown + sUp);
+        }
+
+        // DNS Audit Rank & Upstreams summary (MosDNS native health + live connection fallback)
+        var mosHealthItems = [];
+        try {
+          var mh = await api('/dns/upstreams-health');
+          mosHealthItems = (mh && Array.isArray(mh.items)) ? mh.items : [];
+        } catch (_) {}
+
+        var rkEl = document.getElementById('ov-rank-body');
+        if (rkEl) {
+          var list = Array.isArray(rankData) ? rankData
+            : (rankData && (Array.isArray(rankData.items) ? rankData.items
+              : (Array.isArray(rankData.ranks) ? rankData.ranks
+                : (Array.isArray(rankData.entries) ? rankData.entries
+                  : (Array.isArray(rankData.data) ? rankData.data : []))))) || [];
+          // Fallback: aggregate live connections / upstream latency when MosDNS runs in silent high-QPS mode
+          if (!list.length) {
+            if (ovRankDim === 'domain') {
+              var hMap = {};
+              connArr.forEach(function (c) {
+                var m = c.metadata || {};
+                var host = m.host || m.sniffHost || '';
+                if (host) hMap[host] = (hMap[host] || 0) + 1;
+              });
+              list = Object.keys(hMap).map(function (k) { return { domain: k, count: hMap[k] }; })
+                .sort(function (a, b) { return b.count - a.count; });
+            } else if (ovRankDim === 'client') {
+              var cMap = {};
+              connArr.forEach(function (c) {
+                var ip = (c.metadata && c.metadata.sourceIP) || '';
+                if (ip) cMap[ip] = (cMap[ip] || 0) + 1;
+              });
+              list = Object.keys(cMap).map(function (k) { return { client: k, count: cMap[k] }; })
+                .sort(function (a, b) { return b.count - a.count; });
+            } else if (ovRankDim === 'slowest') {
+              list = mosHealthItems.filter(function (x) { return x.enabled && x.ok; })
+                .map(function (x) { return { name: (x.label || x.tag) + ' (' + (x.group === 'cn' ? '国内' : '境外') + ')', duration_ms: x.rtt_ms }; })
+                .sort(function (a, b) { return b.duration_ms - a.duration_ms; });
+            }
+          }
+          if (list.length) {
+            var maxC = Number(list[0].count || list[0].duration_ms || list[0].avg_ms || 1) || 1;
+            rkEl.innerHTML = list.slice(0, 5).map(function (it) {
+              var name = it.domain || it.query_name || it.client || it.ip || it.name || it.key || '-';
+              var dispName = ovRankDim === 'client' ? fmtClientIP(name) : name;
+              var val = ovRankDim === 'slowest' ? (Number(it.duration_ms || it.avg_ms || 0).toFixed(1) + ' ms') : ((it.count || 0) + ' 连接');
+              var num = Number(it.count || it.duration_ms || it.avg_ms || 0);
+              var pct = Math.max(5, Math.round((num / maxC) * 100));
+              return '<div class="wis-bar-row" style="cursor:pointer" data-rk-jump="' + esc(name) + '" title="点击查看详情">' +
+                '<div class="wis-bar-top"><span class="wis-bar-name wis-mono">' + esc(dispName) + '</span><span class="wis-bar-val">' + esc(val) + '</span></div>' +
+                '<div class="wis-bar-track"><div class="wis-bar-fill ' + (ovRankDim === 'slowest' ? 'warn' : '') + '" style="width:' + pct + '%"></div></div>' +
+              '</div>';
+            }).join('');
+            rkEl.querySelectorAll('[data-rk-jump]').forEach(function (row) {
+              row.onclick = function () { jumpToDNSLogsWithQuery(row.dataset.rkJump); };
+            });
+          } else {
+            rkEl.innerHTML = '<div class="wis-muted" style="padding:18px 0;text-align:center">暂无活跃连接与排行数据</div>';
+          }
+        }
+
+        // DNS Upstreams summary (MosDNS live probed latencies)
+        var upEl = document.getElementById('ov-up-body');
+        if (upEl) {
+          var enabledUps = mosHealthItems.filter(function (x) { return x.enabled; });
+          if (enabledUps.length) {
+            upEl.innerHTML = '<div class="wis-tbl-wrap"><table class="wis-tbl"><thead><tr><th>上游名称</th><th>分组</th><th>实测延迟</th></tr></thead><tbody>' +
+              enabledUps.slice(0, 6).map(function (u) {
+                var grp = u.group === 'cn'
+                  ? '<span class="wis-pill ok" style="font-size:10.5px;padding:1px 6px">国内直连</span>'
+                  : '<span class="wis-pill acc" style="font-size:10.5px;padding:1px 6px">境外加密</span>';
+                var lat = u.ok
+                  ? ('<span class="wis-pill ' + (u.rtt_ms > 280 ? 'warn' : 'ok') + ' wis-mono">' + Number(u.rtt_ms).toFixed(1) + ' ms</span>')
+                  : '<span class="wis-pill bad">超时</span>';
+                return '<tr><td style="font-weight:500">' + esc(u.label || u.tag) + '</td><td>' + grp + '</td><td>' + lat + '</td></tr>';
+              }).join('') +
+            '</tbody></table></div>';
+          } else {
+            upEl.innerHTML = '<div class="wis-muted" style="padding:18px 0;text-align:center">暂无已启用的上游服务器，可点击右上角配置</div>';
+          }
+        }
+      } catch (e) {}
+      finally { ovInFlight = false; }
+    }
+
+    await refreshOverviewData();
+    connAutoTimer = setInterval(refreshOverviewData, 5000);
+  }
+
+  function parseDNSUpstream(entry) {
+    var raw = (entry && entry.upstream_attempt) || (entry && entry.origin && entry.origin.upstream_attempt) || '';
+    if (!raw && entry && entry.domain_set) raw = entry.domain_set;
+    if (!raw) return { label: '未知', kind: 'muted', raw: '' };
+    var low = raw.toLowerCase();
+    if (low.indexOf('blocked_') === 0) return { label: '拦截特殊类型', kind: 'muted', raw: raw };
+    if (low.indexOf('fakeip:') === 0 || low.indexOf('proxy:') === 0 || low.indexOf('mihomo') !== -1 || low.indexOf('foreign') === 0) {
+      return { label: 'Fake-IP 代理', kind: 'proxy', raw: raw };
+    }
+    var clean = raw.replace(/^(domestic|proxy|foreign|foreign_ecs|fakeip):/, '').replace(/#\d+$/, '').replace(/_/g, ' ');
+    if (clean === 'learned realip') clean = '国内直连';
+    if (clean === 'cache main') clean = '本地缓存';
+    return { label: clean || raw, kind: 'direct', raw: raw };
+  }
+
+  function ensurePanoStyles() {
+    if (document.getElementById('wb-pano-style')) return;
+    var st = document.createElement('style');
+    st.id = 'wb-pano-style';
+    st.textContent =
+      '.wb-pano-wrap{display:flex;flex-direction:column;gap:8px}' +
+      '.wb-pano-ratio{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 12px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);font-size:11.5px}' +
+      '.wb-pano-legend{display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-weight:600}' +
+      '.wb-pano-legend span{display:inline-flex;align-items:center;gap:6px}' +
+      '.wb-pdot{width:8px;height:8px;border-radius:50%;display:inline-block}' +
+      '.wb-pdot.ok{background:#34d399;box-shadow:0 0 8px rgba(52,211,153,.55)}' +
+      '.wb-pdot.warn{background:#60a5fa;box-shadow:0 0 8px rgba(96,165,250,.55)}' +
+      '.wb-pano-rbar{flex:1;min-width:120px;height:7px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;display:flex;gap:2px}' +
+      '.wb-pano-rbar i{display:block;height:100%;transition:width .3s ease}' +
+      '.wb-pano-rbar i.ok{background:linear-gradient(90deg,#10b981,#34d399)}' +
+      '.wb-pano-rbar i.warn{background:linear-gradient(90deg,#3b82f6,#818cf8)}' +
+      '.wb-pano-stage{position:relative;border-radius:12px;background:rgba(9,14,28,.55);border:1px solid rgba(255,255,255,.08);padding:10px 12px;overflow:hidden}' +
+      '.wb-pano-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1}' +
+      '.wb-pano-link{fill:none;stroke-linecap:round;transition:opacity .18s,stroke-width .18s}' +
+      '.wb-pano-grid{position:relative;z-index:2;display:grid;grid-template-columns:minmax(185px,1fr) minmax(235px,1.1fr) minmax(205px,1.1fr);column-gap:42px;row-gap:8px;align-items:center}' +
+      '.wb-pano-col{display:flex;flex-direction:column;gap:6px;min-width:0}' +
+      '.wb-pano-col-hd{font-size:10.5px;font-weight:700;letter-spacing:.4px;color:var(--w-muted,#94a3b8);display:flex;justify-content:space-between;align-items:center;padding:0 2px 1px}' +
+      '.wb-pano-chamber{padding:9px;border-radius:11px;background:rgba(15,23,42,.62);border:1px solid rgba(96,165,250,.22);display:flex;flex-direction:column;gap:7px;box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}' +
+      '.wb-pano-item{padding:6px 10px;border-radius:9px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.09);cursor:pointer;transition:all .16s ease;min-width:0}' +
+      '.wb-pano-item:hover,.wb-pano-item.is-hi{background:rgba(96,165,250,.13);border-color:rgba(96,165,250,.48);transform:translateY(-1px)}' +
+      '.wb-pano-item.is-dim{opacity:.24}' +
+      '.wb-pano-itop{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;font-weight:600}' +
+      '.wb-pano-iname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+      '.wb-pano-isub{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:3px;font-size:11px;color:var(--w-muted,#94a3b8)}' +
+      '.wb-dev-bar{margin-top:6px;height:4px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;display:flex;gap:1px}' +
+      '.wb-dev-bar i{display:block;height:100%}' +
+      '.wb-dev-bar i.ok{background:#34d399}' +
+      '.wb-dev-bar i.warn{background:#60a5fa}' +
+      '@media(max-width:820px),(max-width:1024px) and (orientation:portrait){.wb-pano-grid{grid-template-columns:1fr;gap:14px}.wb-pano-svg{display:none}}' +
+      'html[data-wis-mobile="1"] .wb-pano-grid{grid-template-columns:1fr;gap:14px}' +
+      'html[data-wis-mobile="1"] .wb-pano-svg{display:none}';
+    document.head.appendChild(st);
+  }
+
+  function renderPanoramaWidget(connsData, dnsStats, dnsLogs, speedDown, speedUp, paused, coreLabel) {
+    ensurePanoStyles();
+    var conns = connsData.connections || [];
+    var cliInfo = {}, nodeInfo = {}, proxyCnt = 0, directCnt = 0;
+
+    conns.forEach(function (c) {
+      var m = c.metadata || {};
+      var ip = m.sourceIP || '未知设备';
+      var leaf = (c.chains && c.chains[0]) || 'DIRECT';
+      var isDirect = (leaf === 'DIRECT');
+      var bytes = (c.download || 0) + (c.upload || 0);
+
+      if (isDirect) directCnt++; else proxyCnt++;
+
+      if (!cliInfo[ip]) cliInfo[ip] = { ip: ip, total: 0, direct: 0, proxy: 0, bytes: 0 };
+      cliInfo[ip].total++;
+      cliInfo[ip].bytes += bytes;
+      if (isDirect) cliInfo[ip].direct++; else cliInfo[ip].proxy++;
+
+      if (!nodeInfo[leaf]) nodeInfo[leaf] = { key: leaf, label: fmtTarget(leaf), isDirect: isDirect, count: 0, bytes: 0 };
+      nodeInfo[leaf].count++;
+      nodeInfo[leaf].bytes += bytes;
+    });
+
+    var tot = proxyCnt + directCnt;
+    var directPct = tot ? Math.round((directCnt / tot) * 100) : 0;
+    var proxyPct = tot ? (100 - directPct) : 0;
+
+    var devices = Object.keys(cliInfo).map(function (k) { return cliInfo[k]; })
+      .sort(function (a, b) { return b.total - a.total || b.bytes - a.bytes; }).slice(0, 4);
+    var dests = Object.keys(nodeInfo).map(function (k) { return nodeInfo[k]; })
+      .sort(function (a, b) { return b.count - a.count || b.bytes - a.bytes; }).slice(0, 4);
+
+    var dnsTot = ((dnsStats && dnsStats.total_queries) || 0).toLocaleString();
+
+    var ratioHtml =
+      '<div class="wb-pano-ratio">' +
+        '<div class="wb-pano-legend">' +
+          '<span><i class="wb-pdot ok"></i>国内直连 ' + directPct + '%</span>' +
+          '<span><i class="wb-pdot warn"></i>国外代理 ' + proxyPct + '%</span>' +
+        '</div>' +
+        '<div class="wb-pano-rbar">' +
+          '<i class="ok" style="width:' + directPct + '%"></i>' +
+          '<i class="warn" style="width:' + proxyPct + '%"></i>' +
+        '</div>' +
+        '<span class="wis-mono wis-muted" style="font-size:11.5px">' + tot + ' 连接 · ↓ ' + fmtBytes(speedDown) + '/s · ↑ ' + fmtBytes(speedUp) + '/s · DNS ' + dnsTot + '</span>' +
+      '</div>';
+
+    if (!tot) {
+      return '<div class="wb-pano-wrap">' + ratioHtml +
+        '<div class="wis-muted" style="text-align:center;padding:24px 0">当前筛选条件下暂无活跃连接，等待局域网流量…</div></div>';
+    }
+
+    var devHtml = devices.map(function (d, idx) {
+      var dp = d.total ? Math.round((d.direct / d.total) * 100) : 0;
+      var pp = 100 - dp;
+      return '<div class="wb-pano-item" data-pnode="dev-' + idx + '" data-direct="' + d.direct + '" data-proxy="' + d.proxy + '" data-ip="' + esc(d.ip) + '">' +
+        '<div class="wb-pano-itop"><span class="wb-pano-iname wis-mono">' + esc(d.ip) + '</span><span class="wis-pill">' + d.total + '</span></div>' +
+        '<div class="wb-pano-isub"><span>直连 ' + d.direct + ' · 代理 ' + d.proxy + '</span><span class="wis-mono">' + fmtBytes(d.bytes) + '</span></div>' +
+        '<div class="wb-dev-bar"><i class="ok" style="width:' + dp + '%"></i><i class="warn" style="width:' + pp + '%"></i></div>' +
+      '</div>';
+    }).join('');
+
+    var laneHtml =
+      '<div class="wb-pano-chamber">' +
+        '<div class="wb-pano-col-hd"><span>⚡ ' + esc(coreLabel || 'Mihomo') + ' 分流核心</span><span class="wis-mono">MTU 9000</span></div>' +
+        (directCnt > 0 ? (
+          '<div class="wb-pano-item" data-pnode="lane-direct" data-lane="direct">' +
+            '<div class="wb-pano-itop"><span><i class="wb-pdot ok" style="margin-right:6px"></i>国内直连通道</span><span class="wis-pill ok">' + directCnt + '</span></div>' +
+            '<div class="wb-pano-isub"><span>MosDNS 真实 IP 直出</span><span>' + directPct + '%</span></div>' +
+          '</div>'
+        ) : '') +
+        (proxyCnt > 0 ? (
+          '<div class="wb-pano-item" data-pnode="lane-proxy" data-lane="proxy">' +
+            '<div class="wb-pano-itop"><span><i class="wb-pdot warn" style="margin-right:6px"></i>国外代理通道</span><span class="wis-pill acc">' + proxyCnt + '</span></div>' +
+            '<div class="wb-pano-isub"><span>Fake-IP → ' + esc(coreLabel || 'Mihomo') + ' TUN</span><span class="wis-mono">↓ ' + fmtBytes(speedDown) + '/s</span></div>' +
+          '</div>'
+        ) : '') +
+      '</div>';
+
+    var destHtml = dests.map(function (n, idx) {
+      var dotCls = n.isDirect ? 'ok' : 'warn';
+      var pillCls = n.isDirect ? 'ok' : 'acc';
+      return '<div class="wb-pano-item" data-pnode="dest-' + idx + '" data-lane="' + (n.isDirect ? 'direct' : 'proxy') + '">' +
+        '<div class="wb-pano-itop"><span class="wb-pano-iname"><i class="wb-pdot ' + dotCls + '" style="margin-right:6px"></i>' + esc(n.label) + '</span><span class="wis-pill ' + pillCls + '">×' + n.count + '</span></div>' +
+        '<div class="wb-pano-isub"><span>' + (n.isDirect ? '本地宽带直出' : '代理节点落地') + '</span><span class="wis-mono">' + fmtBytes(n.bytes) + '</span></div>' +
+      '</div>';
+    }).join('');
+
+    return '<div class="wb-pano-wrap">' +
+      ratioHtml +
+      '<div class="wb-pano-stage">' +
+        '<svg class="wb-pano-svg" aria-hidden="true"></svg>' +
+        '<div class="wb-pano-grid">' +
+          '<div class="wb-pano-col"><div class="wb-pano-col-hd"><span>💻 局域网设备</span><span>' + Object.keys(cliInfo).length + ' 活跃</span></div>' + devHtml + '</div>' +
+          '<div class="wb-pano-col">' + laneHtml + '</div>' +
+          '<div class="wb-pano-col"><div class="wb-pano-col-hd"><span>🌍 分流出口</span><span>' + Object.keys(nodeInfo).length + ' 节点</span></div>' + destHtml + '</div>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function hydratePanoramaSVG(container, paused, totalSpeed) {
+    if (!container) return;
+    requestAnimationFrame(function () {
+      var stage = container.querySelector('.wb-pano-stage');
+      var svg = container.querySelector('.wb-pano-svg');
+      if (!stage || !svg) return;
+      var sr = stage.getBoundingClientRect();
+      if (!sr.width || !sr.height) return;
+
+      svg.setAttribute('viewBox', '0 0 ' + Math.round(sr.width) + ' ' + Math.round(sr.height));
+      var pt = function (el, side) {
+        var r = el.getBoundingClientRect();
+        return {
+          x: (side === 'right' ? r.right : r.left) - sr.left,
+          y: r.top + r.height / 2 - sr.top
+        };
+      };
+      var bez = function (a, b) {
+        var dx = Math.max(24, (b.x - a.x) * 0.52);
+        return 'M' + a.x.toFixed(1) + ',' + a.y.toFixed(1) +
+          ' C' + (a.x + dx).toFixed(1) + ',' + a.y.toFixed(1) +
+          ' ' + (b.x - dx).toFixed(1) + ',' + b.y.toFixed(1) +
+          ' ' + b.x.toFixed(1) + ',' + b.y.toFixed(1);
+      };
+
+      var laneDirect = stage.querySelector('[data-pnode="lane-direct"]');
+      var laneProxy = stage.querySelector('[data-pnode="lane-proxy"]');
+      var devs = Array.from(stage.querySelectorAll('[data-pnode^="dev-"]'));
+      var dests = Array.from(stage.querySelectorAll('[data-pnode^="dest-"]'));
+
+      var links = [];
+      devs.forEach(function (el) {
+        var id = el.dataset.pnode;
+        var dc = Number(el.dataset.direct) || 0;
+        var pc = Number(el.dataset.proxy) || 0;
+        if (dc > 0 && laneDirect) {
+          links.push({ from: id, to: 'lane-direct', d: bez(pt(el, 'right'), pt(laneDirect, 'left')), color: '#34d399', w: Math.min(4.2, 1.5 + Math.log2(dc + 1) * 0.7), dur: paused ? '' : ((totalSpeed > 2e5 ? 1.5 : 2.4) + (dc % 3) * 0.25) + 's' });
+        }
+        if (pc > 0 && laneProxy) {
+          links.push({ from: id, to: 'lane-proxy', d: bez(pt(el, 'right'), pt(laneProxy, 'left')), color: '#60a5fa', w: Math.min(4.2, 1.5 + Math.log2(pc + 1) * 0.7), dur: paused ? '' : ((totalSpeed > 2e5 ? 1.2 : 2.1) + (pc % 3) * 0.22) + 's' });
+        }
+      });
+
+      dests.forEach(function (el) {
+        var id = el.dataset.pnode;
+        var isD = el.dataset.lane === 'direct';
+        var src = isD ? laneDirect : laneProxy;
+        if (!src) return;
+        links.push({
+          from: isD ? 'lane-direct' : 'lane-proxy',
+          to: id,
+          d: bez(pt(src, 'right'), pt(el, 'left')),
+          color: isD ? '#34d399' : '#818cf8',
+          w: 2.2,
+          dur: paused ? '' : (totalSpeed > 2e5 ? '1.25s' : '2.15s')
+        });
+      });
+
+      var pathHtml = links.map(function (l, i) {
+        return '<path class="wb-pano-link" data-from="' + l.from + '" data-to="' + l.to + '" d="' + l.d + '" stroke="' + l.color + '" stroke-width="' + l.w.toFixed(1) + '" opacity="0.52"/>';
+      }).join('');
+
+      var dotHtml = paused ? '' : links.map(function (l) {
+        return '<circle r="3.1" fill="' + l.color + '" data-from="' + l.from + '" data-to="' + l.to + '" opacity="0.95"><animateMotion dur="' + l.dur + '" repeatCount="indefinite" path="' + l.d + '"/></circle>';
+      }).join('');
+
+      svg.innerHTML = '<g>' + pathHtml + '</g><g>' + dotHtml + '</g>';
+
+      // 悬停联动高亮整条流向路径
+      var allItems = Array.from(stage.querySelectorAll('.wb-pano-item'));
+      var allLinks = Array.from(svg.querySelectorAll('.wb-pano-link, circle'));
+      var setHover = function (activeId) {
+        if (!activeId) {
+          allItems.forEach(function (it) { it.classList.remove('is-hi', 'is-dim'); });
+          allLinks.forEach(function (el) { el.style.opacity = el.tagName === 'circle' ? '0.95' : '0.52'; });
+          return;
+        }
+        var rel = {};
+        rel[activeId] = true;
+        links.forEach(function (l) {
+          if (l.from === activeId) rel[l.to] = true;
+          if (l.to === activeId) rel[l.from] = true;
+        });
+        // 二跳贯通（悬停设备时同时高亮对应的最终出口，悬停出口时高亮对应设备）
+        links.forEach(function (l) {
+          if (rel[l.from] && l.from.indexOf('lane-') === 0) rel[l.to] = true;
+          if (rel[l.to] && l.to.indexOf('lane-') === 0) rel[l.from] = true;
+        });
+        allItems.forEach(function (it) {
+          var hit = !!rel[it.dataset.pnode];
+          it.classList.toggle('is-hi', hit);
+          it.classList.toggle('is-dim', !hit);
+        });
+        allLinks.forEach(function (el) {
+          var hit = !!(rel[el.getAttribute('data-from')] && rel[el.getAttribute('data-to')]);
+          el.style.opacity = hit ? (el.tagName === 'circle' ? '1' : '0.92') : '0.08';
+        });
+      };
+
+      allItems.forEach(function (it) {
+        it.onmouseenter = function () { setHover(it.dataset.pnode); };
+        it.onmouseleave = function () { setHover(''); };
+      });
+    });
+  }
+
+  function jumpToDNSLogsWithQuery(kw) {
+    closeModal();
+    navigate('monitor', 'dns-logs');
+    if (!kw || kw === '-') return;
+    var tries = 0;
+    var fill = function () {
+      tries++;
+      var native = document.getElementById('page-logs') || document.querySelector('[data-page="logs"]') || document;
+      var inp = native.querySelector('input[type="search"], input[placeholder*="搜"], input[placeholder*="过滤"], input[placeholder*="域"], input[placeholder*="IP"], input.search-input');
+      if (inp) {
+        inp.value = kw;
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
+        inp.focus();
+        toast('已定位到 DNS 日志并筛选：' + kw, 'ok');
+        return;
+      }
+      if (tries < 12) setTimeout(fill, 150);
+    };
+    setTimeout(fill, 180);
+  }
+
+  function openFullDNSRankModal(initDim) {
+    var dim = initDim || 'domain';
+    var topN = 15;
+    var bodyHtml =
+      '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px">' +
+        '<div class="wis-tabs" id="frk-dims">' +
+          '<button type="button" class="wis-tab" data-fdim="domain">热门域名</button>' +
+          '<button type="button" class="wis-tab" data-fdim="client">设备</button>' +
+          '<button type="button" class="wis-tab" data-fdim="category">分类</button>' +
+          '<button type="button" class="wis-tab" data-fdim="slowest">最慢</button>' +
+        '</div>' +
+        '<div class="wis-tabs" id="frk-tops">' +
+          '<button type="button" class="wis-tab" data-ftop="15">Top 15</button>' +
+          '<button type="button" class="wis-tab" data-ftop="30">Top 30</button>' +
+          '<button type="button" class="wis-tab" data-ftop="50">Top 50</button>' +
+        '</div>' +
+      '</div>' +
+      '<div id="frk-list" style="max-height:56vh;overflow:auto"><div class="wis-muted">加载完整排行中…</div></div>' +
+      '<div id="frk-summary" class="wis-row" style="justify-content:space-between;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);font-size:12px;color:var(--muted)"></div>';
+
+    var modal = openModal('📊 DNS 审计完整排行', bodyHtml, '<button type="button" class="wis-btn" id="frk-close">关闭</button>');
+    if (!modal) return;
+    var cl = document.getElementById('frk-close');
+    if (cl) cl.onclick = closeModal;
+
+    var syncTabs = function () {
+      modal.querySelectorAll('[data-fdim]').forEach(function (b) { b.classList.toggle('on', b.dataset.fdim === dim); });
+      modal.querySelectorAll('[data-ftop]').forEach(function (b) { b.classList.toggle('on', Number(b.dataset.ftop) === topN); });
+    };
+
+    var loadRank = async function () {
+      syncTabs();
+      var box = document.getElementById('frk-list');
+      if (!box) return;
+      box.innerHTML = '<div class="wis-muted" style="padding:18px 0;text-align:center">正在加载 Top ' + topN + '…</div>';
+      try {
+        var rows = [];
+        if (dim === 'category') {
+          var ent = await dnsApi('/querylog/entries?limit=500');
+          var logs = (ent && ent.logs) || [];
+          var catMap = {};
+          logs.forEach(function (e) {
+            var u = parseDNSUpstream(e);
+            var label = u.label || (e.cache ? '缓存命中' : '其他');
+            catMap[label] = (catMap[label] || 0) + 1;
+          });
+          rows = Object.keys(catMap).map(function (k) { return { name: k, val: catMap[k], label: catMap[k] + ' 次', jump: '' }; })
+            .sort(function (a, b) { return b.val - a.val; }).slice(0, topN);
+        } else {
+          var rd = await dnsApi('/querylog/rank/' + dim + '?limit=' + topN);
+          var arr = Array.isArray(rd) ? rd : (rd && (rd.items || rd.ranks || rd.entries || rd.data)) || [];
+          rows = arr.slice(0, topN).map(function (it) {
+            var name = it.domain || it.query_name || it.client || it.ip || it.name || it.key || '-';
+            var sub = (dim === 'slowest' && it.client_ip) ? (' · ' + it.client_ip) : '';
+            var num = Number(dim === 'slowest' ? (it.duration_ms || it.avg_ms || 0) : (it.count || 0));
+            return {
+              name: name,
+              sub: sub,
+              val: num,
+              label: dim === 'slowest' ? (num.toFixed(1) + ' ms') : (num + ' 次'),
+              jump: name
+            };
+          });
+        }
+        var sumEl = document.getElementById('frk-summary');
+        if (!rows.length) {
+          box.innerHTML = '<div class="wis-muted" style="padding:20px 0;text-align:center">暂无该维度排行数据</div>';
+          if (sumEl) sumEl.innerHTML = '';
+          return;
+        }
+        var maxV = rows[0].val || 1;
+        box.innerHTML = rows.map(function (r, i) {
+          var pct = Math.max(4, Math.round((r.val / maxV) * 100));
+          var clickable = !!r.jump;
+          return '<div class="wis-bar-row" style="' + (clickable ? 'cursor:pointer' : '') + '" ' + (clickable ? ('data-frk-jump="' + esc(r.jump) + '" title="点击直达 DNS 日志"') : '') + '>' +
+            '<div class="wis-bar-top">' +
+              '<span class="wis-bar-name wis-mono"><span class="wis-muted" style="display:inline-block;width:24px">#' + (i + 1) + '</span>' + esc(r.name) + (r.sub ? '<span class="wis-muted" style="font-size:11px">' + esc(r.sub) + '</span>' : '') + '</span>' +
+              '<span class="wis-bar-val">' + esc(r.label) + (clickable ? ' ↗' : '') + '</span>' +
+            '</div>' +
+            '<div class="wis-bar-track"><div class="wis-bar-fill ' + (dim === 'slowest' ? 'warn' : (dim === 'category' ? 'ok' : '')) + '" style="width:' + pct + '%"></div></div>' +
+          '</div>';
+        }).join('');
+        box.querySelectorAll('[data-frk-jump]').forEach(function (el) {
+          el.onclick = function () { jumpToDNSLogsWithQuery(el.dataset.frkJump); };
+        });
+        if (sumEl) {
+          if (dim === 'slowest') {
+            var over300 = rows.filter(function (r) { return r.val >= 300; }).length;
+            var avgMs = rows.reduce(function (s, r) { return s + r.val; }, 0) / rows.length;
+            sumEl.innerHTML = '<span>展示 ' + rows.length + ' 条最慢查询（上限 Top ' + topN + '）</span>' +
+              '<span class="wis-mono">峰值 ' + rows[0].val.toFixed(1) + ' ms · 均值 ' + avgMs.toFixed(1) + ' ms · ≥300ms ' + over300 + ' 条</span>';
+          } else {
+            var sumCnt = rows.reduce(function (s, r) { return s + r.val; }, 0);
+            var stRes = await dnsApi('/querylog/stats').catch(function () { return null; });
+            var totQ = (stRes && stRes.total_queries) || 0;
+            var shareTxt = (totQ > 0 && dim !== 'category') ? (' · 占总查询 ' + ((sumCnt / totQ) * 100).toFixed(1) + '%') : '';
+            sumEl.innerHTML = '<span>当前展示 Top ' + rows.length + '（请求上限 ' + topN + '）</span>' +
+              '<span class="wis-mono">合计 ' + sumCnt.toLocaleString() + ' 次' + shareTxt + '</span>';
+          }
+        }
+      } catch (e) {
+        box.innerHTML = '<div class="wis-alert bad">加载排行失败：' + esc(e.message || e) + '</div>';
+      }
+    };
+
+    modal.querySelectorAll('[data-fdim]').forEach(function (b) {
+      b.onclick = function () { dim = b.dataset.fdim; loadRank(); };
+    });
+    modal.querySelectorAll('[data-ftop]').forEach(function (b) {
+      b.onclick = function () { topN = Number(b.dataset.ftop) || 15; loadRank(); };
+    });
+    loadRank();
+  }
+
+  /* ==========================================================================
+   * 8. Monitor -> Real-time Connections (Detail Modal & Multi-Filters)
+   * ========================================================================== */
+  async function loadConnectionsPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    ensureROSDevMap(false);
+    stopTimers();
+    root.innerHTML =
+      '<div class="wis-card">' +
+        '<div class="wis-card-hd">' +
+          '<div class="wis-card-t" id="c-title">实时连接</div>' +
+          '<div class="wis-row">' +
+            '<input class="wis-inp" id="c-q" style="min-width:210px" placeholder="搜索主机、设备、规则、出口…" />' +
+            '<button type="button" class="wis-btn sm ' + (connRegexMode ? 'pri' : '') + '" id="c-re" title="切换正则匹配">正则</button>' +
+            '<select class="wis-sel" id="c-proto"><option value="">全部协议</option><option value="tcp">TCP</option><option value="udp">UDP</option></select>' +
+            '<select class="wis-sel" id="c-cli"><option value="">全部客户端</option></select>' +
+            '<button type="button" class="wis-btn sm" id="c-hostmode">' + (connShowIP ? '显示 IP' : '显示域名') + '</button>' +
+            '<button type="button" class="wis-btn sm ' + (connViewPaused ? 'pri' : '') + '" id="c-pause">' + (connViewPaused ? '继续' : '暂停') + '</button>' +
+            '<button type="button" class="wis-btn sm danger" id="c-closeall">全部关闭</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="wis-tbl-wrap"><table class="wis-tbl">' +
+          '<thead><tr><th>目标主机与客户端</th><th>协议</th><th>规则与出口链</th><th>DNS 溯源</th><th>累计 ↓ / ↑</th><th>操作</th></tr></thead>' +
+          '<tbody id="c-tbody"><tr><td colspan="6" class="wis-muted" style="text-align:center">加载活跃连接中…</td></tr></tbody>' +
+        '</table></div>' +
+      '</div>';
+
+    var connInFlight = false;
+    var renderRows = async function () {
+      if (curSection !== 'monitor' || curTab !== 'connections' || connViewPaused || document.hidden || connInFlight) return;
+      connInFlight = true;
+      try {
+        var res = await Promise.all([api('/connections'), dnsApi('/querylog/entries?limit=200')]);
+        var cData = res[0] || {};
+        latestConns = cData;
+        var dnsLogs = (res[1] && res[1].logs) || [];
+        var domainDNS = {};
+        dnsLogs.forEach(function (e) {
+          var dom = String(e.query_name || '').toLowerCase().replace(/\.$/, '');
+          if (!dom || domainDNS[dom]) return;
+          var u = parseDNSUpstream(e);
+          domainDNS[dom] = { label: u.label, kind: u.kind, cache: !!e.cache, ms: e.duration_ms };
+        });
+
+        var conns = cData.connections || [];
+        var cliSel = document.getElementById('c-cli');
+        if (cliSel) {
+          var prevCli = cliSel.value;
+          var clis = Array.from(new Set(conns.map(function (c) { return c.metadata && c.metadata.sourceIP; }).filter(Boolean))).sort();
+          cliSel.innerHTML = '<option value="">全部客户端 (' + clis.length + ')</option>' + clis.map(function (ip) {
+            return '<option value="' + esc(ip) + '" ' + (prevCli === ip ? 'selected' : '') + '>' + esc(ip) + '</option>';
+          }).join('');
+        }
+
+        var q = (document.getElementById('c-q').value || '').trim();
+        var proto = document.getElementById('c-proto').value;
+        var cliF = cliSel ? cliSel.value : '';
+        var reObj = null;
+        if (q && connRegexMode) { try { reObj = new RegExp(q, 'i'); } catch (e) {} }
+
+        var matchQuery = function (text, rawQ) {
+          if (!rawQ) return true;
+          if (reObj) return reObj.test(text);
+          // 完整 IPv4（如 192.168.0.5）采用边界精确匹配，防止误匹配 .50/.52/.53；残缺网段仍支持模糊搜索
+          if (/^\d{1,3}(\.\d{1,3}){3}$/.test(rawQ)) {
+            var ipRe = new RegExp('(^|[^\\d.])' + rawQ.replace(/\./g, '\\.') + '([^\\d.]|$)');
+            return ipRe.test(text);
+          }
+          return text.toLowerCase().indexOf(rawQ.toLowerCase()) !== -1;
+        };
+
+        var list = conns.filter(function (c) {
+          var m = c.metadata || {};
+          if (proto && String(m.network || '').toLowerCase() !== proto) return false;
+          if (cliF && m.sourceIP !== cliF) return false;
+          if (!q) return true;
+          var text = (m.host || '') + ' ' + (m.destinationIP || '') + ' ' + (m.sourceIP || '') + ' ' + (c.rule || '') + ' ' + (c.rulePayload || '') + ' ' + (c.chains || []).join(' ');
+          return matchQuery(text, q);
+        });
+
+        var titleEl = document.getElementById('c-title');
+        if (titleEl) titleEl.textContent = '实时连接（' + list.length + ' / ' + conns.length + ' 条）';
+        var tbody = document.getElementById('c-tbody');
+        if (!tbody) return;
+        tbody.innerHTML = list.slice(0, 80).map(function (c) {
+          var m = c.metadata || {};
+          var hostMain = connShowIP ? (m.destinationIP || m.host || '-') : (m.host || m.destinationIP || '-');
+          var domKey = String(m.host || '').toLowerCase().replace(/\.$/, '');
+          var di = domainDNS[domKey];
+          var dnsHtml = di ? ('<span class="wis-pill ' + (di.kind === 'proxy' ? 'acc' : (di.kind === 'direct' ? 'ok' : '')) + '">' + esc(di.label) + (di.cache ? ' · 缓存' : '') + '</span>') : '<span class="wis-muted">' + (m.host ? '缓存/早期' : '直连 IP') + '</span>';
+          var chain = (c.chains || []).slice().reverse().map(fmtTarget).join(' → ');
+          return '<tr class="clickable" data-c-detail="' + esc(c.id) + '">' +
+            '<td><div class="wis-mono" style="font-weight:700">' + esc(hostMain) + ':' + esc(m.destinationPort || '') + '</div><div class="wis-muted" style="font-size:11.5px">' + esc(fmtClientIP(m.sourceIP)) + '</div></td>' +
+            '<td><span class="wis-pill">' + esc(String(m.network || 'tcp').toUpperCase()) + '</span></td>' +
+            '<td><div style="font-weight:600">' + esc(chain) + '</div><div class="wis-muted" style="font-size:11.5px">' + esc((c.rule || '') + (c.rulePayload ? ':' + c.rulePayload : '')) + '</div></td>' +
+            '<td>' + dnsHtml + '</td>' +
+            '<td class="wis-mono wis-tnum">↓' + fmtBytes(c.download) + '<div class="wis-muted" style="font-size:11.5px">↑' + fmtBytes(c.upload) + '</div></td>' +
+            '<td><button type="button" class="wis-btn sm danger" data-c-kill="' + esc(c.id) + '">断开</button></td>' +
+          '</tr>';
+        }).join('') || '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:24px">没有符合筛选条件的活跃连接</td></tr>';
+
+        tbody.querySelectorAll('[data-c-kill]').forEach(function (b) {
+          b.onclick = async function (e) {
+            e.stopPropagation();
+            await api('/connections/' + encodeURIComponent(b.dataset.cKill), { method: 'DELETE' });
+            renderRows();
+          };
+        });
+        tbody.querySelectorAll('[data-c-detail]').forEach(function (tr) {
+          tr.onclick = function () {
+            var item = list.find(function (x) { return x.id === tr.dataset.cDetail; });
+            if (item) openConnDetailModal(item);
+          };
+        });
+      } catch (e) {}
+      finally { connInFlight = false; }
+    };
+
+    document.getElementById('c-q').oninput = renderRows;
+    document.getElementById('c-proto').onchange = renderRows;
+    document.getElementById('c-cli').onchange = renderRows;
+    document.getElementById('c-re').onclick = function () { connRegexMode = !connRegexMode; this.classList.toggle('pri', connRegexMode); renderRows(); };
+    document.getElementById('c-hostmode').onclick = function () { connShowIP = !connShowIP; this.textContent = connShowIP ? '显示 IP' : '显示域名'; renderRows(); };
+    document.getElementById('c-pause').onclick = function () { connViewPaused = !connViewPaused; this.textContent = connViewPaused ? '继续' : '暂停'; this.classList.toggle('pri', connViewPaused); if (!connViewPaused) renderRows(); };
+    document.getElementById('c-closeall').onclick = async function () {
+      if (!confirm('确认断开全部活跃连接？')) return;
+      await api('/connections', { method: 'DELETE' });
+      toast('已关闭全部连接');
+      renderRows();
+    };
+    await renderRows();
+    connAutoTimer = setInterval(renderRows, 3000);
+  }
+
+  function openConnDetailModal(c) {
+    var m = c.metadata || {};
+    var host = m.host || m.destinationIP || '-';
+    var html =
+      '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px">' +
+        '<div class="wis-tile"><div class="wis-muted">客户端</div><div class="wis-mono" style="font-weight:700;margin-top:3px">' + esc((m.sourceIP || '-') + ':' + (m.sourcePort || '')) + '</div></div>' +
+        '<div class="wis-tile"><div class="wis-muted">协议与类型</div><div class="wis-mono" style="font-weight:700;margin-top:3px">' + esc(String(m.network || '').toUpperCase() + ' · ' + (m.type || 'TUN')) + '</div></div>' +
+        '<div class="wis-tile" style="grid-column:span 2"><div class="wis-muted">规则与出口链</div><div style="font-weight:700;margin-top:3px">' + esc((c.chains || []).slice().reverse().map(fmtTarget).join(' → ')) + '</div><div class="wis-muted wis-mono" style="margin-top:3px">' + esc((c.rule || '-') + (c.rulePayload ? ' (' + c.rulePayload + ')' : '')) + '</div></div>' +
+        '<div class="wis-tile"><div class="wis-muted">流量统计</div><div class="wis-mono" style="font-weight:700;margin-top:3px">↓ ' + fmtBytes(c.download) + ' · ↑ ' + fmtBytes(c.upload) + '</div></div>' +
+        '<div class="wis-tile"><div class="wis-muted">目标地址</div><div class="wis-mono" style="font-weight:700;margin-top:3px">' + esc((m.destinationIP || '-') + ':' + (m.destinationPort || '')) + '</div></div>' +
+      '</div>' +
+      '<details><summary class="wis-muted" style="cursor:pointer">查看原始连接 JSON</summary><pre class="wis-mono" style="margin-top:8px;padding:10px;border-radius:12px;background:var(--w-fill);overflow:auto;max-height:200px;font-size:11.5px">' + esc(JSON.stringify(c, null, 2)) + '</pre></details>';
+    var foot =
+      (m.host ? '<button type="button" class="wis-btn" id="cd-dry">Dry-Run 探测</button>' : '') +
+      '<button type="button" class="wis-btn" id="cd-dns">查 DNS 日志</button>' +
+      '<button type="button" class="wis-btn danger" id="cd-kill">断开此连接</button>';
+    openModal('连接详情 · ' + host, html, foot);
+    var bDry = document.getElementById('cd-dry');
+    if (bDry) bDry.onclick = function () { closeModal(); navigate('rules', 'proxy', { testHost: m.host }); };
+    document.getElementById('cd-dns').onclick = function () { closeModal(); navigate('monitor', 'dns-logs'); };
+    document.getElementById('cd-kill').onclick = async function () {
+      await api('/connections/' + encodeURIComponent(c.id), { method: 'DELETE' });
+      toast('已断开连接');
+      closeModal();
+      loadConnectionsPage();
+    };
+  }
+
+  /* ==========================================================================
+   * 9. Monitor -> Service Logs (全中文白话解读 + 一键切换原版日志)
+   * ========================================================================== */
+  function parseGenericServiceLogLine(raw, unit) {
+    var line = String(raw || '').trim();
+    if (!line) return null;
+    if (unit === 'mosdns') return parseMosDNSLogLine(line);
+
+    var timeStr = '--:--:--', level = 'INFO', meaning = '运行日志', detail = '';
+    var mTime = line.match(/(\d{2}:\d{2}:\d{2})/);
+    if (mTime) timeStr = mTime[1];
+    if (/\b(ERROR|FATAL|ERRO)\b|level=error|level=fatal/i.test(line)) level = 'ERROR';
+    else if (/\b(WARN|WARNING)\b|level=warning/i.test(line)) level = 'WARN';
+    else if (/\bDEBUG\b|level=debug/i.test(line)) level = 'DEBUG';
+
+    // 1. systemd 生命周期事件
+    if (/Started .*\.service/i.test(line)) {
+      return { time: timeStr, level: 'INFO', meaning: '服务启动完成', detail: '系统已成功启动 ' + unit + ' 服务', raw: line };
+    }
+    if (/Stopping .*\.service|Stopped .*\.service|Deactivated successfully/i.test(line)) {
+      return { time: timeStr, level: 'INFO', meaning: '服务停止 / 准备重启', detail: unit + ' 服务正常停止或重载中', raw: line };
+    }
+    if (/Consumed .* CPU time/i.test(line)) {
+      var cm = line.match(/Consumed\s+([\d.]+s)/i);
+      return { time: timeStr, level: 'INFO', meaning: '阶段运行统计', detail: '上一运行周期累计占用处理器时间 ' + (cm ? cm[1] : ''), raw: line };
+    }
+
+    // 2. Mihomo 代理连接日志解析：msg="[TCP] dial <代理> (match <规则>) <源> --> <目标> error: <原因>"
+    var mDial = line.match(/\[(TCP|UDP)\]\s+dial\s+(.+?)\s+\(match\s+([^)]+)\)\s+([^\s]+)\s+-->\s+([^\s"]+)(?:\s+error:\s*(.+?))?"?$/i);
+    if (mDial) {
+      var proto = mDial[1].toUpperCase();
+      var outName = mDial[2].trim();
+      if (outName === 'DIRECT') outName = '国内直连';
+      else if (outName === 'REJECT') outName = '规则拦截';
+      var ruleName = mDial[3].replace(/^RuleSet\//i, '规则集 ').replace(/^Match/i, '兜底规则');
+      var srcIP = mDial[4].replace(/:\d+$/, '');
+      var dstHost = mDial[5];
+      var errRaw = (mDial[6] || '').replace(/\\n/g, ' ').trim();
+      var reason = '正常连通';
+      if (errRaw) {
+        var isLocalDoH = (srcIP === '127.0.0.1' && /^(8\.8\.8\.8|8\.8\.4\.4|1\.1\.1\.1|1\.0\.0\.1|9\.9\.9\.9):(443|853)$/.test(dstHost));
+        if (/connection refused/i.test(errRaw)) {
+          reason = '目标端口拒绝连接 【可能原因：对方服务未启动、端口未开放，或防火墙主动拦截】';
+        } else if (/context deadline exceeded|i\/o timeout|timeout/i.test(errRaw)) {
+          reason = '连接超时 【可能原因：当前代理节点丢包/离线、晚高峰拥堵，或目标服务器无响应】';
+        } else if (/connection reset|broken pipe|\bEOF\b/i.test(errRaw)) {
+          reason = isLocalDoH
+            ? 'DoH 长连接被远端回收/重置 【可能原因：加密 DNS 空闲连接超时被对端正常关闭（偶发属正常，会自动重连），或所选代理节点瞬时抖动】'
+            : '连接被对方重置 【可能原因：空闲长连接被服务端回收、代理节点瞬断，或目标站点风控拦截】';
+        } else if (/network is unreachable|no route to host/i.test(errRaw)) {
+          reason = '网络不可达 【可能原因：目标为 IPv6 但当前线路无 V6 路由，或出口网卡断开】';
+        } else if (/tls:|x509:|handshake/i.test(errRaw)) {
+          reason = 'TLS 加密握手失败 【可能原因：链路被干扰阻断、证书不匹配，或系统时间偏差】';
+        } else {
+          reason = humanizeMosDNSError(errRaw);
+        }
+        meaning = proto + (isLocalDoH ? ' 加密 DNS 上游异常' : ' 连接异常') + '（' + outName + '）';
+      } else {
+        meaning = proto + ' 代理转发（' + outName + '）';
+      }
+      var srcLabel = srcIP === '127.0.0.1' ? '本机(网关/MosDNS)' : srcIP;
+      detail = '来源 ' + srcLabel + ' → 目标 ' + dstHost + ' · 命中 ' + ruleName + (errRaw ? (' · ' + reason) : '');
+      return { time: timeStr, level: level, meaning: meaning, detail: detail, raw: line };
+    }
+
+    // 3. sing-box 常见英文日志中文化
+    if (/download_detour.*deprecated/i.test(line)) {
+      return { time: timeStr, level: 'WARN', meaning: '配置版本兼容提醒', detail: '规则集旧字段将在未来大版本弃用，当前版本正常运行无需处理', raw: line };
+    }
+    if (/sing-box started/i.test(line)) {
+      return { time: timeStr, level: 'INFO', meaning: 'sing-box 核心已就绪', detail: '透明代理内核启动完成，开始接管流量', raw: line };
+    }
+    if (/Start initial configuration|RESTful API listening/i.test(line)) {
+      return { time: timeStr, level: 'INFO', meaning: '代理内核配置与控制口已就绪', detail: line.replace(/^.*msg="/, '').replace(/"$/, ''), raw: line };
+    }
+
+    // 4. 通用清理与错误白话化
+    var body = line
+      .replace(/^[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\S+\s+\S+\[\d+\]:\s*/, '')
+      .replace(/^time="[^"]+"\s+level=\w+\s+msg="?/i, '')
+      .replace(/^(INFO|WARN|ERROR|DEBUG)\[\d+\]\s*/i, '')
+      .replace(/"$/, '');
+    if (/connection refused|timeout|deadline exceeded|EOF|reset|tls:|429/i.test(body)) {
+      meaning = level === 'ERROR' ? '连接错误' : '网络提醒';
+      detail = humanizeMosDNSError(body);
+    } else {
+      meaning = level === 'ERROR' ? '运行异常' : (level === 'WARN' ? '运行提醒' : '运行记录');
+      detail = body.length > 160 ? body.slice(0, 160) + '…' : body;
+    }
+    return { time: timeStr, level: level, meaning: meaning, detail: detail, raw: line };
+  }
+
+  var svcLogRawMode = false;
+  async function loadServiceLogsPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    var unit = window.__LDM_LOG_UNIT__ || 'mihomo';
+    var lines = window.__LDM_LOG_LINES__ || 120;
+    root.innerHTML =
+      '<div class="wis-card">' +
+        '<div class="wis-card-hd">' +
+          '<div class="wis-card-t">服务运行日志</div>' +
+          '<div class="wis-row">' +
+            '<select class="wis-sel" id="sl-unit"><option value="mihomo" ' + (unit === 'mihomo' ? 'selected' : '') + '>Mihomo 内核</option><option value="sing-box" ' + (unit === 'sing-box' ? 'selected' : '') + '>sing-box 内核</option><option value="mam-panel" ' + (unit === 'mam-panel' ? 'selected' : '') + '>m@m 面板与竞速</option><option value="mosdns" ' + (unit === 'mosdns' ? 'selected' : '') + '>MosDNS 服务</option></select>' +
+            '<select class="wis-sel" id="sl-lines"><option value="80" ' + (lines == 80 ? 'selected' : '') + '>80 行</option><option value="120" ' + (lines == 120 ? 'selected' : '') + '>120 行</option><option value="300" ' + (lines == 300 ? 'selected' : '') + '>300 行</option><option value="500" ' + (lines == 500 ? 'selected' : '') + '>500 行</option></select>' +
+            '<input class="wis-inp" id="sl-q" style="flex:0 0 180px;min-width:130px;box-sizing:border-box" placeholder="关键词过滤…" />' +
+            '<button type="button" class="wis-btn sm" id="sl-mode">' + (svcLogRawMode ? '切换中文解读' : '查看原版日志') + '</button>' +
+            '<button type="button" class="wis-btn pri sm" id="sl-ref">刷新</button>' +
+            '<button type="button" class="wis-btn sm" id="sl-copy">复制</button>' +
+          '</div>' +
+        '</div>' +
+        '<div id="sl-body"><div class="wis-muted" style="padding:18px;text-align:center">加载日志中…</div></div>' +
+      '</div>';
+    var raw = '';
+    function lvlPill(lv) {
+      if (lv === 'ERROR') return '<span class="wis-pill bad">错误</span>';
+      if (lv === 'WARN') return '<span class="wis-pill warn">提醒</span>';
+      if (lv === 'DEBUG') return '<span class="wis-pill acc">调试</span>';
+      return '<span class="wis-pill ok">信息</span>';
+    }
+    function renderBody() {
+      var box = document.getElementById('sl-body');
+      if (!box) return;
+      var kw = (document.getElementById('sl-q').value || '').trim().toLowerCase();
+      if (svcLogRawMode) {
+        var text = kw ? (raw.split('\n').filter(function (l) { return l.toLowerCase().indexOf(kw) !== -1; }).join('\n') || '无匹配行') : (raw || '暂无日志');
+        box.innerHTML = '<pre id="sl-pre" class="wis-mono" style="background:#0b1220;color:#cbd5e1;padding:14px;border-radius:14px;max-height:560px;overflow:auto;font-size:11.8px;line-height:1.55;margin:0;white-space:pre-wrap;word-break:break-word">' + esc(text) + '</pre>';
+        var pre = document.getElementById('sl-pre');
+        if (pre) pre.scrollTop = pre.scrollHeight;
+        return;
+      }
+      var parsed = raw.split('\n').map(function (l) { return parseGenericServiceLogLine(l, unit); }).filter(Boolean).reverse();
+      if (kw) {
+        parsed = parsed.filter(function (it) {
+          return (it.meaning + ' ' + it.detail + ' ' + it.raw).toLowerCase().indexOf(kw) !== -1;
+        });
+      }
+      if (!parsed.length) {
+        box.innerHTML = '<div class="wis-muted" style="padding:24px;text-align:center">' + (kw ? '无匹配日志记录' : '暂无运行日志') + '</div>';
+        return;
+      }
+      box.innerHTML = '<div style="overflow-x:auto;max-height:560px;overflow-y:auto"><table class="wis-tbl"><thead><tr><th style="width:76px">时间</th><th style="width:66px">级别</th><th style="width:210px">中文解读</th><th>详情</th></tr></thead><tbody>' +
+        parsed.map(function (it) {
+          return '<tr>' +
+            '<td class="wis-mono" style="font-size:12px;white-space:nowrap">' + esc(it.time) + '</td>' +
+            '<td>' + lvlPill(it.level) + '</td>' +
+            '<td style="font-weight:500">' + esc(it.meaning) + '</td>' +
+            '<td class="wis-muted" style="font-size:12px;word-break:break-word">' + esc(it.detail) + '</td>' +
+          '</tr>';
+        }).join('') +
+      '</tbody></table></div>';
+    }
+    async function fetchLog() {
+      unit = document.getElementById('sl-unit').value;
+      lines = Number(document.getElementById('sl-lines').value) || 120;
+      window.__LDM_LOG_UNIT__ = unit; window.__LDM_LOG_LINES__ = lines;
+      try { var d = await api('/logs?unit=' + encodeURIComponent(unit) + '&lines=' + lines); raw = d.logs || ''; renderBody(); }
+      catch (e) { var box = document.getElementById('sl-body'); if (box) box.innerHTML = '<div class="wis-pill bad">加载失败：' + esc(e.message) + '</div>'; }
+    }
+    document.getElementById('sl-unit').onchange = fetchLog;
+    document.getElementById('sl-lines').onchange = fetchLog;
+    document.getElementById('sl-q').oninput = renderBody;
+    document.getElementById('sl-mode').onclick = function () {
+      svcLogRawMode = !svcLogRawMode;
+      this.textContent = svcLogRawMode ? '切换中文解读' : '查看原版日志';
+      renderBody();
+    };
+    document.getElementById('sl-ref').onclick = function () { fetchLog().then(function () { toast('日志已刷新'); }); };
+    document.getElementById('sl-copy').onclick = function () { copyText(raw || ''); toast('已复制原版日志'); };
+    fetchLog();
+  }
+
+  /* ==========================================================================
+   * 10. Outbound -> Groups & Nodes/Subscriptions (Preserving LDM P1/P2/P3)
+   * ========================================================================== */
+  function isGroupType(t) { return t === 'Selector' || t === 'URLTest' || t === 'Fallback' || t === 'LoadBalance'; }
+  function getDelay(proxies, name) { var h = (proxies[name] && proxies[name].history) || []; return h.length ? h[h.length - 1].delay : 0; }
+  function getEffectiveDelay(proxies, name, depth) {
+    if ((depth || 0) > 4) return 0;
+    var p = proxies[name]; if (!p) return 0;
+    var d = getDelay(proxies, name); if (d > 0) return d;
+    if (p.now && p.now !== name) return getEffectiveDelay(proxies, p.now, (depth || 0) + 1);
+    return 0;
+  }
+
+  function openAddGroupModal() {
+    openModal('新建业务节点组',
+      '<div style="display:flex;flex-direction:column;gap:10px">' +
+        '<div class="wis-muted">新建分组后可在「规则 → 分流规则」中将指定规则指向该组。</div>' +
+        '<input class="wis-inp" id="ng-name" placeholder="例如：🎬 流媒体 或 🎮 游戏专用" />' +
+      '</div>',
+      '<button type="button" class="wis-btn pri" id="ng-ok">创建分组</button>'
+    );
+    document.getElementById('ng-ok').onclick = async function () {
+      var name = (document.getElementById('ng-name').value || '').trim();
+      if (!name) return toast('请输入分组名称', true);
+      try {
+        await api('/groups/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name }) });
+        toast('已创建节点组「' + name + '」');
+        closeModal();
+        loadGroups();
+      } catch (e) { toast('创建失败: ' + e.message, true); }
+    };
+  }
+
+  function renderLeafList(gName, proxies, policy) {
+    var g = proxies[gName]; if (!g) return '';
+    var all = g.all || [], now = g.now || '';
+    var gp = policy[gName] || { mode: 'manual', tolerance_ms: 50, disabled: {}, priority: {} };
+    var disabledMap = gp.disabled || {}, prioMap = gp.priority || {};
+    var sorted = all.slice().sort(function (a, b) {
+      var da = disabledMap[a] ? 1 : 0, db = disabledMap[b] ? 1 : 0;
+      if (da !== db) return da - db;
+      var pa = prioMap[a] || 2, pb = prioMap[b] || 2;
+      if (pa !== pb) return pa - pb;
+      return all.indexOf(a) - all.indexOf(b);
+    });
+    return '<div style="display:flex;flex-direction:column;gap:7px;margin-top:12px">' + sorted.map(function (n) {
+      var p = proxies[n] || {}, d = getDelay(proxies, n), off = !!disabledMap[n], pr = prioMap[n] || 2, isSel = (n === now);
+      var dCls = d <= 0 ? '' : (d < 120 ? 'ok' : (d < 250 ? 'warn' : 'bad'));
+      return '<div class="wis-tile" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;' + (isSel ? 'border-color:var(--w-accent);background:var(--w-accent-soft);' : '') + (off ? 'opacity:.52;border-style:dashed;' : '') + '">' +
+        '<div style="display:flex;align-items:center;gap:8px;flex:1;min-width:170px;cursor:pointer" data-group="' + esc(gName) + '" data-node="' + esc(n) + '">' +
+          '<span style="font-weight:700;font-size:13px">' + esc(n) + '</span>' +
+          (p.type ? '<span class="wis-pill">' + esc(p.type) + '</span>' : '') +
+          (isSel ? '<span class="wis-pill ok">使用中</span>' : '') +
+          (off ? '<span class="wis-pill warn">已停用</span>' : '') +
+        '</div>' +
+        '<div class="wis-row">' +
+          '<span class="wis-pill wis-mono ' + dCls + '">' + (d > 0 ? d + 'ms' : '--') + '</span>' +
+          '<div class="wis-tabs" style="padding:2px">' +
+            '<button type="button" class="wis-tab ' + (pr === 1 ? 'on' : '') + '" style="padding:3px 8px;font-size:11.5px" data-pg="' + esc(gName) + '" data-pn="' + esc(n) + '" data-pv="1">P1</button>' +
+            '<button type="button" class="wis-tab ' + (pr === 2 ? 'on' : '') + '" style="padding:3px 8px;font-size:11.5px" data-pg="' + esc(gName) + '" data-pn="' + esc(n) + '" data-pv="2">P2</button>' +
+            '<button type="button" class="wis-tab ' + (pr === 3 ? 'on' : '') + '" style="padding:3px 8px;font-size:11.5px" data-pg="' + esc(gName) + '" data-pn="' + esc(n) + '" data-pv="3">P3</button>' +
+          '</div>' +
+          '<button type="button" class="wis-btn sm ' + (off ? '' : 'pri') + '" data-tg="' + esc(gName) + '" data-tn="' + esc(n) + '" data-to="' + (off ? '0' : '1') + '">' + (off ? '已停用' : '已启用') + '</button>' +
+        '</div>' +
+      '</div>';
+    }).join('') + '</div>';
+  }
+
+  async function loadGroups() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    if (!root.innerHTML) root.innerHTML = '<div class="wis-card">加载节点组中…</div>';
+    try {
+      var res = await Promise.all([api('/proxies'), api('/policy'), api('/rules/managed')]);
+      var proxies = res[0].proxies || {};
+      var policy = (res[1].policy && res[1].policy.groups) || {};
+      var managedRules = (res[2] && res[2].items) || [];
+      var rulesByTarget = {};
+      managedRules.forEach(function (r) {
+        if (!r.enabled || !r.target) return;
+        if (!rulesByTarget[r.target]) rulesByTarget[r.target] = [];
+        rulesByTarget[r.target].push(r.name);
+      });
+
+      var regionOrder = ['🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点'];
+      var groups = regionOrder.filter(function (k) { return proxies[k]; });
+      Object.keys(proxies).forEach(function (k) {
+        if (isGroupType(proxies[k].type) && k !== 'GLOBAL' && k !== '🚀 默认代理' && k !== '🐟 漏网之鱼' && groups.indexOf(k) === -1) {
+          groups.push(k);
+        }
+      });
+      window.__LDM_REGION_LIST__ = groups;
+
+      var defGrp = proxies['🚀 默认代理'], finGrp = proxies['🐟 漏网之鱼'];
+      function renderCoreSelOpts(grp) {
+        var all = (grp && grp.all) || [];
+        var grpOpts = [], actOpts = [], nodeOpts = [];
+        all.forEach(function (o) {
+          if (o === 'DIRECT' || o === 'REJECT') {
+            actOpts.push(o);
+          } else if (proxies[o] && isGroupType(proxies[o].type)) {
+            grpOpts.push(o);
+          } else {
+            nodeOpts.push(o);
+          }
+        });
+        var mkOpt = function (o, showMeta) {
+          var label = fmtTarget(o);
+          if (showMeta && proxies[o]) {
+            var p = proxies[o];
+            var ms = (Array.isArray(p.history) && p.history.length) ? Number(p.history[p.history.length - 1].delay || 0) : 0;
+            var extra = [p.type || '', ms > 0 ? (ms + 'ms') : ''].filter(Boolean).join(' · ');
+            if (extra) label = o + ' (' + extra + ')';
+          }
+          return '<option value="' + esc(o) + '" ' + (grp.now === o ? 'selected' : '') + '>' + esc(label) + '</option>';
+        };
+        return (grpOpts.length ? '<optgroup label="策略组">' + grpOpts.map(function (o) { return mkOpt(o, false); }).join('') + '</optgroup>' : '') +
+          (actOpts.length ? '<optgroup label="基础动作">' + actOpts.map(function (o) { return mkOpt(o, false); }).join('') + '</optgroup>' : '') +
+          (nodeOpts.length ? '<optgroup label="自定义指定单节点 (' + nodeOpts.length + ')">' + nodeOpts.map(function (o) { return mkOpt(o, true); }).join('') + '</optgroup>' : '');
+      }
+      var topBar = '<div class="wis-card" style="margin-bottom:14px"><div class="wis-card-hd" style="margin-bottom:0">' +
+        '<div class="wis-row" style="gap:16px">' +
+          (defGrp ? '<div class="wis-row"><b>🚀 默认代理</b><select class="wis-sel" data-qsel="🚀 默认代理">' + renderCoreSelOpts(defGrp) + '</select></div>' : '') +
+          (finGrp ? '<div class="wis-row"><b>🐟 漏网之鱼</b><select class="wis-sel" data-qsel="🐟 漏网之鱼">' + renderCoreSelOpts(finGrp) + '</select></div>' : '') +
+        '</div>' +
+        '<span class="wis-muted">展开分组可调 P1 首选 / P2 常规 / P3 兜底与单节点启停</span>' +
+      '</div></div>';
+
+      var cardsHtml = '<div style="display:flex;flex-direction:column;gap:12px">' + groups.map(function (gName) {
+        var g = proxies[gName], all = g.all || [], now = g.now || '', dly = getEffectiveDelay(proxies, gName, 0);
+        var gp = policy[gName] || { mode: 'manual', disabled: {}, priority: {} };
+        var isSmart = gp.mode === 'smart', dis = gp.disabled || {};
+        var enCnt = all.filter(function (n) { return !dis[n]; }).length;
+        var isOpen = !!inlineDrawer[gName];
+        var br = rulesByTarget[gName] || [];
+        var dCls = dly <= 0 ? '' : (dly < 120 ? 'ok' : (dly < 250 ? 'warn' : 'bad'));
+
+        return '<div class="wis-card">' +
+          '<div class="wis-card-hd" style="margin-bottom:0;cursor:pointer" data-tog-grp="' + esc(gName) + '">' +
+            '<div class="wis-card-t">' +
+              '<span class="wis-pill">' + (isOpen ? '▾' : '▸') + '</span>' +
+              '<span>' + esc(gName) + '</span>' +
+              '<span class="wis-pill ' + dCls + '">当前: ' + esc(fmtTarget(now)) + (dly > 0 ? (' · ' + dly + 'ms') : '') + '</span>' +
+              '<span class="wis-pill">启用 ' + enCnt + '/' + all.length + '</span>' +
+            '</div>' +
+            '<div class="wis-row" onclick="event.stopPropagation()">' +
+              '<div class="wis-tabs" style="padding:2px">' +
+                '<button type="button" class="wis-tab ' + (!isSmart ? 'on' : '') + '" style="padding:4px 10px;font-size:12px" data-mg="' + esc(gName) + '" data-mv="manual">手选</button>' +
+                '<button type="button" class="wis-tab ' + (isSmart ? 'on' : '') + '" style="padding:4px 10px;font-size:12px" data-mg="' + esc(gName) + '" data-mv="smart">竞速</button>' +
+              '</div>' +
+              '<button type="button" class="wis-btn sm" data-test-g="' + esc(gName) + '">测速</button>' +
+            '</div>' +
+          '</div>' +
+          (br.length ? '<div class="wis-row" style="margin-top:8px;flex-wrap:wrap;gap:6px"><span class="wis-muted" style="font-size:11.5px">承接规则 (' + br.length + ')：</span>' + br.map(function (rn) { return '<span class="wis-pill acc" style="cursor:pointer" data-go-rules="1">' + esc(rn) + '</span>'; }).join('') + '</div>' : '') +
+          (isOpen ? renderLeafList(gName, proxies, policy) : '') +
+        '</div>';
+      }).join('') + '</div>';
+
+      root.innerHTML = topBar + cardsHtml;
+
+      root.querySelectorAll('[data-qsel]').forEach(function (sel) {
+        sel.onchange = async function () {
+          try { await api('/proxies/select', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group: sel.dataset.qsel, node: sel.value }) }); toast('已切换 ' + sel.dataset.qsel); loadGroups(); } catch (e) { toast(e.message, true); }
+        };
+      });
+      root.querySelectorAll('[data-tog-grp]').forEach(function (hd) {
+        hd.onclick = function (e) { if (e.target.closest('button')) return; inlineDrawer[hd.dataset.togGrp] = !inlineDrawer[hd.dataset.togGrp]; loadGroups(); };
+      });
+      root.querySelectorAll('[data-go-rules]').forEach(function (el) { el.onclick = function () { navigate('rules', 'proxy'); }; });
+      root.querySelectorAll('[data-group][data-node]').forEach(function (nb) {
+        nb.onclick = async function () {
+          try { await api('/proxies/select', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group: nb.dataset.group, node: nb.dataset.node }) }); toast('已切换至 ' + nb.dataset.node); loadGroups(); } catch (e) { toast(e.message, true); }
+        };
+      });
+      root.querySelectorAll('[data-mg]').forEach(function (mb) {
+        mb.onclick = async function () {
+          try { await api('/policy/group', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group: mb.dataset.mg, mode: mb.dataset.mv }) }); toast(mb.dataset.mg + (mb.dataset.mv === 'smart' ? ' 已开启竞速' : ' 已设为手选')); loadGroups(); } catch (e) { toast(e.message, true); }
+        };
+      });
+      root.querySelectorAll('[data-pg]').forEach(function (pb) {
+        pb.onclick = async function () {
+          try { await api('/policy/node', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group: pb.dataset.pg, node: pb.dataset.pn, priority: Number(pb.dataset.pv) }) }); toast('已更新优先级 P' + pb.dataset.pv); loadGroups(); } catch (e) { toast(e.message, true); }
+        };
+      });
+      root.querySelectorAll('[data-tg]').forEach(function (tb) {
+        tb.onclick = async function () {
+          try { await api('/policy/node', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group: tb.dataset.tg, node: tb.dataset.tn, disabled: tb.dataset.to === '1' }) }); toast(tb.dataset.tn + (tb.dataset.to === '1' ? ' 已停用' : ' 已启用')); loadGroups(); } catch (e) { toast(e.message, true); }
+        };
+      });
+      root.querySelectorAll('[data-test-g]').forEach(function (tb) {
+        tb.onclick = async function () {
+          tb.disabled = true; tb.textContent = '测速中…';
+          try { await api('/proxies/delay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group: tb.dataset.testG }) }); toast(tb.dataset.testG + ' 测速完成'); loadGroups(); }
+          catch (e) { toast(e.message, true); tb.disabled = false; tb.textContent = '测速'; }
+        };
+      });
+    } catch (e) { root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>'; }
+  }
+
+
+  async function loadNodesAndSubsPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML = '<div class="wis-card">加载订阅与节点中…</div>';
+    try {
+      var res = await Promise.all([api('/providers'), api('/proxies')]);
+      var provs = res[0].providers || {}, urls = res[0].urls || {}, mounted = res[0].mounted || {};
+      var proxies = res[1].proxies || {};
+      var subNames = Object.keys(provs).filter(function (k) { return provs[k].vehicleType === 'HTTP'; });
+      Object.keys(urls).forEach(function (k) { if (subNames.indexOf(k) === -1) subNames.push(k); });
+
+      // Flatten all leaf nodes
+      var allNodes = [];
+      subNames.forEach(function (sn) {
+        ((provs[sn] && provs[sn].proxies) || []).forEach(function (n) {
+          allNodes.push({ name: n.name, type: n.type || '-', source: sn, delay: getDelay(proxies, n.name) });
+        });
+      });
+
+      root.innerHTML =
+        '<div class="wis-card" style="margin-bottom:14px">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">订阅管理 <span class="wis-pill acc">' + subNames.length + ' 个订阅 · ' + allNodes.length + ' 节点</span></div>' +
+            '<div class="wis-row"><button type="button" class="wis-btn sm" id="ns-ref-all">全部刷新</button><button type="button" class="wis-btn sm pri" id="ns-add-btn">＋ 添加订阅</button></div>' +
+          '</div>' +
+          '<div id="ns-add-box" style="display:none;margin-bottom:12px" class="wis-tile">' +
+            '<div class="wis-row">' +
+              '<input class="wis-inp" id="ns-new-name" style="flex:0 0 150px;min-width:120px" placeholder="名称 (如 sub-new)" />' +
+              '<input class="wis-inp" id="ns-new-url" placeholder="Clash / Mihomo 订阅地址 URL" />' +
+              '<label style="font-size:12.5px;display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="ns-new-mount" checked /> 挂载地区组</label>' +
+              '<button type="button" class="wis-btn sm pri" id="ns-new-ok">保存并重载</button>' +
+            '</div>' +
+          '</div>' +
+          '<div style="display:flex;flex-direction:column;gap:10px">' + subNames.map(function (name) {
+            var p = provs[name] || {}, cnt = (p.proxies || []).length, upd = p.updatedAt ? new Date(p.updatedAt).toLocaleString() : '--', isM = !!mounted[name];
+            return '<div class="wis-tile">' +
+              '<div class="wis-card-hd" style="margin-bottom:8px">' +
+                '<div class="wis-card-t"><span>' + esc(name) + '</span><span class="wis-pill ok">' + cnt + ' 节点</span><span class="wis-pill">' + esc(upd) + '</span><span class="wis-pill ' + (isM ? 'acc' : '') + '">' + (isM ? '已挂载地区组' : '仅备用') + '</span></div>' +
+                '<div class="wis-row">' +
+                  '<button type="button" class="wis-btn sm" data-sm="' + esc(name) + '" data-smv="' + (isM ? '0' : '1') + '">' + (isM ? '取消挂载' : '挂载地区组') + '</button>' +
+                  '<button type="button" class="wis-btn sm pri" data-sr="' + esc(name) + '">刷新</button>' +
+                  '<button type="button" class="wis-btn sm danger" data-sd="' + esc(name) + '" ' + (subNames.length <= 1 ? 'disabled' : '') + '>删除</button>' +
+                '</div>' +
+              '</div>' +
+              '<div class="wis-row"><input class="wis-inp" data-su="' + esc(name) + '" value="' + esc(urls[name] || '') + '" /><button type="button" class="wis-btn sm" data-ss="' + esc(name) + '">保存地址</button></div>' +
+            '</div>';
+          }).join('') + '</div>' +
+        '</div>' +
+        '<div class="wis-card">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">全量节点清单</div>' +
+            '<div class="wis-row">' +
+              '<input class="wis-inp" id="nd-q" style="min-width:180px" placeholder="搜索节点名称或协议…" />' +
+              '<select class="wis-sel" id="nd-sort"><option value="name">按名称</option><option value="delay">按延迟</option></select>' +
+              '<button type="button" class="wis-btn sm pri" id="nd-test-all">⚡ 全部测速</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="wis-tbl-wrap"><table class="wis-tbl"><thead><tr><th>节点名称</th><th>协议</th><th>订阅来源</th><th>延迟</th><th>操作</th></tr></thead><tbody id="nd-tbody"></tbody></table></div>' +
+        '</div>';
+
+      function renderNodesTbl() {
+        var q = (document.getElementById('nd-q').value || '').trim().toLowerCase();
+        var sort = document.getElementById('nd-sort').value;
+        var list = allNodes.filter(function (n) { return !q || (n.name + ' ' + n.type + ' ' + n.source).toLowerCase().indexOf(q) !== -1; });
+        if (sort === 'delay') list.sort(function (a, b) { return (a.delay || 99999) - (b.delay || 99999); });
+        else list.sort(function (a, b) { return a.name.localeCompare(b.name); });
+        var tb = document.getElementById('nd-tbody');
+        tb.innerHTML = list.map(function (n) {
+          var cls = n.delay <= 0 ? '' : (n.delay < 120 ? 'ok' : (n.delay < 250 ? 'warn' : 'bad'));
+          return '<tr><td style="font-weight:600">' + esc(n.name) + '</td><td><span class="wis-pill">' + esc(n.type) + '</span></td><td><span class="wis-pill acc">' + esc(n.source) + '</span></td><td><span class="wis-pill wis-mono ' + cls + '">' + (n.delay > 0 ? n.delay + 'ms' : '未测') + '</span></td><td><button type="button" class="wis-btn sm" data-nd-test="' + esc(n.name) + '">测速</button></td></tr>';
+        }).join('') || '<tr><td colspan="5" class="wis-muted" style="text-align:center">暂无匹配节点</td></tr>';
+        tb.querySelectorAll('[data-nd-test]').forEach(function (b) {
+          b.onclick = async function () {
+            b.disabled = true; b.textContent = '…';
+            try { await api('/proxies/delay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ node: b.dataset.ndTest }) }); loadNodesAndSubsPage(); }
+            catch (e) { toast(e.message, true); b.disabled = false; b.textContent = '测速'; }
+          };
+        });
+      }
+      renderNodesTbl();
+      document.getElementById('nd-q').oninput = renderNodesTbl;
+      document.getElementById('nd-sort').onchange = renderNodesTbl;
+      document.getElementById('nd-test-all').onclick = async function () {
+        var btn = this;
+        var q = (document.getElementById('nd-q').value || '').trim().toLowerCase();
+        var targets = allNodes.filter(function (n) { return !q || (n.name + ' ' + n.type + ' ' + n.source).toLowerCase().indexOf(q) !== -1; });
+        if (!targets.length) return toast('当前没有可测速的节点', true);
+        btn.disabled = true;
+        var done = 0, okCnt = 0, failCnt = 0, total = targets.length;
+        var cursor = 0;
+        btn.textContent = '测速中 0/' + total + '…';
+        async function worker() {
+          while (cursor < total) {
+            var item = targets[cursor++];
+            try {
+              var r = await api('/proxies/delay', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ node: item.name })
+              });
+              if (r && r.delay > 0) okCnt++; else failCnt++;
+            } catch (e) { failCnt++; }
+            done++;
+            btn.textContent = '测速中 ' + done + '/' + total + '…';
+          }
+        }
+        var pool = [];
+        for (var w = 0; w < Math.min(6, total); w++) pool.push(worker());
+        await Promise.all(pool);
+        toast('全部测速完成：' + okCnt + ' 个有效' + (failCnt ? ('，' + failCnt + ' 个超时') : ''));
+        loadNodesAndSubsPage();
+      };
+
+      document.getElementById('ns-add-btn').onclick = function () {
+        var b = document.getElementById('ns-add-box'); b.style.display = b.style.display === 'none' ? 'block' : 'none';
+      };
+      document.getElementById('ns-new-ok').onclick = async function () {
+        var name = document.getElementById('ns-new-name').value.trim(), url = document.getElementById('ns-new-url').value.trim(), mount = document.getElementById('ns-new-mount').checked;
+        if (!name || !url) return toast('请填写名称与地址', true);
+        try { await api('/providers/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name, url: url, interval: 3600, mount_regions: mount }) }); toast('已添加订阅'); loadNodesAndSubsPage(); } catch (e) { toast(e.message, true); }
+      };
+      document.getElementById('ns-ref-all').onclick = async function () {
+        this.disabled = true; this.textContent = '刷新中…';
+        try { for (var i = 0; i < subNames.length; i++) await api('/providers/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: subNames[i] }) }); toast('全部订阅已刷新'); loadNodesAndSubsPage(); }
+        catch (e) { toast(e.message, true); this.disabled = false; this.textContent = '全部刷新'; }
+      };
+      root.querySelectorAll('[data-sm]').forEach(function (b) {
+        b.onclick = async function () { try { await api('/providers/mount', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: b.dataset.sm, mount: b.dataset.smv === '1' }) }); toast('挂载状态已更新'); loadNodesAndSubsPage(); } catch (e) { toast(e.message, true); } };
+      });
+      root.querySelectorAll('[data-sr]').forEach(function (b) {
+        b.onclick = async function () { b.disabled = true; b.textContent = '…'; try { await api('/providers/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: b.dataset.sr }) }); toast('已刷新 ' + b.dataset.sr); loadNodesAndSubsPage(); } catch (e) { toast(e.message, true); b.disabled = false; b.textContent = '刷新'; } };
+      });
+      root.querySelectorAll('[data-ss]').forEach(function (b) {
+        b.onclick = async function () { var inp = root.querySelector('[data-su="' + b.dataset.ss + '"]'); try { await api('/providers/url', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: b.dataset.ss, url: inp.value.trim() }) }); toast('已保存并重载'); loadNodesAndSubsPage(); } catch (e) { toast(e.message, true); } };
+      });
+      root.querySelectorAll('[data-sd]').forEach(function (b) {
+        b.onclick = async function () { if (!confirm('确认删除订阅「' + b.dataset.sd + '」？')) return; try { await api('/providers/' + encodeURIComponent(b.dataset.sd), { method: 'DELETE' }); toast('已删除'); loadNodesAndSubsPage(); } catch (e) { toast(e.message, true); } };
+      });
+    } catch (e) { root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>'; }
+  }
+
+  /* ==========================================================================
+   * 10.5 Outbound -> ECMP Fast-Path Probe & Multi-Leg Race Manager
+   * ========================================================================== */
+  async function loadECMPPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML = '<div class="wis-card">加载 ECMP 快路选路引擎…</div>';
+    try {
+      var d = await api('/ecmp');
+      var items = d.items || [];
+      var cands = d.candidates || [];
+
+      function renderSummary(data) {
+        return '<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px">' +
+          '<div class="wis-tile"><div class="wis-muted" style="font-size:11.5px">运行中 ECMP 通道</div><div class="wis-mono" style="font-size:20px;font-weight:800;margin-top:4px">' + (data.running_count || 0) + ' / ' + ((data.items || []).length) + '</div></div>' +
+          '<div class="wis-tile"><div class="wis-muted" style="font-size:11.5px">累计并发竞速拨号</div><div class="wis-mono" style="font-size:20px;font-weight:800;margin-top:4px">' + (data.total_dials || 0) + '</div></div>' +
+          '<div class="wis-tile"><div class="wis-muted" style="font-size:11.5px">综合快路命中率</div><div class="wis-mono" style="font-size:20px;font-weight:800;margin-top:4px;color:var(--w-ok,#22c55e)">' + (data.total_dials ? (data.fast_hit_rate + '%') : '--') + '</div></div>' +
+          '<div class="wis-tile"><div class="wis-muted" style="font-size:11.5px">当前活跃连接</div><div class="wis-mono" style="font-size:20px;font-weight:800;margin-top:4px">' + (data.active_conns || 0) + '</div></div>' +
+        '</div>';
+      }
+
+      function renderItemsTable(list) {
+        if (!list.length) {
+          return '<div class="wis-tile" style="padding:16px;text-align:center">' +
+            '<div style="font-weight:700;margin-bottom:4px">暂未启用 ECMP 快路通道</div>' +
+            '<div class="wis-muted" style="font-size:12.5px">先点击上方「🔍 开始 ECMP 探测」找出存在双路快慢分化的节点，再点结果里的「⚡ 生成 ECMP 快路」即可一键接管。</div>' +
+          '</div>';
+        }
+        // 汇总运行统计卡片（自当前进程启动累计）
+        var totDials = 0, totFast = 0, totFail = 0, totActive = 0, earliestStart = 0;
+        var allRecent = [];
+        list.forEach(function (it) {
+          var s = it.stats || {};
+          totDials += (s.total_dials || 0);
+          totFast += (s.fast_hits || 0);
+          totFail += (s.failed_dials || 0);
+          totActive += (s.active_conns || 0);
+          if (s.started_at && (!earliestStart || s.started_at < earliestStart)) earliestStart = s.started_at;
+          if (Array.isArray(s.recent_rtt_ms)) allRecent = allRecent.concat(s.recent_rtt_ms);
+        });
+        var okDials = Math.max(0, totDials - totFail);
+        var hitRate = okDials > 0 ? ((totFast * 100) / okDials).toFixed(1) + '%' : '--';
+        var failRate = totDials > 0 ? ((totFail * 100) / totDials).toFixed(2) + '%' : '0%';
+        var rttRange = '--', rttAvg = '--';
+        if (allRecent.length) {
+          var rMin = Math.min.apply(null, allRecent);
+          var rMax = Math.max.apply(null, allRecent);
+          var rSum = allRecent.reduce(function (a, b) { return a + b; }, 0);
+          rttRange = rMin.toFixed(2) + ' ~ ' + rMax.toFixed(2) + ' ms';
+          rttAvg = '平均 ' + (rSum / allRecent.length).toFixed(2) + ' ms';
+        }
+        var sinceTxt = '自本次启动';
+        if (earliestStart) {
+          var sd = new Date(earliestStart * 1000);
+          var upSec = Math.max(0, Math.floor(Date.now() / 1000) - earliestStart);
+          var upStr = upSec >= 3600 ? (Math.floor(upSec / 3600) + '小时' + Math.floor((upSec % 3600) / 60) + '分') : (Math.max(1, Math.floor(upSec / 60)) + '分钟');
+          sinceTxt = String(sd.getMonth() + 1).padStart(2, '0') + '-' + String(sd.getDate()).padStart(2, '0') + ' ' +
+            String(sd.getHours()).padStart(2, '0') + ':' + String(sd.getMinutes()).padStart(2, '0') + ' 起 · ' + upStr;
+        }
+        var statsBar =
+          '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:10px">' +
+            '<div class="wis-tile" style="padding:9px 11px"><div class="wis-muted" style="font-size:11px">统计周期</div><div class="wis-mono" style="font-size:13px;font-weight:700;margin-top:3px">' + esc(sinceTxt) + '</div></div>' +
+            '<div class="wis-tile" style="padding:9px 11px"><div class="wis-muted" style="font-size:11px">总拨号</div><div class="wis-mono" style="font-size:15px;font-weight:800;margin-top:2px">' + totDials.toLocaleString() + ' <span class="wis-muted" style="font-size:11px;font-weight:500">次</span></div></div>' +
+            '<div class="wis-tile" style="padding:9px 11px"><div class="wis-muted" style="font-size:11px">快路命中</div><div class="wis-mono" style="font-size:15px;font-weight:800;margin-top:2px;color:#34d399">' + totFast.toLocaleString() + ' <span class="wis-pill ok" style="font-size:10px;padding:1px 5px">' + hitRate + '</span></div></div>' +
+            '<div class="wis-tile" style="padding:9px 11px"><div class="wis-muted" style="font-size:11px">偶发超时失败</div><div class="wis-mono" style="font-size:15px;font-weight:800;margin-top:2px;color:' + (totFail > 0 ? '#fbbf24' : 'inherit') + '">' + totFail.toLocaleString() + ' <span class="wis-muted" style="font-size:11px;font-weight:500">' + failRate + '</span></div></div>' +
+            '<div class="wis-tile" style="padding:9px 11px"><div class="wis-muted" style="font-size:11px">当前活跃连接</div><div class="wis-mono" style="font-size:15px;font-weight:800;margin-top:2px;color:#60a5fa">' + totActive + ' <span class="wis-muted" style="font-size:11px;font-weight:500">条</span></div></div>' +
+            '<div class="wis-tile" style="padding:9px 11px"><div class="wis-muted" style="font-size:11px">最近 24 次握手 RTT</div><div class="wis-mono" style="font-size:12.5px;font-weight:800;margin-top:2px">' + esc(rttRange) + '</div><div class="wis-muted wis-mono" style="font-size:10.5px">' + esc(rttAvg) + '</div></div>' +
+          '</div>';
+
+        return statsBar + '<div class="wis-tbl-wrap"><table class="wis-tbl"><thead><tr>' +
+          '<th>ECMP 节点 / 归属组</th><th>本地转发 → 上游</th><th>并发 / 阈值</th><th>快路命中率</th><th>RTT (最小/均/最大)</th><th>活跃 / 状态</th><th style="text-align:right">操作</th>' +
+        '</tr></thead><tbody>' +
+        list.map(function (it, idx) {
+          var st = it.stats || {};
+          var rateStr = st.total_dials > 0 ? (st.fast_hit_rate_pct + '% (' + st.fast_hits + '/' + (st.total_dials - st.failed_dials) + ')') : '--';
+          var rttStr = st.avg_rtt_ms > 0 ? (st.min_rtt_ms + ' / ' + st.avg_rtt_ms + ' / ' + st.max_rtt_ms + ' ms') : '--';
+          var statusPill = !it.enabled ? '<span class="wis-pill">已停用</span>' : (st.running ? '<span class="wis-pill ok">● 运行中</span>' : '<span class="wis-pill bad">异常</span>');
+          var errHtml = '';
+          if (st.last_error) {
+            var eTime = '';
+            if (st.last_error_at) {
+              var ed = new Date(st.last_error_at * 1000);
+              eTime = String(ed.getHours()).padStart(2, '0') + ':' + String(ed.getMinutes()).padStart(2, '0') + ':' + String(ed.getSeconds()).padStart(2, '0');
+            }
+            var recovered = (st.consec_ok || 0) >= 5;
+            errHtml = '<div style="font-size:10.5px;margin-top:3px;color:' + (recovered ? 'var(--w-muted,#94a3b8)' : '#ef4444') + '">' +
+              (recovered ? ('历史偶发' + (eTime ? ' (' + eTime + ')' : '') + '：') : ('最近异常' + (eTime ? ' (' + eTime + ')' : '') + '：')) +
+              esc(st.last_error) +
+            '</div>';
+          }
+          return '<tr>' +
+            '<td><b>' + esc(it.name) + '</b><div class="wis-muted" style="font-size:11px">源: ' + esc(it.source_node) + ' · ' + esc(it.group) + '</div></td>' +
+            '<td class="wis-mono" style="font-size:11.5px">127.0.0.1:' + it.local_port + ' → ' + esc(it.target_host) + ':' + it.target_port + '</td>' +
+            '<td class="wis-mono" style="font-size:11.5px">' + it.race_count + ' 路 · ≤ ' + it.fast_ms + 'ms</td>' +
+            '<td><span class="wis-pill ' + (st.fast_hit_rate_pct >= 90 ? 'ok' : (st.total_dials ? 'warn' : '')) + ' wis-mono">' + esc(rateStr) + '</span></td>' +
+            '<td class="wis-mono" style="font-size:11.5px">' + esc(rttStr) + '</td>' +
+            '<td>' + statusPill + (st.active_conns > 0 ? (' <span class="wis-pill acc">' + st.active_conns + ' 连接</span>') : '') + errHtml + '</td>' +
+            '<td style="text-align:right"><div class="wis-row" style="justify-content:flex-end;gap:5px">' +
+              '<button type="button" class="wis-btn sm pri" data-ecmp-cmp="' + idx + '">对比实测</button>' +
+              '<button type="button" class="wis-btn sm" data-ecmp-trace-item="' + idx + '">看路由</button>' +
+              '<button type="button" class="wis-btn sm" data-ecmp-log="' + idx + '">日志</button>' +
+              '<button type="button" class="wis-btn sm" data-ecmp-edit="' + idx + '">调参</button>' +
+              '<button type="button" class="wis-btn sm" data-ecmp-tog="' + idx + '">' + (it.enabled ? '停用' : '启用') + '</button>' +
+              '<button type="button" class="wis-btn sm danger" data-ecmp-del="' + idx + '">删除</button>' +
+            '</div></td>' +
+          '</tr>';
+        }).join('') + '</tbody></table></div>';
+      }
+
+      root.innerHTML =
+        '<div id="ecmp-summary">' + renderSummary(d) + '</div>' +
+        '<div class="wis-tile" style="padding:10px 14px;margin-bottom:14px;font-size:12.5px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+          '<span class="wis-pill ok">按需拨号 · 空闲零长连接</span>' +
+          '<span class="wis-muted">ECMP 通道仅在本地回环待命，<b>空闲时 0 外网连接、0 后台心跳、0 定时探测</b>；仅当实际业务流量命中该节点时临时并发竞速优选快路，连接结束即自动释放，兼顾低延迟与隐蔽性。</span>' +
+        '</div>' +
+        '<div class="wis-card" style="margin-bottom:14px">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">第一步：探测节点 ECMP 快慢路 <span class="wis-pill">源 IP: ' + esc(d.bind_ip || '自动') + '</span></div>' +
+            '<div class="wis-row" style="gap:6px;flex-wrap:wrap">' +
+              '<select class="wis-sel" id="ecmp-probe-node" style="min-width:190px">' +
+                '<option value="__all__">探测全部订阅节点 (' + cands.length + ' 个)</option>' +
+                cands.map(function (c) { return '<option value="' + esc(c.name) + '">' + esc(c.name) + ' (' + esc(c.group) + ')</option>'; }).join('') +
+              '</select>' +
+              '<select class="wis-sel" id="ecmp-probe-rounds">' +
+                '<option value="8">8 轮握手</option>' +
+                '<option value="10" selected>10 轮握手（推荐）</option>' +
+                '<option value="12">12 轮握手</option>' +
+              '</select>' +
+              '<button type="button" class="wis-btn pri" id="ecmp-probe-btn">🔍 开始 ECMP 探测</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="wis-muted" style="font-size:12px;margin-bottom:10px">通过多轮独立源端口 TCP 握手检测运营商骨干网是否存在快慢路 ECMP 分化，自动识别值得加速的节点并给出推荐快路阈值。</div>' +
+          '<div id="ecmp-probe-out"><div class="wis-tile" style="padding:12px;font-size:12.5px">点击右上角 <b>「🔍 开始 ECMP 探测」</b> 开始扫描（全节点并发探测约需 3~5 秒）。</div></div>' +
+        '</div>' +
+        '<div class="wis-card">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">第二步：已启用的 ECMP 快路通道 <span class="wis-pill">' + items.length + ' 条</span> <span class="wis-pill ok">按需触发 · 用完即断</span></div>' +
+            '<div class="wis-row"><button type="button" class="wis-btn sm" id="ecmp-refresh">刷新</button></div>' +
+          '</div>' +
+          '<div id="ecmp-items-wrap">' + renderItemsTable(items) + '</div>' +
+          '<div id="ecmp-cmp-box" style="margin-top:12px;display:none"></div>' +
+        '</div>';
+
+      function openECMPTraceModal(title, payload) {
+        openModal('🗺️ ECMP 路由追踪对比 · ' + title,
+          '<div id="ecmp-tr-body" class="wis-tile" style="padding:16px">正在对快路与慢路源端口并发执行 TCP 路由追踪（约 5~10 秒）…</div>',
+          '<button type="button" class="wis-btn" id="ecmp-tr-close">关闭</button>');
+        document.getElementById('ecmp-tr-close').onclick = closeModal;
+        api('/ecmp/trace', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }).then(function (r) {
+          var el = document.getElementById('ecmp-tr-body');
+          if (!el) return;
+          var fp = r.fast_path || {}, sp = r.slow_path;
+          var fMap = {}, sMap = {}, maxHop = 0;
+          (fp.hops || []).forEach(function (h) { fMap[h.hop] = h; if (h.hop > maxHop) maxHop = h.hop; });
+          if (sp) (sp.hops || []).forEach(function (h) { sMap[h.hop] = h; if (h.hop > maxHop) maxHop = h.hop; });
+          var rows = [];
+          for (var hop = 1; hop <= maxHop; hop++) {
+            var fh = fMap[hop] || { ip: '-', rtt_ms: '-' };
+            var sh = sp ? (sMap[hop] || { ip: '-', rtt_ms: '-' }) : null;
+            var diff = !!(sh && fh.ip !== '*' && fh.ip !== '-' && sh.ip !== '*' && sh.ip !== '-' && fh.ip !== sh.ip);
+            var rowStyle = diff ? ' style="background:color-mix(in srgb,var(--w-accent) 16%,transparent)"' : '';
+            var diffBadge = diff ? ' <span class="wis-pill acc" style="font-size:10px;padding:1px 5px;margin-left:4px">分叉</span>' : '';
+            rows.push(
+              '<tr' + rowStyle + '>' +
+                '<td class="wis-mono" style="width:36px;text-align:center">' + hop + '</td>' +
+                '<td class="wis-mono" style="white-space:nowrap">' + esc(fh.ip) + diffBadge + '</td>' +
+                '<td class="wis-mono wis-muted" style="white-space:nowrap;text-align:right">' + esc(fh.rtt_ms || '*') + '</td>' +
+                (sp ? (
+                  '<td class="wis-mono" style="white-space:nowrap;border-left:1px solid var(--w-line);padding-left:12px">' + esc(sh.ip) + diffBadge + '</td>' +
+                  '<td class="wis-mono wis-muted" style="white-space:nowrap;text-align:right">' + esc(sh.rtt_ms || '*') + '</td>'
+                ) : '') +
+              '</tr>'
+            );
+          }
+          el.outerHTML = '<div style="display:flex;flex-direction:column;gap:10px">' +
+            '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:12px">' +
+              '<span class="wis-muted">目标：<span class="wis-mono">' + esc(r.target) + '</span> · 快慢落差：<b class="wis-mono">' + r.spread_ms + ' ms</b></span>' +
+              '<div class="wis-row" style="gap:6px">' +
+                '<span class="wis-pill ok wis-mono">⚡ 快路 sport=' + fp.sport + ' · ' + fp.rtt_ms + 'ms</span>' +
+                (sp ? ('<span class="wis-pill warn wis-mono">🐢 慢路 sport=' + sp.sport + ' · ' + sp.rtt_ms + 'ms</span>') : '') +
+              '</div>' +
+            '</div>' +
+            '<div style="overflow-x:auto;border:1px solid var(--w-line);border-radius:12px">' +
+              '<table class="wis-tbl" style="width:100%;min-width:0;font-size:12px;margin:0">' +
+                '<thead><tr>' +
+                  '<th style="width:36px;text-align:center">跳</th>' +
+                  '<th style="color:#22c55e">⚡ 快路路由 IP</th>' +
+                  '<th style="text-align:right">延迟</th>' +
+                  (sp ? '<th style="color:#f59e0b;border-left:1px solid var(--w-line);padding-left:12px">🐢 慢路路由 IP</th><th style="text-align:right">延迟</th>' : '') +
+                '</tr></thead>' +
+                '<tbody>' + rows.join('') + '</tbody>' +
+              '</table>' +
+            '</div>' +
+          '</div>';
+        }).catch(function (e) {
+          var el = document.getElementById('ecmp-tr-body');
+          if (el) el.textContent = '路由追踪失败：' + e.message;
+        });
+      }
+
+      function bindItemButtons(curItems) {
+        var wrap = document.getElementById('ecmp-items-wrap');
+        if (!wrap) return;
+        wrap.querySelectorAll('[data-ecmp-trace-item]').forEach(function (b) {
+          b.onclick = function () {
+            var it = curItems[Number(b.dataset.ecmpTraceItem)];
+            openECMPTraceModal(it.name, { target_host: it.target_host, target_port: it.target_port });
+          };
+        });
+        wrap.querySelectorAll('[data-ecmp-log]').forEach(function (b) {
+          b.onclick = function () {
+            var it = curItems[Number(b.dataset.ecmpLog)];
+            var evs = (it.stats && Array.isArray(it.stats.events)) ? it.stats.events : [];
+            var bodyHtml = evs.length
+              ? '<div style="display:flex;flex-direction:column;gap:6px;max-height:55vh;overflow:auto">' + evs.map(function (ev) {
+                var d = new Date((ev.ts || 0) * 1000);
+                var ts = String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' +
+                  String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0');
+                var cls = ev.level === 'warn' ? 'warn' : (ev.level === 'ok' ? 'ok' : 'acc');
+                var lbl = ev.level === 'warn' ? '异常' : (ev.level === 'ok' ? '恢复' : '信息');
+                return '<div class="wis-tile" style="padding:8px 10px;display:flex;align-items:flex-start;gap:8px;font-size:12px">' +
+                  '<span class="wis-pill ' + cls + '" style="flex:none;font-size:10.5px">' + lbl + '</span>' +
+                  '<span class="wis-mono wis-muted" style="flex:none;font-size:11px">' + ts + '</span>' +
+                  '<span style="flex:1;line-height:1.45">' + esc(ev.msg || '') + '</span>' +
+                '</div>';
+              }).join('') + '</div>'
+              : '<div class="wis-muted" style="text-align:center;padding:24px 0">暂无运行事件日志</div>';
+            var m = openModal('📜 ECMP 运行日志 · ' + esc(it.name), bodyHtml, '<button type="button" class="wis-btn" id="ecmp-log-close">关闭</button>');
+            var cb = document.getElementById('ecmp-log-close');
+            if (cb) cb.onclick = closeModal;
+            void m;
+          };
+        });
+        wrap.querySelectorAll('[data-ecmp-cmp]').forEach(function (b) {
+          b.onclick = async function () {
+            var it = curItems[Number(b.dataset.ecmpCmp)];
+            b.disabled = true; b.textContent = '对比测速中…';
+            var box = document.getElementById('ecmp-cmp-box');
+            box.style.display = '';
+            box.innerHTML = '<div class="wis-tile">正在对 <b>' + esc(it.name) + '</b> 执行 10 轮直连 vs 10 轮 ' + it.race_count + ' 路 ECMP 并发竞速对比…</div>';
+            try {
+              var r = await api('/ecmp/' + encodeURIComponent(it.id) + '/compare', { method: 'POST' });
+              var dr = r.direct || {}, er = r.ecmp || {};
+              box.innerHTML =
+                '<div class="wis-tile" style="border-color:color-mix(in srgb,var(--w-accent) 45%,var(--w-line))">' +
+                  '<div class="wis-row" style="justify-content:space-between;margin-bottom:8px"><b>📊 实测对比：' + esc(it.name) + ' (' + esc(it.target_host) + ':' + it.target_port + ')</b><span class="wis-pill ok">ECMP 快路命中率 ' + er.fast_hit_rate + '%</span></div>' +
+                  '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
+                    '<div class="wis-tile"><div style="font-weight:700;margin-bottom:4px">直连原节点 (1 路 · 10 次)</div>' +
+                      '<div class="wis-mono" style="font-size:12.5px">最小 ' + dr.min_ms + 'ms · 平均 <b>' + dr.avg_ms + 'ms</b> · 最大 ' + dr.max_ms + 'ms（踩慢路 ' + dr.slow_count + '/' + dr.ok_count + '）</div>' +
+                      '<div class="wis-muted wis-mono" style="font-size:11px;margin-top:4px">样本: ' + esc((dr.samples || []).join(', ')) + '</div>' +
+                    '</div>' +
+                    '<div class="wis-tile"><div style="font-weight:700;margin-bottom:4px;color:var(--w-ok,#22c55e)">⚡ ECMP 竞速 (' + it.race_count + ' 路 · 10 次)</div>' +
+                      '<div class="wis-mono" style="font-size:12.5px">最小 ' + er.min_ms + 'ms · 平均 <b>' + er.avg_ms + 'ms</b> · 最大 ' + er.max_ms + 'ms（命中 ' + er.fast_hits + '/' + er.ok_count + '）</div>' +
+                      '<div class="wis-muted wis-mono" style="font-size:11px;margin-top:4px">样本: ' + esc((er.samples || []).join(', ')) + '</div>' +
+                    '</div>' +
+                  '</div>' +
+                '</div>';
+            } catch (e) { box.innerHTML = '<div class="wis-tile">对比失败：' + esc(e.message) + '</div>'; }
+            finally { b.disabled = false; b.textContent = '对比实测'; }
+          };
+        });
+        wrap.querySelectorAll('[data-ecmp-edit]').forEach(function (b) {
+          b.onclick = function () {
+            var it = curItems[Number(b.dataset.ecmpEdit)];
+            var body =
+              '<div style="display:flex;flex-direction:column;gap:12px">' +
+                '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">节点显示名称</div><input class="wis-inp" id="ee-name" style="width:100%;box-sizing:border-box" value="' + esc(it.name) + '" /></div>' +
+                '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
+                  '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">并发竞速路数 (2-8)</div><input class="wis-inp" id="ee-race" type="number" min="2" max="8" style="width:100%;box-sizing:border-box" value="' + it.race_count + '" /></div>' +
+                  '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">快路判定阈值 (ms)</div><input class="wis-inp" id="ee-fast" type="number" min="10" max="1000" style="width:100%;box-sizing:border-box" value="' + it.fast_ms + '" /></div>' +
+                '</div>' +
+              '</div>';
+            openModal('调整 ECMP 参数 · ' + it.name, body,
+              '<button type="button" class="wis-btn" id="ee-cancel">取消</button>' +
+              '<button type="button" class="wis-btn pri" id="ee-save">保存并生效</button>');
+            document.getElementById('ee-cancel').onclick = closeModal;
+            document.getElementById('ee-save').onclick = async function () {
+              this.disabled = true;
+              try {
+                await api('/ecmp/' + encodeURIComponent(it.id), {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    name: document.getElementById('ee-name').value.trim(),
+                    race_count: parseInt(document.getElementById('ee-race').value, 10) || 4,
+                    fast_ms: parseInt(document.getElementById('ee-fast').value, 10) || 43
+                  })
+                });
+                toast('ECMP 参数已更新并生效');
+                closeModal();
+                loadECMPPage();
+              } catch (e) { toast('保存失败: ' + e.message, true); this.disabled = false; }
+            };
+          };
+        });
+        wrap.querySelectorAll('[data-ecmp-tog]').forEach(function (b) {
+          b.onclick = async function () {
+            var it = curItems[Number(b.dataset.ecmpTog)];
+            b.disabled = true;
+            try {
+              await api('/ecmp/' + encodeURIComponent(it.id), {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: !it.enabled })
+              });
+              toast(it.enabled ? '已停用该 ECMP 通道' : '已启用该 ECMP 通道');
+              loadECMPPage();
+            } catch (e) { toast('操作失败: ' + e.message, true); b.disabled = false; }
+          };
+        });
+        wrap.querySelectorAll('[data-ecmp-del]').forEach(function (b) {
+          b.onclick = async function () {
+            var it = curItems[Number(b.dataset.ecmpDel)];
+            if (!confirm('确认删除 ECMP 通道「' + it.name + '」并从 Mihomo 节点组移除？')) return;
+            b.disabled = true;
+            try {
+              await api('/ecmp/' + encodeURIComponent(it.id), { method: 'DELETE' });
+              toast('已删除并热重载 Mihomo');
+              loadECMPPage();
+            } catch (e) { toast('删除失败: ' + e.message, true); b.disabled = false; }
+          };
+        });
+      }
+
+      bindItemButtons(items);
+      document.getElementById('ecmp-refresh').onclick = loadECMPPage;
+
+      document.getElementById('ecmp-probe-btn').onclick = async function () {
+        var btn = this;
+        var sel = document.getElementById('ecmp-probe-node').value;
+        var rounds = parseInt(document.getElementById('ecmp-probe-rounds').value, 10) || 10;
+        var out = document.getElementById('ecmp-probe-out');
+        btn.disabled = true; btn.textContent = '探测中…';
+        out.innerHTML = '<div class="wis-tile">正在并发执行多轮 TCP 握手探测（每个节点 ' + rounds + ' 轮），请稍候 3~5 秒…</div>';
+        try {
+          var payload = sel === '__all__' ? { all: true, rounds: rounds } : { node: sel, rounds: rounds };
+          var res = await api('/ecmp/probe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+          var list = res.results || [];
+          if (!list.length) { out.innerHTML = '<div class="wis-tile">未返回探测结果</div>'; return; }
+          out.innerHTML = '<div class="wis-tbl-wrap"><table class="wis-tbl"><thead><tr>' +
+            '<th>节点 / 地区组</th><th>目标 IP:端口</th><th>最小 / 均 / 最大 RTT</th><th>快慢落差</th><th>ECMP 诊断结论</th><th style="text-align:right">操作</th>' +
+          '</tr></thead><tbody>' +
+          list.map(function (r, idx) {
+            var badgeCls = r.verdict === 'strong' ? 'bad' : (r.verdict === 'medium' ? 'warn' : (r.verdict === 'jitter' ? 'info' : (r.verdict === 'steady' ? 'ok' : '')));
+            var badgeTxt = r.verdict === 'strong' ? '🔥 实锤双路 ECMP' : (r.verdict === 'medium' ? '🟡 可选优化' : (r.verdict === 'jitter' ? '🌊 延迟抖动' : (r.verdict === 'steady' ? '✅ 单路已稳' : '❌ 不可达')));
+            var actBtn = r.verdict === 'failed'
+              ? '<span class="wis-muted" style="font-size:11px">无法加速</span>'
+              : ('<div class="wis-row" style="justify-content:flex-end;gap:5px">' +
+                '<button type="button" class="wis-btn sm" data-ecmp-trace-probe="' + idx + '">看路由</button>' +
+                (r.already_enabled
+                  ? '<span class="wis-pill ok">已启用 ECMP</span>'
+                  : '<button type="button" class="wis-btn sm ' + (r.verdict === 'strong' ? 'pri' : '') + '" data-ecmp-create="' + idx + '">⚡ 生成 ECMP 快路</button>') +
+                '</div>');
+            return '<tr>' +
+              '<td><b>' + esc(r.node) + '</b><div class="wis-muted" style="font-size:11px">' + esc(r.group) + ' · ' + esc(r.type) + '</div></td>' +
+              '<td class="wis-mono" style="font-size:11.5px">' + esc((r.resolved_ip || r.server) + ':' + r.port) + '</td>' +
+              '<td class="wis-mono" style="font-size:11.5px">' + (r.ok_count ? (r.min_ms + ' / ' + r.avg_ms + ' / ' + r.max_ms + ' ms') : '--') + '</td>' +
+              '<td class="wis-mono" style="font-weight:700">' + (r.ok_count ? (r.spread_ms + ' ms') : '--') + '</td>' +
+              '<td><span class="wis-pill ' + badgeCls + '">' + badgeTxt + '</span><div class="wis-muted" style="font-size:11px;margin-top:3px">' + esc(r.verdict_text) + '</div></td>' +
+              '<td style="text-align:right">' + actBtn + '</td>' +
+            '</tr>';
+          }).join('') + '</tbody></table></div>';
+
+          out.querySelectorAll('[data-ecmp-trace-probe]').forEach(function (tb) {
+            tb.onclick = function () {
+              var r = list[Number(tb.dataset.ecmpTraceProbe)];
+              openECMPTraceModal(r.node, { node: r.node, target_host: r.resolved_ip || r.server, target_port: r.port });
+            };
+          });
+          out.querySelectorAll('[data-ecmp-create]').forEach(function (cb) {
+            cb.onclick = async function () {
+              var r = list[Number(cb.dataset.ecmpCreate)];
+              cb.disabled = true; cb.textContent = '创建并接入中…';
+              try {
+                await api('/ecmp', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    source_node: r.node,
+                    group: r.group,
+                    race_count: 4,
+                    fast_ms: r.recommended_fast_ms || 43
+                  })
+                });
+                toast('已为 ' + r.node + ' 生成 ECMP 快路并挂载至 ' + r.group);
+                loadECMPPage();
+              } catch (e) { toast('创建失败: ' + e.message, true); cb.disabled = false; cb.textContent = '⚡ 生成 ECMP 快路'; }
+            };
+          });
+        } catch (e) {
+          out.innerHTML = '<div class="wis-tile">探测失败：' + esc(e.message) + '</div>';
+        } finally {
+          btn.disabled = false; btn.textContent = '🔍 开始 ECMP 探测';
+        }
+      };
+
+      if (window._ldmEcmpTimer) clearInterval(window._ldmEcmpTimer);
+      window._ldmEcmpTimer = setInterval(async function () {
+        if (curSection !== 'outbound' || curTab !== 'ecmp' || !document.getElementById('ecmp-summary')) {
+          clearInterval(window._ldmEcmpTimer);
+          window._ldmEcmpTimer = null;
+          return;
+        }
+        try {
+          var fresh = await api('/ecmp');
+          var sEl = document.getElementById('ecmp-summary');
+          var wEl = document.getElementById('ecmp-items-wrap');
+          if (sEl) sEl.innerHTML = renderSummary(fresh);
+          if (wEl) { wEl.innerHTML = renderItemsTable(fresh.items || []); bindItemButtons(fresh.items || []); }
+        } catch (e) {}
+      }, 5000);
+    } catch (e) { root.innerHTML = '<div class="wis-card">加载 ECMP 页面失败：' + esc(e.message) + '</div>'; }
+  }
+
+  /* ==========================================================================
+   * 11. Rules -> Proxy Rules + Dry-Run Card
+   * ========================================================================== */
+  function ruleLayerInfo(it) {
+    var key = String(it.key || '').toLowerCase();
+    var k = String((it.key || '') + ' ' + (it.name || '') + ' ' + (it.url || '')).toLowerCase();
+    if (it.kind === 'mrs_ipcidr' || it.kind === 'yaml_ipcidr') {
+      if (key === 'mrs-private-ip' || k.indexOf('private') !== -1) return { rank: 50, label: 'L5 私有IP', cls: 'ok' };
+      if (key === 'mrs-cn-ip' || k.indexOf('/geoip/cn.') !== -1) return { rank: 60, label: 'L5 国内IP', cls: 'ok' };
+      return { rank: 54, label: 'L5 海外IP', cls: '' };
+    }
+    if (it.target === 'REJECT' || key === 'mrs-ads' || k.indexOf('block-quic') !== -1) return { rank: 5, label: 'L1 拦截', cls: 'warn' };
+    if (key === 'mrs-private' || k.indexOf('private') !== -1) return { rank: 8, label: 'L1 私有直连', cls: 'ok' };
+    if (it.kind === 'custom') return { rank: 12, label: 'L1 自定义', cls: 'warn' };
+    if (key === 'mrs-gfw') return { rank: 42, label: 'L4 GFW兜底', cls: 'acc' };
+    if (key === 'mrs-non-cn' || k.indexOf('geolocation-!cn') !== -1) return { rank: 44, label: 'L4 海外兜底', cls: 'acc' };
+    if (key === 'mrs-cn' || k.indexOf('/geosite/cn.') !== -1) return { rank: 46, label: 'L4 国内兜底', cls: 'ok' };
+    if (/@cn|-cn$|game-dl|tracker|mrs-pt|apple-update|ai-cn|bilibili/.test(key) || (it.target === 'DIRECT' && /国内|直连|下载|pt|tracker/.test(k))) {
+      return { rank: 16, label: 'L2 国内直连', cls: 'ok' };
+    }
+    if (/mrs-ai-noncn|mrs-social-noncn|mrs-dev|mrs-google$|mrs-apple$|mrs-microsoft$|mrs-steam$|mrs-games$|mrs-entertainment|mrs-comm/.test(key)) {
+      return { rank: 32, label: 'L3 生态大类', cls: 'acc' };
+    }
+    return { rank: 22, label: 'L2 细分业务', cls: 'acc' };
+  }
+  function insertRuleSmart(list, item) {
+    var r = ruleLayerInfo(item).rank, pos = list.length;
+    for (var i = 0; i < list.length; i++) { if (ruleLayerInfo(list[i]).rank > r) { pos = i; break; } }
+    list.splice(pos, 0, item);
+  }
+
+  async function loadRulesPage(keepDraft) {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    if (!keepDraft) root.innerHTML = '<div class="wis-card">加载分流规则中…</div>';
+    try {
+      var res = await Promise.all([api('/rules/managed'), api('/rules'), api('/proxies')]);
+      if (!keepDraft || !managedRulesDraft) managedRulesDraft = (res[0].items || []).slice();
+      presetRulesCache = res[0].presets || [];
+      var d = res[1] || {}, liveProxies = (res[2] && res[2].proxies) || {};
+      var dynGroups = [];
+      ['🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点'].forEach(function (k) { if (liveProxies[k]) dynGroups.push(k); });
+      Object.keys(liveProxies).forEach(function (k) { if (isGroupType(liveProxies[k].type) && k !== 'GLOBAL' && k !== '🐟 漏网之鱼' && dynGroups.indexOf(k) === -1) dynGroups.push(k); });
+      var builtInSet = { DIRECT: true, REJECT: true, 'REJECT-DROP': true, COMPATIBLE: true, PASS: true, GLOBAL: true };
+      var dynNodes = Object.keys(liveProxies).filter(function (k) {
+        var p = liveProxies[k];
+        return p && !isGroupType(p.type) && !builtInSet[k];
+      }).sort();
+      ruleTargets = dynGroups.concat(['DIRECT', 'REJECT'], dynNodes);
+
+      function renderTargetOptions(selected) {
+        var known = {};
+        var grpHtml = '<optgroup label="策略组">' + dynGroups.map(function (t) {
+          known[t] = true;
+          return '<option value="' + esc(t) + '" ' + (selected === t ? 'selected' : '') + '>' + esc(fmtTarget(t)) + '</option>';
+        }).join('') + '</optgroup>';
+        var actHtml = '<optgroup label="基础动作">' + ['DIRECT', 'REJECT'].map(function (t) {
+          known[t] = true;
+          return '<option value="' + esc(t) + '" ' + (selected === t ? 'selected' : '') + '>' + esc(fmtTarget(t)) + '</option>';
+        }).join('') + '</optgroup>';
+        var nodeHtml = dynNodes.length ? ('<optgroup label="自定义指定单节点 (' + dynNodes.length + ')">' + dynNodes.map(function (n) {
+          known[n] = true;
+          var p = liveProxies[n] || {};
+          var ms = (Array.isArray(p.history) && p.history.length) ? Number(p.history[p.history.length - 1].delay || 0) : 0;
+          var extra = [p.type || '', ms > 0 ? (ms + 'ms') : ''].filter(Boolean).join(' · ');
+          return '<option value="' + esc(n) + '" ' + (selected === n ? 'selected' : '') + '>' + esc(n + (extra ? (' (' + extra + ')') : '')) + '</option>';
+        }).join('') + '</optgroup>') : '';
+        var customSelHtml = (selected && !known[selected]) ? ('<optgroup label="当前自定义"><option value="' + esc(selected) + '" selected>' + esc(selected) + '</option></optgroup>') : '';
+        return grpHtml + actHtml + nodeHtml + customSelHtml;
+      }
+
+      var existingKeys = {}; managedRulesDraft.forEach(function (it) { existingKeys[it.key] = true; });
+      var availPresets = presetRulesCache.filter(function (p) { return !existingKeys[p.key]; });
+
+      function renderRuleLiveProxyBadge(target) {
+        if (target === 'DIRECT') {
+          return '<span class="wis-pill ok" style="font-size:11px;padding:2px 8px;flex:none" title="直接走宽带本地直连">↳ 本地直连</span>';
+        }
+        if (target === 'REJECT') {
+          return '<span class="wis-pill warn" style="font-size:11px;padding:2px 8px;flex:none" title="拦截丢弃该类流量">↳ 拦截丢弃</span>';
+        }
+        var chain = [target];
+        var cur = target;
+        var seen = {};
+        for (var hop = 0; hop < 6; hop++) {
+          if (!cur || seen[cur]) break;
+          seen[cur] = true;
+          var p = liveProxies[cur];
+          if (!p || !p.now) break;
+          cur = p.now;
+          chain.push(cur);
+        }
+        var leaf = chain[chain.length - 1];
+        if (leaf === 'DIRECT') {
+          return '<span class="wis-pill ok" style="font-size:11px;padding:2px 8px;flex:none" title="链路：' + esc(chain.join(' → ')) + '">↳ 本地直连</span>';
+        }
+        if (leaf === 'REJECT') {
+          return '<span class="wis-pill warn" style="font-size:11px;padding:2px 8px;flex:none" title="链路：' + esc(chain.join(' → ')) + '">↳ 拦截丢弃</span>';
+        }
+        var leafObj = liveProxies[leaf];
+        var delayMs = 0;
+        if (leafObj && Array.isArray(leafObj.history) && leafObj.history.length) {
+          delayMs = Number(leafObj.history[leafObj.history.length - 1].delay || 0);
+        }
+        var delayHtml = '';
+        if (delayMs > 0) {
+          var dCol = delayMs <= 80 ? '#34d399' : (delayMs <= 180 ? '#fbbf24' : '#f87171');
+          var dBg = delayMs <= 80 ? 'rgba(52,211,153,.14)' : (delayMs <= 180 ? 'rgba(251,191,36,.15)' : 'rgba(248,113,113,.16)');
+          delayHtml = '<span class="wis-mono" style="margin-left:6px;padding:1px 6px;border-radius:999px;font-weight:700;font-size:10.5px;color:' + dCol + ';background:' + dBg + '">' + delayMs + 'ms</span>';
+        }
+        var isDirectNode = leaf === target && leafObj && !isGroupType(leafObj.type);
+        var displayText = isDirectNode ? ('↳ 单节点: ' + leaf) : ('↳ ' + leaf);
+        return '<span class="wis-pill acc wis-mono" data-r-go-group="1" style="display:inline-flex;align-items:center;font-size:11px;padding:2px 9px;flex:none;cursor:pointer;max-width:340px" title="实际链路：' + esc(chain.join(' → ')) + (delayMs > 0 ? (' (' + delayMs + 'ms)') : '') + ' · 点击前往节点组切换"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(displayText) + '</span>' + delayHtml + '</span>';
+      }
+
+      function renderRuleRegionHint(it) {
+        if (!it || !it.enabled) return '';
+        var cur = it.target || '';
+        var seen = {};
+        for (var hop = 0; hop < 6; hop++) {
+          if (!cur || seen[cur]) break;
+          seen[cur] = true;
+          var p = liveProxies[cur];
+          if (!p || !p.now) break;
+          cur = p.now;
+        }
+        var leaf = String(cur || '');
+        var id = String(it.id || '').toLowerCase();
+        var key = String(it.key || '').toLowerCase();
+        var isHK = /香港|^HK[-_\s]/i.test(leaf) || /香港/.test(it.target || '');
+        var isTW = /台湾|^TW[-_\s]/i.test(leaf) || /台湾/.test(it.target || '');
+        if ((['openai', 'anthropic', 'gemini', 'xai', 'ai-other', 'tiktok'].indexOf(id) >= 0 || /openai|anthropic|gemini|xai|tiktok/.test(key)) && isHK) {
+          return '<span class="wis-pill warn" style="font-size:11px;padding:2px 8px;margin-left:6px" title="该服务屏蔽香港节点，请改选新加坡/日本/台湾/美国">⚠️ 香港不支持 · 建议换区</span>';
+        }
+        if ((id === 'bahamut' || /bahamut/.test(key)) && !isTW) {
+          return '<span class="wis-pill warn" style="font-size:11px;padding:2px 8px;margin-left:6px" title="动画疯仅限台湾原生节点">⚠️ 仅限台湾节点</span>';
+        }
+        return '';
+      }
+
+      // Map real Mihomo rule hitCount from /api/mam/rules
+      var hitMap = {};
+      var totalHits = 0;
+      ((d && d.rules) || []).forEach(function (lr) {
+        var hc = (lr && lr.extra && Number(lr.extra.hitCount || 0)) || 0;
+        var pl = (lr && lr.payload) || '';
+        if (pl) hitMap[pl] = (hitMap[pl] || 0) + hc;
+        totalHits += hc;
+      });
+      function fmtNum(n) { return Number(n || 0).toLocaleString(); }
+      function renderHitRing(pct) {
+        var r = 6.5, c = 2 * Math.PI * r;
+        var p = Math.max(0, Math.min(100, pct));
+        var dash = (p / 100) * c;
+        return '<svg class="rl-ring" width="16" height="16" viewBox="0 0 18 18"><circle cx="9" cy="9" r="' + r + '" fill="none" stroke="rgba(148,163,184,.22)" stroke-width="2.2"/><circle cx="9" cy="9" r="' + r + '" fill="none" stroke="var(--w-accent)" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="' + dash.toFixed(1) + ' ' + c.toFixed(1) + '" transform="rotate(-90 9 9)"/></svg>';
+      }
+
+      var rowsHtml = managedRulesDraft.map(function (it, idx) {
+        var layer = ruleLayerInfo(it);
+        var opts = renderTargetOptions(it.target);
+        var hits = hitMap[it.key] || 0;
+        var pct = totalHits > 0 ? (hits * 100 / totalHits) : 0;
+        var pctStr = pct > 0 ? (pct >= 10 ? pct.toFixed(1) : (pct >= 0.1 ? pct.toFixed(1) : '<0.1')) + '%' : '0%';
+        var tgtCls = it.target === 'DIRECT' ? 'is-dir' : (it.target === 'REJECT' ? 'is-rej' : 'is-prx');
+        return '<div class="rl-row' + (it.enabled ? '' : ' is-off') + '" draggable="true" data-r-idx="' + idx + '">' +
+          '<div class="rl-col-idx" title="拖拽调整优先级"><span class="rl-drag">⋮⋮</span><span class="wis-mono">' + (idx + 1) + '</span></div>' +
+          '<div class="rl-col-main">' +
+            '<div class="rl-name-line">' +
+              '<span class="rl-name">' + esc(it.name) + '</span>' +
+              '<span class="wis-pill ' + layer.cls + '" style="font-size:10px;padding:1px 6px">' + layer.label + '</span>' +
+              '<span class="rl-live-wrap" data-r-live-node="' + idx + '">' + renderRuleLiveProxyBadge(it.target) + renderRuleRegionHint(it) + '</span>' +
+            '</div>' +
+            '<div class="rl-sub-line">' +
+              (it.key ? '<span class="wis-mono">' + esc(it.key) + '</span>' : '') +
+              (it.desc ? '<span> · ' + esc(it.desc) + '</span>' : '') +
+            '</div>' +
+          '</div>' +
+          '<div class="rl-col-hit wis-mono">' + (hits > 0 ? (fmtNum(hits) + ' 次') : '<span class="wis-faint">—</span>') + '</div>' +
+          '<div class="rl-col-pct wis-mono">' + renderHitRing(pct) + '<span>' + pctStr + '</span></div>' +
+          '<div class="rl-col-act"><select class="wis-sel rl-sel ' + tgtCls + '" data-r-t="' + idx + '">' + opts + '</select></div>' +
+          '<div class="rl-col-en"><button type="button" class="rl-switch' + (it.enabled ? ' on' : '') + '" data-r-tog="' + idx + '" role="switch" aria-checked="' + (it.enabled ? 'true' : 'false') + '" title="' + (it.enabled ? '已启用，点击停用' : '已停用，点击启用') + '"><i></i></button></div>' +
+          '<div class="rl-col-ops">' +
+            '<button type="button" class="rl-ico-btn" data-r-up="' + idx + '" ' + (idx === 0 ? 'disabled' : '') + ' title="上移">↑</button>' +
+            '<button type="button" class="rl-ico-btn" data-r-dn="' + idx + '" ' + (idx === managedRulesDraft.length - 1 ? 'disabled' : '') + ' title="下移">↓</button>' +
+            '<button type="button" class="rl-ico-btn danger" data-r-del="' + idx + '" title="删除">🗑</button>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+
+      root.innerHTML =
+        // 1. Domain Dry-Run Card
+        '<div class="wis-card" style="margin-bottom:14px">' +
+          '<div class="wis-card-hd" style="margin-bottom:8px"><div class="wis-card-t">路由探测 (Dry-Run) <span class="wis-pill acc">实时预测 + DNS 溯源</span></div></div>' +
+          '<div class="wis-row">' +
+            '<input class="wis-inp" id="dr-host" value="' + esc(pendingDryRunHost) + '" placeholder="输入域名探测命中规则与出口（如 youtube.com、openai.com、baidu.com）…" />' +
+            '<button type="button" class="wis-btn pri" id="dr-go">立即探测</button>' +
+          '</div>' +
+          '<div id="dr-res" style="margin-top:10px"></div>' +
+        '</div>' +
+        // 2. Managed Ruleset Table
+        '<div class="wis-card" style="margin-bottom:14px">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">托管分流规则（' + managedRulesDraft.filter(function (x) { return x.enabled; }).length + ' / ' + managedRulesDraft.length + ' 启用）</div>' +
+            '<div class="wis-row">' +
+              '<span class="wis-pill ok" id="r-sync-st" style="font-size:11px">● 自动保存已开启</span>' +
+              '<button type="button" class="wis-btn sm ' + (localStorage.getItem('ldm.rules.closeConns') === '0' ? '' : 'pri') + '" id="r-flush-tog" title="修改规则保存时，后台自动断开存量旧连接并按新规则重连">' + (localStorage.getItem('ldm.rules.closeConns') === '0' ? '变更断旧连：关' : '⚡ 变更断旧连：开') + '</button>' +
+              '<button type="button" class="wis-btn sm" id="r-sort">按 L1→L5 排序</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="wis-row" style="margin-bottom:10px">' +
+            '<select class="wis-sel" id="r-preset">' + (availPresets.length ? availPresets.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name) + '（' + esc(fmtTarget(p.target)) + '）</option>'; }).join('') : '<option value="">全部预设已添加</option>') + '</select>' +
+            '<button type="button" class="wis-btn sm" id="r-add-p" ' + (availPresets.length ? '' : 'disabled') + '>＋ 添加预设</button>' +
+            '<button type="button" class="wis-btn sm pri" id="r-repo-tog">＋ 自定义仓库 (GitHub/Clash)</button>' +
+            '<button type="button" class="wis-btn sm" id="r-cat-tog">MetaCubeX 官方库 (2300+)</button>' +
+            '<button type="button" class="wis-btn sm" id="r-cus-tog">＋ 新增单条 / URL 规则</button>' +
+          '</div>' +
+          '<div id="r-repo-box" class="wis-tile" style="display:none;margin-bottom:10px">' +
+            '<div class="wis-row" style="margin-bottom:8px">' +
+              '<input class="wis-inp" id="repo-url" value="' + esc(localStorage.getItem('ldm.custom.repo') || '') + '" placeholder="输入 GitHub 仓库（如 用户名/clash 或 https://github.com/用户名/clash/tree/main/rules）" />' +
+              '<input class="wis-inp" id="repo-branch" style="flex:0 0 110px;min-width:90px" placeholder="分支(可选)" />' +
+              '<input class="wis-inp" id="repo-q" style="flex:0 0 140px;min-width:110px" placeholder="筛选文件名…" />' +
+              '<select class="wis-sel" id="repo-target">' + renderTargetOptions('🚀 默认代理') + '</select>' +
+              '<button type="button" class="wis-btn sm pri" id="repo-scan">扫描仓库</button>' +
+            '</div>' +
+            '<div class="wis-row" style="justify-content:space-between">' +
+              '<span class="wis-muted" id="repo-meta">支持自动识别仓库内所有 .yaml / .yml / .list / .txt / .mrs 规则文件，并按 Clash classical/domain/ipcidr 导入</span>' +
+              '<button type="button" class="wis-btn sm" id="repo-add-all" style="display:none">全部加入当前筛选</button>' +
+            '</div>' +
+            '<div id="repo-res" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px;margin-top:8px;max-height:260px;overflow:auto"></div>' +
+          '</div>' +
+          '<div id="r-cat-box" class="wis-tile" style="display:none;margin-bottom:10px">' +
+            '<div class="wis-row"><input class="wis-inp" id="cat-q" placeholder="搜索官方 MRS（如 apple / steam / reddit / emby）" /><select class="wis-sel" id="cat-kind"><option value="all">全部</option><option value="geosite">Geosite</option><option value="geoip">GeoIP</option></select><select class="wis-sel" id="cat-target">' + renderTargetOptions('🚀 默认代理') + '</select><button type="button" class="wis-btn sm pri" id="cat-go">搜索</button></div>' +
+            '<div id="cat-res" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;margin-top:8px;max-height:220px;overflow:auto"></div>' +
+          '</div>' +
+          '<div id="r-cus-box" class="wis-tile" style="display:none;margin-bottom:10px">' +
+            '<div class="wis-row">' +
+              '<input class="wis-inp" id="cr-name" style="flex:0 0 130px;min-width:110px" placeholder="名称 (如 MyClash)" />' +
+              '<select class="wis-sel" id="cr-kind">' +
+                '<option value="yaml_classical">Clash 混合规则集 (YAML/LIST classical)</option>' +
+                '<option value="yaml_domain">Clash 域名规则集 (YAML/LIST domain)</option>' +
+                '<option value="yaml_ipcidr">Clash IP 规则集 (YAML/LIST ipcidr)</option>' +
+                '<option value="mrs_domain">MRS 域名集 (.mrs)</option>' +
+                '<option value="mrs_ipcidr">MRS IP 集 (.mrs)</option>' +
+                '<option value="custom">单条自定义规则</option>' +
+              '</select>' +
+              '<input class="wis-inp" id="cr-key" placeholder="远程规则集 Raw URL，或单条如 DOMAIN-SUFFIX,example.com" />' +
+              '<select class="wis-sel" id="cr-target">' + renderTargetOptions('🚀 默认代理') + '</select>' +
+              '<button type="button" class="wis-btn sm pri" id="cr-add">加入</button>' +
+            '</div>' +
+          '</div>' +
+          '<div id="r-audit-banner" style="margin-bottom:10px"></div>' +
+          '<div class="rl-table">' +
+            '<div class="rl-hd">' +
+              '<div>#</div>' +
+              '<div>规则名称与匹配条件</div>' +
+              '<div style="text-align:right">命中数</div>' +
+              '<div>命中占比</div>' +
+              '<div>动作与出口</div>' +
+              '<div style="text-align:center">启用</div>' +
+              '<div style="text-align:right">操作</div>' +
+            '</div>' +
+            rowsHtml +
+          '</div>' +
+        '</div>' +
+        // 3. Custom Direct / Proxy Dual Editors
+        '<div class="wis-grid12">' +
+          '<div class="wis-card wis-s6"><div class="wis-card-hd"><div class="wis-card-t">自定义直连域名（最高优先级）</div><span class="wis-pill ok">DIRECT</span></div><textarea class="wis-inp" id="ta-dir" style="width:100%;min-height:130px;box-sizing:border-box">' + esc((d.custom_direct || []).join('\n')) + '</textarea></div>' +
+          '<div class="wis-card wis-s6"><div class="wis-card-hd"><div class="wis-card-t">自定义代理域名（最高优先级）</div><span class="wis-pill acc">🚀 默认代理</span></div><textarea class="wis-inp" id="ta-prx" style="width:100%;min-height:130px;box-sizing:border-box">' + esc((d.custom_proxy || []).join('\n')) + '</textarea></div>' +
+          '<div class="wis-s12" style="display:flex;justify-content:flex-end"><button type="button" class="wis-btn pri" id="r-save-custom">保存自定义直连/代理域名并热重载</button></div>' +
+        '</div>';
+
+      async function runDryRun() {
+        var host = (document.getElementById('dr-host').value || '').trim();
+        if (!host) return;
+        pendingDryRunHost = '';
+        var box = document.getElementById('dr-res');
+        box.innerHTML = '<div class="wis-muted">探测中…</div>';
+        try {
+          var r = await api('/rules/dryrun?host=' + encodeURIComponent(host));
+          var dnsHtml = '';
+          if (r.dns_layer) {
+            var dl = r.dns_layer;
+            var ipsStr = (dl.ips && dl.ips.length) ? dl.ips.join(', ') : (dl.error || '-');
+            dnsHtml += '<div class="wis-muted" style="margin-top:6px">① MosDNS 实测：<span class="wis-pill ' + (dl.is_fakeip ? 'acc' : 'ok') + '">' + esc(dl.verdict || '') + '</span> · IP <span class="wis-mono">' + esc(ipsStr) + '</span> · ' + esc(dl.latency_ms) + 'ms</div>';
+          }
+          if (r.chain && r.chain.length) {
+            var dly = r.node_delay_ms ? (' (' + r.node_delay_ms + 'ms)') : '';
+            dnsHtml += '<div class="wis-muted" style="margin-top:5px">② 最终出站链：<span class="wis-mono">' + esc(r.chain.join(' → ')) + esc(dly) + '</span></div>';
+          }
+          if (r.dns_log) {
+            var u = parseDNSUpstream(r.dns_log);
+            var ans = (r.dns_log.answers && r.dns_log.answers.map(function (a) { return a.data; }).join(', ')) || '-';
+            dnsHtml += '<div class="wis-muted" style="margin-top:5px">历史查询日志：<span class="wis-pill ' + (u.kind === 'proxy' ? 'acc' : 'ok') + '">' + esc(u.label) + '</span> · 应答 <span class="wis-mono">' + esc(ans) + '</span></div>';
+          }
+          box.innerHTML = '<div class="wis-tile">' +
+            '<div class="wis-row"><span class="wis-pill acc">' + esc(r.ruleType || 'MATCH') + '</span><b class="wis-mono">' + esc(r.host) + '</b><span>→</span><span class="wis-pill ' + (r.proxy === 'DIRECT' ? 'ok' : 'acc') + '">' + esc(fmtTarget(r.proxy)) + '</span></div>' +
+            '<div class="wis-muted" style="margin-top:5px">' + esc(r.rule || '') + (r.note ? ' · ' + r.note : '') + '</div>' +
+            dnsHtml +
+          '</div>';
+        } catch (e) { box.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">探测失败：' + esc(e.message) + '</div>'; }
+      }
+      document.getElementById('dr-go').onclick = runDryRun;
+      document.getElementById('dr-host').onkeydown = function (e) { if (e.key === 'Enter') runDryRun(); };
+      if (pendingDryRunHost) runDryRun();
+
+      // Inject Rule Shadowing Audit button right next to dr-go
+      var drGoBtn = document.getElementById('dr-go');
+      if (drGoBtn && !document.getElementById('r-audit-btn')) {
+        var audBtn = document.createElement('button');
+        audBtn.type = 'button';
+        audBtn.id = 'r-audit-btn';
+        audBtn.className = 'wis-btn sm';
+        audBtn.textContent = '🛡️ 规则遮蔽体检';
+        drGoBtn.parentNode.appendChild(audBtn);
+        audBtn.onclick = async function () {
+          var box = document.getElementById('dr-res');
+          box.innerHTML = '<div class="wis-muted">正在扫描全部启用规则的遮蔽与跨区冲突…</div>';
+          try {
+            var ar = await api('/rules/audit');
+            if (ar.healthy) {
+              box.innerHTML = '<div class="wis-tile"><span class="wis-pill ok">全绿通过</span> 已扫描 ' + ar.total_rules + ' 条规则，未发现大类截胡或跨区不一致问题。</div>';
+            } else {
+              box.innerHTML = '<div class="wis-tile"><div style="margin-bottom:8px">发现 <span class="wis-pill bad">' + ar.errors + ' 严重</span> <span class="wis-pill warn">' + ar.warnings + ' 警告</span></div>' +
+                (ar.findings || []).map(function (f) {
+                  return '<div style="padding:6px 0;border-top:1px solid var(--w-line)"><span class="wis-pill ' + (f.severity === 'error' ? 'bad' : 'warn') + '">' + esc(f.severity) + '</span> <b>[#' + f.upper_index + '] ' + esc(f.upper_rule) + '</b> ↔ <b>[#' + f.lower_index + '] ' + esc(f.lower_rule) + '</b><div class="wis-muted" style="margin-top:3px">' + esc(f.reason) + ' · 建议：' + esc(f.suggestion) + '</div></div>';
+                }).join('') + '</div>';
+            }
+          } catch (e) { box.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">体检失败：' + esc(e.message) + '</div>'; }
+        };
+      }
+
+      document.getElementById('r-repo-tog').onclick = function () { var b = document.getElementById('r-repo-box'); b.style.display = b.style.display === 'none' ? 'block' : 'none'; };
+      document.getElementById('r-cat-tog').onclick = function () { var b = document.getElementById('r-cat-box'); b.style.display = b.style.display === 'none' ? 'block' : 'none'; };
+      document.getElementById('r-cus-tog').onclick = function () { var b = document.getElementById('r-cus-box'); b.style.display = b.style.display === 'none' ? 'block' : 'none'; };
+
+      var lastRepoItems = [];
+      async function scanCustomRepo() {
+        var repo = (document.getElementById('repo-url').value || '').trim();
+        var branch = (document.getElementById('repo-branch').value || '').trim();
+        var q = (document.getElementById('repo-q').value || '').trim();
+        if (!repo) return toast('请输入仓库地址（如 用户名/clash）', true);
+        try { localStorage.setItem('ldm.custom.repo', repo); } catch (e) {}
+        var el = document.getElementById('repo-res');
+        var meta = document.getElementById('repo-meta');
+        var addAllBtn = document.getElementById('repo-add-all');
+        el.innerHTML = '<div class="wis-muted">正在扫描 GitHub 仓库目录…</div>';
+        addAllBtn.style.display = 'none';
+        try {
+          var rd = await api('/rules/repo?repo=' + encodeURIComponent(repo) + '&branch=' + encodeURIComponent(branch) + '&q=' + encodeURIComponent(q));
+          var items = rd.items || [];
+          lastRepoItems = items;
+          meta.textContent = '仓库 ' + rd.repo + ' (' + rd.branch + ') · 找到 ' + rd.total + ' 个规则文件（展示前 ' + items.length + ' 个）';
+          if (items.length) addAllBtn.style.display = 'inline-flex';
+          el.innerHTML = items.map(function (it, i) {
+            var already = managedRulesDraft.some(function (x) { return x.url === it.url; });
+            return '<div class="wis-card" style="padding:8px 10px;border-radius:11px;display:flex;align-items:center;justify-content:space-between;gap:6px">' +
+              '<div style="min-width:0;flex:1"><div class="wis-mono" style="font-size:12px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(it.path) + '">' + esc(it.name) + '</div><div class="wis-muted" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(it.format.toUpperCase() + ' · ' + it.path) + '</div></div>' +
+              '<button type="button" class="wis-btn sm ' + (already ? '' : 'pri') + '" data-ra="' + i + '" ' + (already ? 'disabled' : '') + '>' + (already ? '已有' : '＋') + '</button>' +
+            '</div>';
+          }).join('') || '<div class="wis-muted">未在该仓库找到 .yaml / .list / .mrs 规则文件</div>';
+          el.querySelectorAll('[data-ra]').forEach(function (ab) {
+            ab.onclick = function () {
+              var it = items[Number(ab.dataset.ra)], tgt = document.getElementById('repo-target').value;
+              insertRuleSmart(managedRulesDraft, { id: 'repo-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5), name: it.name, kind: it.kind, format: it.format, key: it.key, url: it.url, target: tgt, enabled: true, desc: rd.repo + ': ' + it.path });
+              loadRulesPage(true);
+              autoSaveManagedRules('已加入 ' + it.name, false);
+            };
+          });
+        } catch (e) { el.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">' + esc(e.message) + '</div>'; }
+      }
+      document.getElementById('repo-scan').onclick = scanCustomRepo;
+      document.getElementById('repo-url').onkeydown = function (e) { if (e.key === 'Enter') scanCustomRepo(); };
+      document.getElementById('repo-q').onkeydown = function (e) { if (e.key === 'Enter') scanCustomRepo(); };
+      document.getElementById('repo-add-all').onclick = function () {
+        var tgt = document.getElementById('repo-target').value;
+        var added = 0;
+        lastRepoItems.forEach(function (it) {
+          if (managedRulesDraft.some(function (x) { return x.url === it.url; })) return;
+          insertRuleSmart(managedRulesDraft, { id: 'repo-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5), name: it.name, kind: it.kind, format: it.format, key: it.key, url: it.url, target: tgt, enabled: true, desc: it.path });
+          added++;
+        });
+        if (added) {
+          loadRulesPage(true);
+          autoSaveManagedRules('已批量加入 ' + added + ' 条规则集', false);
+        } else {
+          toast('当前筛选结果均已存在');
+        }
+      };
+
+      document.getElementById('cat-go').onclick = async function () {
+        var q = document.getElementById('cat-q').value.trim(), kind = document.getElementById('cat-kind').value, el = document.getElementById('cat-res');
+        el.innerHTML = '<div class="wis-muted">检索中…</div>';
+        try {
+          var cd = await api('/rules/catalog?q=' + encodeURIComponent(q) + '&kind=' + encodeURIComponent(kind));
+          var items = cd.items || [];
+          el.innerHTML = items.map(function (it, i) {
+            return '<div class="wis-card" style="padding:8px 10px;border-radius:11px;display:flex;align-items:center;justify-content:space-between;gap:6px"><span class="wis-mono" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(it.name) + '</span><button type="button" class="wis-btn sm pri" data-ca="' + i + '">＋</button></div>';
+          }).join('') || '<div class="wis-muted">无匹配项</div>';
+          el.querySelectorAll('[data-ca]').forEach(function (ab) {
+            ab.onclick = function () {
+              var it = items[Number(ab.dataset.ca)], tgt = document.getElementById('cat-target').value;
+              insertRuleSmart(managedRulesDraft, { id: 'cat-' + Date.now(), name: it.name, kind: it.kind, key: it.key, url: it.url, target: tgt, enabled: true, desc: 'MetaCubeX ' + it.name });
+              loadRulesPage(true);
+              autoSaveManagedRules('已加入 ' + it.name, false);
+            };
+          });
+        } catch (e) { el.innerHTML = '<div class="wis-muted">' + esc(e.message) + '</div>'; }
+      };
+      async function refreshRuleAuditBanner() {
+        var box = document.getElementById('r-audit-banner');
+        if (!box) return;
+        try {
+          var ar = await api('/rules/audit');
+          // Clear previous inline badges
+          root.querySelectorAll('.rl-audit-tag').forEach(function (el) { el.remove(); });
+          if (ar.healthy) {
+            box.innerHTML = '';
+            return;
+          }
+          var finds = ar.findings || [];
+          // Attach inline warning pills directly onto offending rule rows
+          finds.forEach(function (f) {
+            if (f.upper_key) {
+              var uIdx = managedRulesDraft.findIndex(function (x) { return x.key === f.upper_key; });
+              if (uIdx >= 0) {
+                var slot = root.querySelector('[data-r-live-node="' + uIdx + '"]');
+                if (slot && !slot.querySelector('.rl-audit-tag')) {
+                  var sp = document.createElement('span');
+                  sp.className = 'wis-pill ' + (f.severity === 'error' ? 'bad' : 'warn') + ' rl-audit-tag';
+                  sp.style.cssText = 'font-size:10px;padding:1px 6px';
+                  sp.title = f.reason + ' · ' + f.suggestion;
+                  sp.textContent = '⚠️ 排序冲突';
+                  slot.appendChild(sp);
+                }
+              }
+            }
+          });
+          box.innerHTML =
+            '<div class="wis-tile" style="border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.07);display:flex;flex-direction:column;gap:6px">' +
+              '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+                '<div style="display:flex;align-items:center;gap:8px"><span class="wis-pill ' + (ar.errors > 0 ? 'bad' : 'warn') + '">⚠️ 规则排序/一致性提示</span><span style="font-size:12px">检测到 <b>' + (ar.errors || 0) + '</b> 处严重遮蔽、<b>' + (ar.warnings || 0) + '</b> 处排序或跨区提醒</span></div>' +
+                '<button type="button" class="wis-btn sm pri" id="r-autofix-sort">✨ 一键智能修复排序</button>' +
+              '</div>' +
+              finds.slice(0, 6).map(function (f) {
+                return '<div style="font-size:11.5px;color:var(--w-muted);padding-top:4px;border-top:1px solid var(--w-line)">' +
+                  '<span class="wis-pill ' + (f.severity === 'error' ? 'bad' : 'warn') + '" style="font-size:10px;padding:0 5px;margin-right:5px">' + (f.severity === 'error' ? '严重' : '提醒') + '</span>' +
+                  '<b>#' + f.upper_index + ' ' + esc(f.upper_rule) + '</b> ↔ <b>#' + f.lower_index + ' ' + esc(f.lower_rule) + '</b>：' + esc(f.suggestion || f.reason) +
+                '</div>';
+              }).join('') +
+            '</div>';
+          var fixBtn = document.getElementById('r-autofix-sort');
+          if (fixBtn) {
+            fixBtn.onclick = function () {
+              managedRulesDraft.sort(function (a, b) { return ruleLayerInfo(a).rank - ruleLayerInfo(b).rank; });
+              loadRulesPage(true);
+              autoSaveManagedRules('已按 L1→L5 拓扑一键修复排序', false);
+            };
+          }
+        } catch (e) {}
+      }
+      refreshRuleAuditBanner();
+
+      var saveChain = Promise.resolve();
+      function isCloseConnsOn() { return localStorage.getItem('ldm.rules.closeConns') !== '0'; }
+      function setSyncState(state, text) {
+        var el = document.getElementById('r-sync-st');
+        if (!el) return;
+        el.className = 'wis-pill ' + (state === 'saving' ? 'acc' : (state === 'err' ? 'bad' : 'ok'));
+        el.textContent = text;
+      }
+      function autoSaveManagedRules(reason, reloadAfter) {
+        var snapshot = managedRulesDraft.slice();
+        var closeConns = isCloseConnsOn();
+        setSyncState('saving', '↻ 同步生效中…');
+        saveChain = saveChain.then(async function () {
+          try {
+            await api('/rules/managed', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ items: snapshot, close_conns: closeConns })
+            });
+            setSyncState('ok', closeConns ? '● 已自动生效并切新连接' : '● 已自动保存');
+            if (reason) toast(reason + (closeConns ? '（已无感切至新连接）' : ''));
+            if (reloadAfter) { managedRulesDraft = null; loadRulesPage(false); }
+            else { refreshRuleAuditBanner(); }
+          } catch (e) {
+            setSyncState('err', '✕ 同步失败');
+            toast('保存失败：' + e.message, true);
+          }
+        });
+        return saveChain;
+      }
+
+      var flushTog = document.getElementById('r-flush-tog');
+      if (flushTog) {
+        flushTog.onclick = function () {
+          var next = !isCloseConnsOn();
+          try { localStorage.setItem('ldm.rules.closeConns', next ? '1' : '0'); } catch (e) {}
+          flushTog.className = 'wis-btn sm ' + (next ? 'pri' : '');
+          flushTog.textContent = next ? '⚡ 变更断旧连：开' : '变更断旧连：关';
+          toast(next ? '已开启：修改规则后后台自动断开旧连接按新规则重连' : '已关闭：修改规则后保留存量旧连接');
+        };
+      }
+
+      document.getElementById('r-sort').onclick = function () {
+        managedRulesDraft.sort(function (a, b) { return ruleLayerInfo(a).rank - ruleLayerInfo(b).rank; });
+        loadRulesPage(true);
+        autoSaveManagedRules('已按 L1→L5 排序并生效', false);
+      };
+      document.getElementById('r-add-p').onclick = function () {
+        var pid = document.getElementById('r-preset').value, found = presetRulesCache.find(function (p) { return p.id === pid; });
+        if (found) {
+          insertRuleSmart(managedRulesDraft, Object.assign({}, found, { enabled: true }));
+          loadRulesPage(true);
+          autoSaveManagedRules('已添加 ' + found.name, false);
+        }
+      };
+      document.getElementById('cr-add').onclick = function () {
+        var name = document.getElementById('cr-name').value.trim(), kind = document.getElementById('cr-kind').value, val = document.getElementById('cr-key').value.trim(), tgt = document.getElementById('cr-target').value;
+        if (!name || !val) return toast('请填写名称和规则/URL', true);
+        var keyPrefix = kind.indexOf('mrs_') === 0 ? 'mrs-' : 'rule-';
+        insertRuleSmart(managedRulesDraft, { id: 'custom-' + Date.now(), name: name, kind: kind, key: kind === 'custom' ? val : (keyPrefix + Date.now().toString(36)), url: kind === 'custom' ? '' : val, target: tgt, enabled: true, desc: val });
+        loadRulesPage(true);
+        autoSaveManagedRules('已添加 ' + name, false);
+      };
+      root.querySelectorAll('[data-r-t]').forEach(function (s) {
+        s.onchange = function () {
+          var idx = Number(s.dataset.rT);
+          managedRulesDraft[idx].target = s.value;
+          s.classList.remove('is-prx', 'is-dir', 'is-rej');
+          s.classList.add(s.value === 'DIRECT' ? 'is-dir' : (s.value === 'REJECT' ? 'is-rej' : 'is-prx'));
+          var slot = root.querySelector('[data-r-live-node="' + idx + '"]');
+          if (slot) {
+            slot.innerHTML = renderRuleLiveProxyBadge(s.value) + renderRuleRegionHint(managedRulesDraft[idx]);
+            slot.querySelectorAll('[data-r-go-group]').forEach(function (el) { el.onclick = function (e) { e.stopPropagation(); navigate('outbound', 'groups'); }; });
+          }
+          autoSaveManagedRules(managedRulesDraft[idx].name + ' → ' + fmtTarget(s.value), false);
+        };
+      });
+      root.querySelectorAll('[data-r-go-group]').forEach(function (el) {
+        el.onclick = function (e) { e.stopPropagation(); navigate('outbound', 'groups'); };
+      });
+      root.querySelectorAll('[data-r-up]').forEach(function (b) {
+        b.onclick = function () {
+          var i = Number(b.dataset.rUp);
+          if (i > 0) {
+            var t = managedRulesDraft[i - 1]; managedRulesDraft[i - 1] = managedRulesDraft[i]; managedRulesDraft[i] = t;
+            loadRulesPage(true);
+            autoSaveManagedRules('已调整规则优先级', false);
+          }
+        };
+      });
+      root.querySelectorAll('[data-r-dn]').forEach(function (b) {
+        b.onclick = function () {
+          var i = Number(b.dataset.rDn);
+          if (i < managedRulesDraft.length - 1) {
+            var t = managedRulesDraft[i + 1]; managedRulesDraft[i + 1] = managedRulesDraft[i]; managedRulesDraft[i] = t;
+            loadRulesPage(true);
+            autoSaveManagedRules('已调整规则优先级', false);
+          }
+        };
+      });
+      root.querySelectorAll('[data-r-tog]').forEach(function (b) {
+        b.onclick = function () {
+          var i = Number(b.dataset.rTog);
+          var next = !managedRulesDraft[i].enabled;
+          managedRulesDraft[i].enabled = next;
+          b.classList.toggle('on', next);
+          b.setAttribute('aria-checked', next ? 'true' : 'false');
+          var rowEl = b.closest('.rl-row');
+          if (rowEl) rowEl.classList.toggle('is-off', !next);
+          autoSaveManagedRules((next ? '已启用 ' : '已停用 ') + managedRulesDraft[i].name, false);
+        };
+      });
+      root.querySelectorAll('[data-r-del]').forEach(function (b) {
+        b.onclick = function () {
+          var idx = Number(b.dataset.rDel);
+          var removed = managedRulesDraft.splice(idx, 1)[0];
+          loadRulesPage(true);
+          autoSaveManagedRules('已删除 ' + (removed ? removed.name : '规则'), false);
+        };
+      });
+      var dragFrom = -1;
+      root.querySelectorAll('[data-r-idx]').forEach(function (row) {
+        row.ondragstart = function (e) { dragFrom = Number(row.dataset.rIdx); row.style.opacity = '.45'; e.dataTransfer.effectAllowed = 'move'; };
+        row.ondragend = function () { row.style.opacity = ''; dragFrom = -1; };
+        row.ondragover = function (e) { e.preventDefault(); row.style.borderColor = 'var(--w-accent)'; };
+        row.ondragleave = function () { row.style.borderColor = ''; };
+        row.ondrop = function (e) {
+          e.preventDefault(); row.style.borderColor = '';
+          var to = Number(row.dataset.rIdx);
+          if (dragFrom >= 0 && to >= 0 && dragFrom !== to) {
+            var m = managedRulesDraft.splice(dragFrom, 1)[0];
+            managedRulesDraft.splice(to, 0, m);
+            loadRulesPage(true);
+            autoSaveManagedRules('已保存拖拽排序', false);
+          }
+        };
+      });
+      document.getElementById('r-save-custom').onclick = async function () {
+        var dir = document.getElementById('ta-dir').value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+        var prx = document.getElementById('ta-prx').value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+        try { await api('/rules/custom', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ direct: dir, proxy: prx }) }); toast('自定义域名已保存并无感切至新连接'); } catch (e) { toast(e.message, true); }
+      };
+    } catch (e) { root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>'; }
+  }
+
+
+  /* ==========================================================================
+   * 12. Settings -> Proxy/Kernel, Panel Appearance, Main Router Guide
+   * ========================================================================== */
+  async function openSwitchBackendModal(target) {
+    openModal('切换到 ' + target + ' 内核', '<div class="wis-muted">正在执行配置编译与脱机安全预检…</div>');
+    try {
+      var rep = await api('/backend/check?target=' + encodeURIComponent(target));
+      var body = document.getElementById('wis-modal-body');
+      if (!rep.ok) {
+        body.innerHTML = '<div class="wis-alert bad">预检未通过：' + esc(rep.error || '未知错误') + '</div>';
+        return;
+      }
+      var skipHtml = (rep.skipped_nodes && rep.skipped_nodes.length)
+        ? '<div class="wis-alert" style="margin-top:10px">以下 ' + rep.skipped_nodes.length + ' 个节点暂不支持将自动跳过：' + esc(rep.skipped_nodes.slice(0, 5).join(', ')) + '</div>'
+        : '';
+      var detailHtml = target === 'sing-box'
+        ? '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:10px">' +
+            '<div class="wis-tile"><div class="wis-muted">已转换节点</div><div class="wis-mono" style="font-weight:800;font-size:16px">' + (rep.converted_nodes || 0) + ' / ' + (rep.total_nodes || 0) + '</div></div>' +
+            '<div class="wis-tile"><div class="wis-muted">策略分组</div><div class="wis-mono" style="font-weight:800;font-size:16px">' + (rep.group_count || 0) + ' 组</div></div>' +
+            '<div class="wis-tile"><div class="wis-muted">SRS 规则集</div><div class="wis-mono" style="font-weight:800;font-size:16px">' + (rep.ruleset_count || 0) + ' 套</div></div>' +
+          '</div>'
+        : '';
+      body.innerHTML = detailHtml +
+        '<div class="wis-tile"><span class="wis-pill ok">脱机配置校验通过</span> <span class="wis-muted">切换期间代理连接会短暂重连 1–2 秒；若新内核探活失败将自动秒级回滚。</span></div>' +
+        skipHtml +
+        '<div class="wis-row" style="justify-content:flex-end;margin-top:14px">' +
+          '<button type="button" class="wis-btn" id="sw-cancel">取消</button>' +
+          '<button type="button" class="wis-btn pri" id="sw-confirm">确认切换至 ' + esc(target) + '</button>' +
+        '</div>';
+      document.getElementById('sw-cancel').onclick = closeModal;
+      document.getElementById('sw-confirm').onclick = async function () {
+        this.disabled = true; this.textContent = '切换中…';
+        try {
+          var r = await api('/backend/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: target }) });
+          toast(r.msg || ('已切换至 ' + target));
+          closeModal();
+          refreshHealthPill();
+          loadSettingsProxyPage(false);
+        } catch (e) {
+          toast('切换失败: ' + e.message, true);
+          this.disabled = false; this.textContent = '确认切换至 ' + target;
+        }
+      };
+    } catch (e) {
+      document.getElementById('wis-modal-body').innerHTML = '<div class="wis-alert bad">预检请求失败：' + esc(e.message) + '</div>';
+    }
+  }
+
+  async function loadSettingsProxyPage(forceRefresh) {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML = '<div class="wis-card">正在读取双内核与服务状态…</div>';
+    try {
+      var qStr = '?check=1' + (forceRefresh ? '&refresh=1' : '');
+      var res = await Promise.all([api('/overview'), api('/kernel/status' + qStr), api('/singbox/status' + qStr)]);
+      var ov = res[0] || {}, mk = (res[1] && res[1].kernel) || {}, sk = (res[2] && res[2].kernel) || {};
+      var bk = ov.backend || {};
+      var activeCore = bk.active || 'mihomo';
+
+      function renderKernelMgrCard(cfg) {
+        var k = cfg.k || {}, st = k.stable, al = k.alpha, rs = k.ref1nd_stable, ra = k.ref1nd_alpha;
+        var isCur = activeCore === cfg.id;
+        var ref1ndHtml = (rs || ra) ? (
+          '<div class="wis-grid12" style="margin-top:10px">' +
+            '<div class="wis-tile wis-s6"><div style="font-weight:700">reF1nd 增强稳定版 <span class="wis-pill acc">增强分支</span></div><div class="wis-muted wis-mono" style="margin:4px 0 10px">' + esc(rs ? (rs.tag + ' · ' + rs.asset_name) : '暂未获取') + '</div><button type="button" class="wis-btn sm pri" data-kup-ch="' + cfg.apiBase + '" data-ch="ref1nd_stable" ' + (rs ? '' : 'disabled') + '>一键切换 reF1nd 稳定版</button></div>' +
+            '<div class="wis-tile wis-s6"><div style="font-weight:700">reF1nd 增强测试版 <span class="wis-pill">Testing</span></div><div class="wis-muted wis-mono" style="margin:4px 0 10px">' + esc(ra ? (ra.tag + ' · ' + ra.asset_name) : '暂未获取') + '</div><button type="button" class="wis-btn sm" data-kup-ch="' + cfg.apiBase + '" data-ch="ref1nd_alpha" ' + (ra ? '' : 'disabled') + '>一键切换 reF1nd 测试版</button></div>' +
+          '</div>'
+        ) : '';
+        return '<div class="wis-card" style="margin-top:14px">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">' + esc(cfg.title) +
+              '<span class="wis-pill ' + (isCur ? 'ok' : '') + '">' + (isCur ? '当前运行内核' : '备用内核（零断流）') + '</span>' +
+              '<span class="wis-pill acc wis-mono">' + esc(k.current_version || '未安装') + '</span>' +
+              (k.cpu_isa ? '<span class="wis-pill" title="根据宿主机 /proc/cpuinfo 自动匹配指令集">' + esc(k.cpu_isa) + '</span>' : '') +
+            '</div>' +
+            '<div class="wis-row">' +
+              '<button type="button" class="wis-btn sm" data-kcheck="1">检查更新</button>' +
+              (k.has_backup ? '<button type="button" class="wis-btn sm danger" data-kback="' + cfg.apiBase + '" title="回滚到 ' + esc(k.backup_version || '上一版') + '">回滚旧内核</button>' : '') +
+            '</div>' +
+          '</div>' +
+          '<div class="wis-muted" style="margin-bottom:10px">' + esc(cfg.desc) + (k.check_error ? ' · <span style="color:var(--w-bad)">检查失败：' + esc(k.check_error) + '</span>' : '') + '</div>' +
+          '<div class="wis-grid12">' +
+            '<div class="wis-tile wis-s6"><div style="font-weight:700">官方稳定版 (Stable)</div><div class="wis-muted wis-mono" style="margin:4px 0 10px">' + esc(st ? (st.tag + ' · ' + st.asset_name) : '暂未获取') + '</div><button type="button" class="wis-btn sm pri" data-kup-ch="' + cfg.apiBase + '" data-ch="stable" ' + (st ? '' : 'disabled') + '>一键升级稳定版</button></div>' +
+            '<div class="wis-tile wis-s6"><div style="font-weight:700">' + esc(cfg.alphaTitle) + '</div><div class="wis-muted wis-mono" style="margin:4px 0 10px">' + esc(al ? (al.tag + ' · ' + al.asset_name) : '暂未获取') + '</div><button type="button" class="wis-btn sm" data-kup-ch="' + cfg.apiBase + '" data-ch="alpha" ' + (al ? '' : 'disabled') + '>' + esc(cfg.alphaBtn) + '</button></div>' +
+          '</div>' + ref1ndHtml +
+          '<div class="wis-row" style="margin-top:10px"><input class="wis-inp" id="' + cfg.prefix + '-url" placeholder="' + esc(cfg.urlPh) + '" /><button type="button" class="wis-btn sm" data-kup-url="' + cfg.apiBase + '" data-inp="' + cfg.prefix + '-url">下载更换</button></div>' +
+          '<div class="wis-row" style="margin-top:8px"><input type="file" id="' + cfg.prefix + '-file" style="font-size:12.5px" /><button type="button" class="wis-btn sm pri" data-kup-file="' + cfg.apiBase + '" data-inp="' + cfg.prefix + '-file">上传本地内核更换</button></div>' +
+        '</div>';
+      }
+
+      root.innerHTML =
+        '<div class="wis-card" style="margin-bottom:14px">' +
+          '<div class="wis-card-hd"><div class="wis-card-t">MosDNS v5 官方内核管理 <span class="wis-pill ok wis-mono" id="mosk-ver">检测中…</span></div>' +
+            '<div class="wis-row">' +
+              '<button type="button" class="wis-btn sm pri" id="mosk-upg">一键随官方升级 (GitHub Latest)</button>' +
+              '<button type="button" class="wis-btn sm danger" id="mosk-rb" style="display:none">回滚旧版</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="wis-muted" id="mosk-desc" style="margin-bottom:10px">直连官方 IrineSistiana/mosdns Release，按本机架构自动拉取、校验版本、备份旧版并原子替换重启。</div>' +
+          '<div class="wis-row"><input type="file" id="mosk-file" style="font-size:12.5px" /><button type="button" class="wis-btn sm" id="mosk-upbtn">上传本地 MosDNS (.zip 或二进制)</button></div>' +
+        '</div>' +
+        '<div class="wis-card">' +
+          '<div class="wis-card-hd"><div class="wis-card-t">双代理内核热切换 <span class="wis-pill ok">当前：' + esc(activeCore) + '</span></div>' +
+            '<div class="wis-row">' +
+              '<button type="button" class="wis-btn sm pri" id="sp-reload">热重载当前内核</button>' +
+              '<button type="button" class="wis-btn sm" id="sp-rmh">重启代理内核</button>' +
+              '<button type="button" class="wis-btn sm" id="sp-rld">重启 MosDNS</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="wis-grid12">' +
+            '<div class="wis-tile wis-s6" style="' + (activeCore === 'mihomo' ? 'border-color:var(--w-accent);background:var(--w-accent-soft)' : '') + '">' +
+              '<div class="wis-row" style="justify-content:space-between"><b>Mihomo (Meta)</b>' + (activeCore === 'mihomo' ? '<span class="wis-pill ok">运行中</span>' : '<span class="wis-pill">待命</span>') + '</div>' +
+              '<div class="wis-muted wis-mono" style="margin:6px 0 10px">' + esc(bk.mihomo_version || mk.current_version || '未知') + ' · TUN MTU 9000 + GSO · MRS 原生</div>' +
+              '<button type="button" class="wis-btn sm ' + (activeCore === 'mihomo' ? '' : 'pri') + '" id="sp-use-mihomo" ' + (activeCore === 'mihomo' ? 'disabled' : '') + '>' + (activeCore === 'mihomo' ? '当前正在使用' : '切换为 Mihomo') + '</button>' +
+            '</div>' +
+            '<div class="wis-tile wis-s6" style="' + (activeCore === 'sing-box' ? 'border-color:var(--w-accent);background:var(--w-accent-soft)' : '') + '">' +
+              '<div class="wis-row" style="justify-content:space-between"><b>sing-box</b>' + (activeCore === 'sing-box' ? '<span class="wis-pill ok">运行中</span>' : (bk.singbox_installed ? '<span class="wis-pill">已安装 · 待命</span>' : '<span class="wis-pill warn">未安装</span>')) + '</div>' +
+              '<div class="wis-muted wis-mono" style="margin:6px 0 10px">' + esc(bk.singbox_version || sk.current_version || '未检测') + ' · Clash API 兼容 · 自动编译 SRS + 禁代理 QUIC</div>' +
+              '<button type="button" class="wis-btn sm ' + (activeCore === 'sing-box' ? '' : 'pri') + '" id="sp-use-singbox" ' + (activeCore === 'sing-box' || !bk.singbox_installed ? 'disabled' : '') + '>' + (activeCore === 'sing-box' ? '当前正在使用' : '预检并切换为 sing-box') + '</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="wis-tile" style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;gap:14px;padding:12px 16px">' +
+            '<div>' +
+              '<div style="font-size:13.5px;font-weight:600;color:var(--w-fg)">屏蔽代理域名的 QUIC (UDP/443) <span class="wis-pill ok" id="sp-quic-pill" style="margin-left:6px">检测中</span></div>' +
+              '<div class="wis-muted" style="font-size:12px;margin-top:3px">开启后拒绝局域网发往代理域名 UDP/443 的新连接，浏览器毫秒级改用 TCP（切换时不重载内核 · 零断流）</div>' +
+            '</div>' +
+            '<input type="checkbox" id="sp-quic-chk" checked style="flex:0 0 auto">' +
+          '</div>' +
+        '</div>' +
+        renderKernelMgrCard({
+          id: 'mihomo', prefix: 'mk', apiBase: '/kernel', k: mk,
+          title: 'Mihomo 内核更新（自动匹配 CPU 指令集）',
+          desc: '5 步安全校验：验证可执行 → 校验现网配置 → 备份旧核 → 替换（备用内核静默零断流）→ 探活失败自动回滚。',
+          alphaTitle: '官方预览版 (Alpha)', alphaBtn: '切换 Alpha 版',
+          urlPh: '自定义 Mihomo 内核直链 URL（.gz 或裸二进制）'
+        }) +
+        renderKernelMgrCard({
+          id: 'sing-box', prefix: 'sk', apiBase: '/singbox', k: sk,
+          title: 'sing-box 内核更新（官方 + reF1nd 增强版）',
+          desc: '5 步安全校验：验证 version → sing-box check 脱机校验 → 备份旧核 → 替换（备用内核静默零断流）→ 探活失败自动回滚。',
+          alphaTitle: '官方测试版 (Pre-release)', alphaBtn: '切换测试版',
+          urlPh: '自定义 sing-box 内核直链 URL（.tar.gz / .upx / .gz 或裸二进制）'
+        });
+
+      api('/mosdns/status').then(function (r) {
+        var k = (r && r.kernel) || {};
+        var ve = document.getElementById('mosk-ver');
+        if (ve) ve.textContent = (k.current_version || 'v5') + ' · ' + (k.cpu_isa || '');
+        var rb = document.getElementById('mosk-rb');
+        if (rb && k.has_backup) { rb.style.display = ''; rb.title = '回滚至 ' + (k.backup_version || '上一版'); }
+      }).catch(function () {});
+      var mosUpg = document.getElementById('mosk-upg');
+      if (mosUpg) mosUpg.onclick = async function () {
+        if (!confirm('确认从 GitHub 官方 Release 拉取最新 MosDNS 并重启？')) return;
+        mosUpg.disabled = true; mosUpg.textContent = '拉取校验中…';
+        try { var r = await api('/mosdns/upgrade', { method: 'POST' }); toast(r.msg || 'MosDNS 已升级'); loadSettingsProxyPage(); }
+        catch (e) { toast(e.message, true); mosUpg.disabled = false; mosUpg.textContent = '一键随官方升级 (GitHub Latest)'; }
+      };
+      var mosRb = document.getElementById('mosk-rb');
+      if (mosRb) mosRb.onclick = async function () {
+        if (!confirm('确认回滚 MosDNS 至上一备份版本？')) return;
+        try { var r = await api('/mosdns/rollback', { method: 'POST' }); toast(r.msg || '已回滚'); loadSettingsProxyPage(); }
+        catch (e) { toast(e.message, true); }
+      };
+      var mosUpBtn = document.getElementById('mosk-upbtn');
+      if (mosUpBtn) mosUpBtn.onclick = async function () {
+        var inp = document.getElementById('mosk-file');
+        if (!inp || !inp.files || !inp.files[0]) return toast('请先选择 mosdns 文件', true);
+        var fd = new FormData(); fd.append('file', inp.files[0]);
+        mosUpBtn.disabled = true; mosUpBtn.textContent = '上传校验中…';
+        try {
+          var resp = await fetch('/api/mam/mosdns/upload', { method: 'POST', body: fd });
+          var j = await resp.json();
+          if (!resp.ok || !j.ok) throw new Error(j.error || '上传失败');
+          toast(j.msg || '已更新'); loadSettingsProxyPage();
+        } catch (e) { toast(e.message, true); mosUpBtn.disabled = false; mosUpBtn.textContent = '上传本地 MosDNS (.zip 或二进制)'; }
+      };
+
+      api('/proxy/quic-block').then(function (r) {
+        var chk = document.getElementById('sp-quic-chk');
+        var pill = document.getElementById('sp-quic-pill');
+        var on = !!(r && r.enabled);
+        if (chk) chk.checked = on;
+        if (pill) { pill.className = 'wis-pill ' + (on ? 'ok' : ''); pill.textContent = on ? '已开启' : '已关闭'; }
+      }).catch(function () {});
+      var qChk = document.getElementById('sp-quic-chk');
+      if (qChk) qChk.onchange = async function () {
+        var want = qChk.checked;
+        var pill = document.getElementById('sp-quic-pill');
+        try {
+          var r = await api('/proxy/quic-block', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: want }) });
+          if (pill) { pill.className = 'wis-pill ' + (want ? 'ok' : ''); pill.textContent = want ? '已开启' : '已关闭'; }
+          toast(r.message || (want ? '已开启 QUIC 屏蔽' : '已关闭 QUIC 屏蔽'));
+        } catch (e) {
+          qChk.checked = !want;
+          toast(e.message, true);
+        }
+      };
+
+      var bUseM = document.getElementById('sp-use-mihomo');
+      if (bUseM) bUseM.onclick = function () { openSwitchBackendModal('mihomo'); };
+      var bUseS = document.getElementById('sp-use-singbox');
+      if (bUseS) bUseS.onclick = function () { openSwitchBackendModal('sing-box'); };
+      document.getElementById('sp-reload').onclick = async function () { try { var r = await api('/service/reload', { method: 'POST' }); toast(r.msg || '已热重载'); } catch (e) { toast(e.message, true); } };
+      document.getElementById('sp-rmh').onclick = async function () { if (!confirm('确认重启当前代理内核？')) return; try { var r = await api('/service/restart-mihomo', { method: 'POST' }); toast(r.msg || '已重启'); } catch (e) { toast(e.message, true); } };
+      document.getElementById('sp-rld').onclick = async function () { if (!confirm('确认重启 MosDNS？')) return; try { var r = await api('/service/restart-mosdns', { method: 'POST' }); toast(r.msg || '已重启'); } catch (e) { toast(e.message, true); } };
+
+      root.querySelectorAll('[data-kcheck]').forEach(function (b) { b.onclick = function () { loadSettingsProxyPage(true); }; });
+
+      async function doUp(btn, base, payload, label) {
+        if (!confirm('确认' + label + '？')) return;
+        btn.disabled = true; btn.textContent = '下载校验替换中…';
+        try {
+          var r = await api(base + '/upgrade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+          toast('内核已更换：' + (r.version || 'OK'));
+          refreshHealthPill();
+          loadSettingsProxyPage(false);
+        } catch (e) { toast('更换失败: ' + e.message, true); loadSettingsProxyPage(false); }
+      }
+      root.querySelectorAll('[data-kup-ch]').forEach(function (b) {
+        b.onclick = function () { doUp(b, b.dataset.kupCh, { channel: b.dataset.ch }, (b.dataset.kupCh === '/singbox' ? '升级 sing-box ' : '升级 Mihomo ') + b.dataset.ch); };
+      });
+      root.querySelectorAll('[data-kup-url]').forEach(function (b) {
+        b.onclick = function () {
+          var u = (document.getElementById(b.dataset.inp).value || '').trim();
+          if (!u) return toast('请填写内核下载直链', true);
+          doUp(b, b.dataset.kupUrl, { url: u }, '从自定义 URL 更换内核');
+        };
+      });
+      root.querySelectorAll('[data-kup-file]').forEach(function (b) {
+        b.onclick = async function () {
+          var fi = document.getElementById(b.dataset.inp);
+          if (!fi || !fi.files || !fi.files.length) return toast('请先选择本地内核文件', true);
+          if (!confirm('确认上传并更换为「' + fi.files[0].name + '」？')) return;
+          b.disabled = true; b.textContent = '上传校验中…';
+          try {
+            var fd = new FormData(); fd.append('file', fi.files[0]);
+            var r = await fetch('/api/mam' + b.dataset.kupFile + '/upload', { method: 'POST', body: fd });
+            var j = await r.json();
+            if (!r.ok || !j.ok) throw new Error(j.error || '失败');
+            toast('更换成功：' + (j.version || 'OK'));
+            refreshHealthPill();
+            loadSettingsProxyPage(false);
+          } catch (e) { toast('上传更换失败: ' + e.message, true); loadSettingsProxyPage(false); }
+        };
+      });
+      root.querySelectorAll('[data-kback]').forEach(function (b) {
+        b.onclick = async function () {
+          if (!confirm('确认回滚至旧版备份内核？')) return;
+          try {
+            var r = await api(b.dataset.kback + '/rollback', { method: 'POST' });
+            toast('已回滚至：' + (r.version || '旧内核'));
+            refreshHealthPill();
+            loadSettingsProxyPage(false);
+          } catch (e) { toast(e.message, true); }
+        };
+      });
+    } catch (e) { root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>'; }
+  }
+
+
+  async function loadSettingsUpgradePage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML = '<div class="wis-card">加载面板版本与更新状态…</div>';
+    try {
+      var pk = await api('/panel/status');
+      root.innerHTML =
+        '<div class="wis-card" style="margin-bottom:14px">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">m@m Panel 面板安全更新' +
+              '<span class="wis-pill ok">预检 + 探活失败自动回退</span>' +
+              '<span class="wis-pill acc wis-mono">当前：' + esc(pk.version || 'dev') + '</span>' +
+            '</div>' +
+            '<div class="wis-row">' +
+              '<button type="button" class="wis-btn sm" id="pnl-refresh">刷新状态</button>' +
+              (pk.has_backup ? '<button type="button" class="wis-btn sm danger" id="pnl-rollback" title="备份版本：' + esc(pk.backup_version || '上一版') + '">回滚旧版面板</button>' : '') +
+            '</div>' +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px">' +
+            '<div class="wis-tile"><div class="wis-muted">当前运行版本</div><div class="wis-mono" style="font-weight:800;margin-top:4px">' + esc(pk.version || 'dev') + '</div></div>' +
+            '<div class="wis-tile"><div class="wis-muted">已备份旧版（可一键回滚）</div><div class="wis-mono" style="font-weight:800;margin-top:4px">' + esc(pk.has_backup ? (pk.backup_version || '已就绪') : '暂无备份') + '</div></div>' +
+            '<div class="wis-tile"><div class="wis-muted">保护机制</div><div style="font-weight:700;margin-top:4px;color:var(--w-ok)">ELF 预检 + 12 秒看门狗自动回退</div></div>' +
+          '</div>' +
+          '<div class="wis-muted" style="margin-bottom:10px">支持直接上传本地 <code>ldm-panel</code> 二进制或整份 <code>ldm-gateway-allinone-*.tar.gz</code> 发布包，或填写下载直链。更新期间全程不影响代理转发与 MosDNS 解析。</div>' +
+          '<div class="wis-row"><input class="wis-inp" id="pnl-url" style="flex:1" placeholder="粘贴 ldm-panel 或 allinone.tar.gz 下载直链 URL" /><button type="button" class="wis-btn sm" id="pnl-up-url">下载并安全更新</button></div>' +
+          '<div class="wis-row" style="margin-top:10px"><input type="file" id="pnl-file" style="font-size:12.5px" /><button type="button" class="wis-btn sm pri" id="pnl-up-file">上传本地包并安全更新</button></div>' +
+        '</div>' +
+        '<div class="wis-card">' +
+          '<div class="wis-card-hd"><div class="wis-card-t">最近一次更新 / 回退日志</div><span class="wis-muted wis-mono">/var/log/ldm-panel-upgrade.log</span></div>' +
+          (pk.last_log
+            ? '<pre class="wis-mono" style="margin:0;padding:12px;border-radius:12px;background:#0b1220;color:#cbd5e1;font-size:11.5px;overflow:auto">' + esc(pk.last_log) + '</pre>'
+            : '<div class="wis-muted">暂无历史更新记录</div>') +
+        '</div>';
+
+      function waitPanelReconnect(expectMsg) {
+        toast(expectMsg || '正在重启面板并探活，请稍候…');
+        var tries = 0;
+        var timer = setInterval(async function () {
+          tries++;
+          try {
+            var st = await api('/panel/status');
+            if (st && st.ok) {
+              clearInterval(timer);
+              if (st.last_log && st.last_log.indexOf('ROLLBACK_DONE') !== -1) {
+                toast('新版本启动异常，看门狗已自动回退至旧版！', true);
+              } else {
+                toast('面板探活通过，当前版本：' + (st.version || 'ok'));
+              }
+              setTimeout(function () { window.location.reload(); }, 600);
+            }
+          } catch (e) {
+            if (tries >= 24) {
+              clearInterval(timer);
+              toast('探活等待超时，请手动刷新页面查看状态', true);
+            }
+          }
+        }, 700);
+      }
+
+      document.getElementById('pnl-refresh').onclick = loadSettingsUpgradePage;
+      var bPnlUrl = document.getElementById('pnl-up-url');
+      if (bPnlUrl) bPnlUrl.onclick = async function () {
+        var u = (document.getElementById('pnl-url').value || '').trim();
+        if (!u) return toast('请填写面板下载直链 URL', true);
+        if (!confirm('确认从该地址下载并安全更新 m@m Panel？（失败将自动回退）')) return;
+        bPnlUrl.disabled = true; bPnlUrl.textContent = '下载预检中…';
+        try {
+          var r = await api('/panel/upgrade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: u }) });
+          waitPanelReconnect(r.msg);
+        } catch (e) { toast('更新已中止: ' + e.message, true); bPnlUrl.disabled = false; bPnlUrl.textContent = '下载并安全更新'; }
+      };
+      var bPnlFile = document.getElementById('pnl-up-file');
+      if (bPnlFile) bPnlFile.onclick = async function () {
+        var fi = document.getElementById('pnl-file');
+        if (!fi || !fi.files || !fi.files.length) return toast('请先选择 ldm-panel 或 allinone.tar.gz 文件', true);
+        if (!confirm('确认上传「' + fi.files[0].name + '」并安全更新面板？（失败将自动回退）')) return;
+        bPnlFile.disabled = true; bPnlFile.textContent = '上传预检中…';
+        try {
+          var fd = new FormData(); fd.append('file', fi.files[0]);
+          var resp = await fetch('/api/mam/panel/upgrade', { method: 'POST', body: fd });
+          var j = await resp.json();
+          if (!resp.ok || !j.ok) throw new Error(j.error || '更新失败');
+          waitPanelReconnect(j.msg);
+        } catch (e) { toast('更新已中止: ' + e.message, true); bPnlFile.disabled = false; bPnlFile.textContent = '上传本地包并安全更新'; }
+      };
+      var bPnlRb = document.getElementById('pnl-rollback');
+      if (bPnlRb) bPnlRb.onclick = async function () {
+        if (!confirm('确认回滚至旧版备份面板？')) return;
+        bPnlRb.disabled = true;
+        try {
+          var r = await api('/panel/rollback', { method: 'POST' });
+          waitPanelReconnect(r.msg);
+        } catch (e) { toast('回滚失败: ' + e.message, true); bPnlRb.disabled = false; }
+      };
+    } catch (e) { root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>'; }
+  }
+
+
+  async function loadSettingsNetworkPage(tierSel) {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML = '<div class="wis-card">正在检测宿主环境、网卡特性与内核网络栈…</div>';
+    try {
+      var q = tierSel ? ('?tier=' + encodeURIComponent(tierSel)) : '';
+      var d = await api('/netopt/status' + q);
+      var n = d.netopt || {}, env = n.env || {}, items = n.items || [];
+      var tierMap = { lite: '轻量 16MB (<1G 内存)', balanced: '均衡 32MB (1~3G 内存)', turbo: '极速 64MB (≥3G 内存)' };
+      var curTier = tierSel || env.recommended_tier || 'balanced';
+      var scoreCls = n.score >= 85 ? 'ok' : (n.score >= 60 ? 'warn' : 'bad');
+
+      root.innerHTML =
+        '<div class="wis-card" style="margin-bottom:14px">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">当前环境体检与自适应网络优化 <span class="wis-pill ' + scoreCls + '">健康度 ' + (n.score || 0) + '%（' + (n.optimal || 0) + '/' + (n.total || 0) + ' 已最优）</span></div>' +
+            '<button type="button" class="wis-btn sm" id="no-recheck">重新体检</button>' +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px">' +
+            '<div class="wis-tile"><div class="wis-muted">运行环境</div><div class="wis-mono" style="font-weight:800;margin-top:4px">' + esc((env.virt_type || 'linux').toUpperCase()) + (env.is_container ? ' 容器' : ' 独立内核') + '</div><div class="wis-muted" style="font-size:11px;margin-top:2px">' + esc(env.kernel_release || '') + '</div></div>' +
+            '<div class="wis-tile"><div class="wis-muted">主出口网卡 / 队列</div><div class="wis-mono" style="font-weight:800;margin-top:4px">' + esc(env.primary_iface || 'eth0') + ' · ' + esc(env.qdisc || '-') + '</div><div class="wis-muted" style="font-size:11px;margin-top:2px">GRO:' + esc(env.gro) + ' GSO:' + esc(env.gso) + ' TSO:' + esc(env.tso) + '</div></div>' +
+            '<div class="wis-tile"><div class="wis-muted">硬件资源与进程配额</div><div class="wis-mono" style="font-weight:800;margin-top:4px">' + (env.cpus || '-') + 'C (' + esc(env.cgroup_cpus || 'all') + ') / ' + (env.mem_total_mb || 0) + ' MB</div><div class="wis-muted" style="font-size:11px;margin-top:2px">档位:' + esc(env.recommended_tier) + ' · GOMEMLIMIT:' + esc(env.recommended_mem_limit || '1024MiB') + '</div></div>' +
+            '<div class="wis-tile"><div class="wis-muted">BBR / TUN / 单臂 NAT</div><div class="wis-mono" style="font-weight:800;margin-top:4px">' + (env.bbr_supported ? 'BBR' : 'NoBBR') + ' · MTU ' + esc(env.utun_mtu || '--') + '</div><div class="wis-muted" style="font-size:11px;margin-top:2px">MASQ v4:' + (env.has_masq_v4 ? '✓' : '✗') + ' v6:' + (env.has_masq_v6 ? '✓' : '✗') + ' · 自愈:' + ((env.auto_heal && env.auto_heal.enabled) ? '开' : '关') + '</div></div>' +
+          '</div>' +
+          '<div class="wis-tile">' +
+            '<div class="wis-row" style="justify-content:space-between">' +
+              '<div class="wis-row">' +
+                '<span class="wis-muted" style="font-weight:700">优化档位：</span>' +
+                '<select class="wis-sel" id="no-tier">' +
+                  '<option value="auto" ' + (!tierSel ? 'selected' : '') + '>自动推荐（' + esc(tierMap[env.recommended_tier] || '') + '）</option>' +
+                  '<option value="lite" ' + (curTier === 'lite' && tierSel ? 'selected' : '') + '>轻量 16MB 缓冲</option>' +
+                  '<option value="balanced" ' + (curTier === 'balanced' && tierSel ? 'selected' : '') + '>均衡 32MB 缓冲</option>' +
+                  '<option value="turbo" ' + (curTier === 'turbo' && tierSel ? 'selected' : '') + '>极速 64MB 缓冲</option>' +
+                '</select>' +
+                '<label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="no-gro" checked /> 关闭主网卡 GRO（防旁路由抖动）</label>' +
+                '<label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="no-persist" checked /> 开机持久化</label>' +
+                '<label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="no-autoheal" ' + ((env.auto_heal && env.auto_heal.enabled) ? 'checked' : '') + ' /> 5分钟自动自愈</label>' +
+              '</div>' +
+              '<button type="button" class="wis-btn pri" id="no-apply">一键针对性优化</button>' +
+            '</div>' +
+            '<div id="no-result" style="margin-top:8px"></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="wis-card">' +
+          '<div class="wis-card-hd"><div class="wis-card-t">逐项网络参数诊断</div><span class="wis-muted">优化前自动备份快照至 /etc/mihomo/netopt-backup.json</span></div>' +
+          '<div class="wis-tbl-wrap"><table class="wis-tbl"><thead><tr><th>检查项</th><th>当前值</th><th>推荐值</th><th>状态</th><th>说明</th></tr></thead><tbody>' +
+            items.map(function (it) {
+              var badge = it.status === 'optimal' ? '<span class="wis-pill ok">已最优</span>' : (it.status === 'readonly' ? '<span class="wis-pill">容器只读(继承宿主机)</span>' : '<span class="wis-pill warn">建议优化</span>');
+              return '<tr><td><b>' + esc(it.label) + '</b><div class="wis-muted wis-mono" style="font-size:11px">' + esc(it.key) + '</div></td><td class="wis-mono">' + esc(it.current || '-') + '</td><td class="wis-mono">' + esc(it.recommended || '-') + '</td><td>' + badge + '</td><td class="wis-muted">' + esc(it.note) + '</td></tr>';
+            }).join('') +
+          '</tbody></table></div>' +
+        '</div>';
+
+      document.getElementById('no-recheck').onclick = function () { loadSettingsNetworkPage(tierSel); };
+      document.getElementById('no-tier').onchange = function () {
+        var v = this.value;
+        loadSettingsNetworkPage(v === 'auto' ? '' : v);
+      };
+      var ahEl = document.getElementById('no-autoheal');
+      if (ahEl) ahEl.onchange = async function () {
+        try {
+          await api('/netopt/auto-heal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: ahEl.checked }) });
+          toast(ahEl.checked ? '已开启 5 分钟自动数据面自愈守护' : '已暂停自动自愈守护');
+        } catch (e) { toast(e.message, true); }
+      };
+      document.getElementById('no-apply').onclick = async function () {
+        var btn = this;
+        var tier = document.getElementById('no-tier').value;
+        var disableGRO = document.getElementById('no-gro').checked;
+        var persist = document.getElementById('no-persist').checked;
+        btn.disabled = true; btn.textContent = '优化中…';
+        try {
+          var r = await api('/netopt/apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tier: tier, disable_gro: disableGRO, persist: persist })
+          });
+          toast(r.msg || '网络优化已应用');
+          loadSettingsNetworkPage(tier === 'auto' ? '' : tier);
+        } catch (e) {
+          toast('优化失败: ' + e.message, true);
+          btn.disabled = false; btn.textContent = '一键针对性优化';
+        }
+      };
+    } catch (e) { root.innerHTML = '<div class="wis-card">环境体检失败：' + esc(e.message) + '</div>'; }
+  }
+
+  function loadSettingsPanelPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML =
+      '<div class="wis-card" style="margin-bottom:14px"><div class="wis-card-hd"><div class="wis-card-t">面板外观与布局定制</div><span class="wis-pill acc">Liquid Glass 视觉引擎</span></div><div id="sp-ap-box">' + renderAppearanceBody() + '</div></div>' +
+      '<div class="wis-card"><div class="wis-card-hd"><div class="wis-card-t">网关时区与 RFC 9636 Slim TZif 解析诊断</div><span class="wis-pill ok" id="tz-fmt-pill">RFC 9636 TZif</span></div>' +
+        '<div class="wis-row" style="gap:8px;margin-bottom:10px;flex-wrap:wrap">' +
+          '<select class="wis-inp" id="tz-sel" style="min-width:220px">' +
+            '<option value="Asia/Shanghai">Asia/Shanghai (东八区 · 无夏令时)</option>' +
+            '<option value="Asia/Tokyo">Asia/Tokyo (日本标准时间)</option>' +
+            '<option value="Asia/Singapore">Asia/Singapore (新加坡)</option>' +
+            '<option value="America/New_York">America/New_York (美东 · 夏令时/冬季偏移)</option>' +
+            '<option value="America/Los_Angeles">America/Los_Angeles (美西 · 夏令时/冬季偏移)</option>' +
+            '<option value="Europe/London">Europe/London (伦敦 · 夏令时/冬季偏移)</option>' +
+            '<option value="Europe/Berlin">Europe/Berlin (中欧 · 夏令时/冬季偏移)</option>' +
+            '<option value="Australia/Sydney">Australia/Sydney (悉尼 · 南半球跨年夏令时)</option>' +
+            '<option value="UTC">UTC (协调世界时)</option>' +
+          '</select>' +
+          '<button class="wis-btn sm" id="tz-inspect">解析预览</button>' +
+          '<button class="wis-btn sm pri" id="tz-apply">设为网关系统时区</button>' +
+        '</div>' +
+        '<div id="tz-info-box" class="wis-sub wis-mono">正在读取系统时区与 TZif 元数据...</div>' +
+      '</div>';
+    var box = document.getElementById('sp-ap-box');
+    bindAppearanceEvents(box, loadSettingsPanelPage);
+
+    async function loadTZ(tz) {
+      try {
+        var r = await api('/system/timezone' + (tz ? ('?tz=' + encodeURIComponent(tz)) : ''));
+        var sel = document.getElementById('tz-sel');
+        if (sel && r.timezone && !tz) sel.value = r.timezone;
+        var pill = document.getElementById('tz-fmt-pill');
+        if (pill) pill.textContent = (r.format || 'TZif') + ' · ' + (r.tzif_version || '');
+        var ib = document.getElementById('tz-info-box');
+        if (ib) {
+          ib.innerHTML =
+            '当前时区: <strong>' + esc(r.timezone) + '</strong> · 本地时间: <strong>' + esc(r.local_time) + '</strong><br>' +
+            '当前偏移: <strong>' + esc(r.current_offset) + ' (' + esc(r.current_abbr) + ')</strong> · 夏令时状态: <strong>' + (r.is_dst ? '夏令时 (DST)' : '冬季/标准时间 (STD)') + '</strong><br>' +
+            '冬季标准偏移: <strong>' + esc(r.winter_offset) + ' (' + esc(r.winter_abbr) + ')</strong>' +
+            (r.has_dst ? (' · 夏季偏移: <strong>' + esc(r.summer_offset) + ' (' + esc(r.summer_abbr) + ')</strong>') : ' · 无夏令时切换') +
+            (r.next_transition ? (' · 下次切换: ' + esc(r.next_transition)) : '') + '<br>' +
+            'POSIX Footer (RFC 9636): <code>' + esc(r.posix_footer || '--') + '</code> · 跃迁记录数: ' + (r.transition_count || 0);
+        }
+      } catch (e) {
+        var ib2 = document.getElementById('tz-info-box');
+        if (ib2) ib2.textContent = '时区解析失败: ' + e.message;
+      }
+    }
+    loadTZ('');
+    document.getElementById('tz-inspect').onclick = function () { loadTZ(document.getElementById('tz-sel').value); };
+    document.getElementById('tz-apply').onclick = async function () {
+      var tz = document.getElementById('tz-sel').value;
+      try {
+        var r = await api('/system/timezone', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ timezone: tz }) });
+        toast(r.message || '时区已更新');
+        loadTZ(tz);
+      } catch (e) { toast(e.message, true); }
+    };
+  }
+
+  function loadGuidePage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    var defaultIP = (window.location.hostname && /^\d+\.\d+\.\d+\.\d+$/.test(window.location.hostname)) ? window.location.hostname : '192.168.1.2';
+    var prefix = defaultIP.split('.').slice(0, 3).join('.');
+    var st = window.__LDM_GUIDE_CFG__ || { gw: defaultIP, bak: prefix + '.252', lan: prefix + '.0/24' };
+    window.__LDM_GUIDE_CFG__ = st;
+    var ros = ':local mamIP "' + st.gw + '"\n:local bakDNS "' + st.bak + '"\n/ip route remove [find comment="m@m-FakeIP静态路由"]\n/ip route add dst-address=198.18.0.0/15 gateway=$mamIP check-gateway=ping distance=1 comment="m@m-FakeIP静态路由"\n/ip dhcp-server network set [find address="' + st.lan + '"] dns-server="$mamIP,$bakDNS"';
+    var ow = 'MAM_IP="' + st.gw + '"\nBAK_DNS="' + st.bak + '"\nuci set network.mam_fakeip=route\nuci set network.mam_fakeip.interface=lan\nuci set network.mam_fakeip.target=198.18.0.0/15\nuci set network.mam_fakeip.gateway="$MAM_IP"\nuci commit network && /etc/init.d/network reload';
+    var ver = 'dig @' + st.gw + ' www.youtube.com A +short\ndig @' + st.gw + ' www.baidu.com A +short';
+    root.innerHTML =
+      '<div class="wis-card" style="margin-bottom:14px">' +
+        '<div class="wis-card-hd"><div class="wis-card-t">主路由静态回流参数</div><span class="wis-pill ok">Fake-IP 198.18.0.0/15</span></div>' +
+        '<div class="wis-row">' +
+          '<input class="wis-inp" id="g-gw" value="' + esc(st.gw) + '" placeholder="网关 IP" />' +
+          '<input class="wis-inp" id="g-bak" value="' + esc(st.bak) + '" placeholder="备 DNS" />' +
+          '<input class="wis-inp" id="g-lan" value="' + esc(st.lan) + '" placeholder="LAN 网段" />' +
+          '<button type="button" class="wis-btn pri" id="g-apply">刷新命令</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="wis-grid12">' +
+        '<div class="wis-card wis-s6"><div class="wis-card-hd"><div class="wis-card-t">RouterOS v7 一键命令</div><button type="button" class="wis-btn sm pri" data-cp="c-ros">复制</button></div><pre id="c-ros" class="wis-mono" style="background:#0b1220;color:#cbd5e1;padding:12px;border-radius:12px;overflow:auto;font-size:11.5px;margin:0">' + esc(ros) + '</pre></div>' +
+        '<div class="wis-card wis-s6"><div class="wis-card-hd"><div class="wis-card-t">OpenWrt / ImmortalWrt</div><button type="button" class="wis-btn sm pri" data-cp="c-ow">复制</button></div><pre id="c-ow" class="wis-mono" style="background:#0b1220;color:#cbd5e1;padding:12px;border-radius:12px;overflow:auto;font-size:11.5px;margin:0">' + esc(ow) + '</pre></div>' +
+        '<div class="wis-card wis-s12"><div class="wis-card-hd"><div class="wis-card-t">通用验收命令</div><button type="button" class="wis-btn sm pri" data-cp="c-ver">复制</button></div><pre id="c-ver" class="wis-mono" style="background:#0b1220;color:#cbd5e1;padding:12px;border-radius:12px;overflow:auto;font-size:11.5px;margin:0">' + esc(ver) + '</pre></div>' +
+      '</div>';
+    document.getElementById('g-apply').onclick = function () {
+      st.gw = document.getElementById('g-gw').value.trim() || defaultIP;
+      st.bak = document.getElementById('g-bak').value.trim() || (prefix + '.252');
+      st.lan = document.getElementById('g-lan').value.trim() || (prefix + '.0/24');
+      loadGuidePage(); toast('命令已刷新');
+    };
+    root.querySelectorAll('[data-cp]').forEach(function (b) { b.onclick = function () { copyText(document.getElementById(b.dataset.cp).textContent); }; });
+  }
+
+  /* ==========================================================================
+   * 12.4 WireGuard Home-VPN Page (Native Kernel wg0 + Local QR Code)
+   * ========================================================================== */
+  async function loadWireGuardPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML = '<div class="wis-card">加载 WireGuard 回家服务状态…</div>';
+    try {
+      var d = await api('/wg');
+      var cfg = d.config || {};
+      var peers = d.peers || [];
+      var gwIP = (window.location.hostname && /^\d+\.\d+\.\d+\.\d+$/.test(window.location.hostname)) ? window.location.hostname : '192.168.1.2';
+      var extPort = cfg.ext_port || cfg.port || 51820;
+      var rosCmd = '/ip firewall nat add chain=dstnat in-interface-list=WAN protocol=udp dst-port=' + extPort + ' action=dst-nat to-addresses=' + gwIP + ' to-ports=' + (cfg.port || 51820) + ' comment="m@m回家-WireGuard-UDP"';
+
+      function fmtHS(ts) {
+        if (!ts) return '尚未连接';
+        var diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+        if (diff < 60) return diff + ' 秒前';
+        if (diff < 3600) return Math.floor(diff / 60) + ' 分钟前';
+        return Math.floor(diff / 3600) + ' 小时前';
+      }
+
+      root.innerHTML =
+        (!d.tools_installed ? '<div class="wis-card" style="margin-bottom:14px;border-color:rgba(245,158,11,.5)"><b>提示：</b>当前系统未安装 <span class="wis-mono">wireguard-tools</span>，请先在终端执行 <span class="wis-mono">apt install -y wireguard-tools qrencode</span>。</div>' : '') +
+        '<div class="wis-card" style="margin-bottom:14px">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">WireGuard 内核态回家服务端 (' + esc(cfg.interface || 'wg0') + ') ' +
+              (d.running ? '<span class="wis-pill ok">运行中 · UDP :' + (cfg.port || 51820) + '</span>' : '<span class="wis-pill">已停止</span>') +
+            '</div>' +
+            '<label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:700">' +
+              '<span>' + (cfg.enabled ? '已启用' : '启用服务') + '</span>' +
+              '<input type="checkbox" id="wg-enable" ' + (cfg.enabled ? 'checked' : '') + ' />' +
+            '</label>' +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:10px">' +
+            '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">UDP 监听端口</div><input class="wis-inp wis-mono" id="wg-port" type="number" style="width:100%;box-sizing:border-box" value="' + esc(cfg.port || 51820) + '" /></div>' +
+            '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">隧道内网段 (CIDR)</div><input class="wis-inp wis-mono" id="wg-subnet" style="width:100%;box-sizing:border-box" value="' + esc(cfg.subnet || '10.66.66.1/24') + '" /></div>' +
+            '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">MTU（默认 1420）</div><input class="wis-inp wis-mono" id="wg-mtu" type="number" style="width:100%;box-sizing:border-box" value="' + esc(cfg.mtu || 1420) + '" /></div>' +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:10px;margin-bottom:12px">' +
+            '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">公网 DDNS 域名或公网 IP</div><input class="wis-inp wis-mono" id="wg-ep" style="width:100%;box-sizing:border-box" value="' + esc(cfg.endpoint || '') + '" placeholder="例如：home.yourdomain.com" /></div>' +
+            '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">外网映射 UDP 端口</div><input class="wis-inp wis-mono" id="wg-extport" type="number" style="width:100%;box-sizing:border-box" value="' + esc(extPort) + '" /></div>' +
+            '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">家里内网网段</div><input class="wis-inp wis-mono" id="wg-homecidr" style="width:100%;box-sizing:border-box" value="' + esc(cfg.home_cidr || '192.168.0.0/24') + '" /></div>' +
+          '</div>' +
+          '<div class="wis-row" style="justify-content:space-between">' +
+            '<span class="wis-muted wis-mono" style="font-size:11.5px">服务端公钥：' + esc(cfg.public_key || '-') + ' · 出口网卡：' + esc(d.primary_iface || 'eth0') + '</span>' +
+            '<div class="wis-row">' +
+              '<button type="button" class="wis-btn sm" id="wg-refresh">刷新状态</button>' +
+              '<button type="button" class="wis-btn sm pri" id="wg-save">保存并应用</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="wis-card" style="margin-bottom:14px">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">回家设备列表 (Peers) <span class="wis-pill">' + peers.length + ' 台</span></div>' +
+            '<div class="wis-row">' +
+              '<input class="wis-inp" id="wg-new-name" placeholder="设备名（如 iPhone / MacBook）" style="width:200px" />' +
+              '<button type="button" class="wis-btn sm pri" id="wg-add-peer">＋ 添加设备</button>' +
+            '</div>' +
+          '</div>' +
+          (peers.length ? (
+            '<div class="wis-tbl-wrap"><table class="wis-tbl"><thead><tr><th>设备名称</th><th>分配 IP</th><th>连接状态</th><th>最近握手</th><th>累计流量 (↓/↑)</th><th>实时速度 (↓/↑)</th><th style="text-align:right">操作</th></tr></thead><tbody>' +
+            peers.map(function (p, idx) {
+              var stBadge = !p.enabled ? '<span class="wis-pill">已停用</span>' : (p.online ? '<span class="wis-pill ok">在线</span>' : '<span class="wis-pill">离线</span>');
+              return '<tr>' +
+                '<td><b>' + esc(p.name) + '</b><div class="wis-muted wis-mono" style="font-size:11px">' + esc((p.public_key || '').slice(0, 18)) + '…</div></td>' +
+                '<td class="wis-mono">' + esc(p.address) + '</td>' +
+                '<td id="wg-st-' + idx + '">' + stBadge + '</td>' +
+                '<td class="wis-muted" id="wg-hs-' + idx + '">' + esc(fmtHS(p.latest_handshake)) + (p.remote_endpoint ? '<div class="wis-mono" style="font-size:10.5px">' + esc(p.remote_endpoint) + '</div>' : '') + '</td>' +
+                '<td class="wis-mono" style="font-size:12px" id="wg-tr-' + idx + '">↓' + fmtBytes(p.tx_bytes) + ' · ↑' + fmtBytes(p.rx_bytes) + '</td>' +
+                '<td class="wis-mono" style="font-size:12px;white-space:nowrap" id="wg-sp-' + idx + '"><span class="wis-muted">↓0 B/s · ↑0 B/s</span></td>' +
+                '<td style="text-align:right"><div class="wis-row" style="justify-content:flex-end;gap:6px">' +
+                  '<button type="button" class="wis-btn sm pri" data-wg-exp="' + idx + '">扫码 / 导出</button>' +
+                  '<button type="button" class="wis-btn sm" data-wg-tog="' + idx + '">' + (p.enabled ? '停用' : '启用') + '</button>' +
+                  '<button type="button" class="wis-btn sm danger" data-wg-del="' + idx + '">删除</button>' +
+                '</div></td>' +
+              '</tr>';
+            }).join('') +
+            '</tbody></table></div>'
+          ) : (
+            '<div class="wis-tile" style="padding:16px;text-align:center">' +
+              '<div style="font-weight:700;margin-bottom:4px">还没有回家设备</div>' +
+              '<div class="wis-muted" style="font-size:12.5px">在右上角输入设备名称（如 <b>iPhone</b>）点「＋ 添加设备」，即可自动分配独立 IP 与密钥，使用手机官方 WireGuard App 扫码即连。</div>' +
+            '</div>'
+          )) +
+        '</div>' +
+        '<div class="wis-card">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">主路由 WireGuard 端口放行提示</div>' +
+            '<span class="wis-pill ok">仅需放行 UDP 端口</span>' +
+          '</div>' +
+          '<div class="wis-row" style="margin-bottom:10px;flex-wrap:wrap;gap:6px">' +
+            '<span class="wis-muted" style="font-size:12.5px;font-weight:700">当前需放行：</span>' +
+            '<span class="wis-pill acc">UDP :' + extPort + ' → ' + esc(gwIP) + ':' + (cfg.port || 51820) + '</span>' +
+            '<span class="wis-muted" style="font-size:12px">（不依赖 Mihomo / sing-box，切代理内核不断连；客户端 DNS 自动指向本机 MosDNS）</span>' +
+          '</div>' +
+          '<div class="wis-tile">' +
+            '<div class="wis-row" style="justify-content:space-between;margin-bottom:6px;flex-wrap:wrap;gap:6px"><b style="font-size:12.5px">RouterOS v7 一键 UDP 端口映射 <span id="wg-ros-nat-st" class="wis-pill" style="margin-left:6px;font-size:11px;display:none"></span></b><div class="wis-row" style="gap:6px"><button type="button" class="wis-btn sm pri" id="wg-sync-ros" style="display:none">一键同步到 ROS</button><button type="button" class="wis-btn sm danger" id="wg-rm-ros" style="display:none">移除 ROS 映射</button><button type="button" class="wis-btn sm" id="wg-cp-ros">复制命令</button></div></div>' +
+            '<pre id="wg-ros-cmd" class="wis-mono" style="background:#0b1220;color:#cbd5e1;padding:10px;border-radius:10px;overflow:auto;font-size:11.5px;margin:0">' + esc(rosCmd) + '</pre>' +
+          '</div>' +
+        '</div>';
+
+      document.getElementById('wg-refresh').onclick = loadWireGuardPage;
+      if (peers.length) {
+        var wgPrevSample = { ts: Date.now(), map: {} };
+        peers.forEach(function (p) { wgPrevSample.map[p.public_key || p.id] = { tx: Number(p.tx_bytes || 0), rx: Number(p.rx_bytes || 0) }; });
+        if (connAutoTimer) clearInterval(connAutoTimer);
+        connAutoTimer = setInterval(async function () {
+          if (curSection !== 'inbounds' || curTab !== 'wg') return;
+          try {
+            var nd = await api('/wg');
+            var np = (nd && nd.peers) || [];
+            var now = Date.now();
+            var dt = Math.max(0.5, (now - wgPrevSample.ts) / 1000);
+            np.forEach(function (p, idx) {
+              var key = p.public_key || p.id;
+              var prev = wgPrevSample.map[key];
+              var tx = Number(p.tx_bytes || 0), rx = Number(p.rx_bytes || 0);
+              var spDown = prev ? Math.max(0, (tx - prev.tx) / dt) : 0;
+              var spUp = prev ? Math.max(0, (rx - prev.rx) / dt) : 0;
+              wgPrevSample.map[key] = { tx: tx, rx: rx };
+              var trEl = document.getElementById('wg-tr-' + idx);
+              var spEl = document.getElementById('wg-sp-' + idx);
+              var hsEl = document.getElementById('wg-hs-' + idx);
+              var stEl2 = document.getElementById('wg-st-' + idx);
+              if (trEl) trEl.textContent = '↓' + fmtBytes(tx) + ' · ↑' + fmtBytes(rx);
+              if (spEl) {
+                var activeSp = spDown > 1024 || spUp > 1024;
+                spEl.innerHTML = '<span style="color:' + (activeSp ? 'var(--w-ok)' : 'var(--w-muted)') + '">↓' + fmtBytes(spDown) + '/s · ↑' + fmtBytes(spUp) + '/s</span>';
+              }
+              if (hsEl) hsEl.innerHTML = esc(fmtHS(p.latest_handshake)) + (p.remote_endpoint ? '<div class="wis-mono" style="font-size:10.5px">' + esc(p.remote_endpoint) + '</div>' : '');
+              if (stEl2) stEl2.innerHTML = !p.enabled ? '<span class="wis-pill">已停用</span>' : (p.online ? '<span class="wis-pill ok">在线</span>' : '<span class="wis-pill">离线</span>');
+            });
+            wgPrevSample.ts = now;
+          } catch (_) {}
+        }, 2500);
+      }
+      document.getElementById('wg-cp-ros').onclick = function () { copyText(document.getElementById('wg-ros-cmd').textContent); };
+      (async function () {
+        var stEl = document.getElementById('wg-ros-nat-st');
+        var bSync = document.getElementById('wg-sync-ros');
+        var bRm = document.getElementById('wg-rm-ros');
+        try {
+          var rh = await api('/ros/health');
+          if (!rh || !rh.available) return;
+          if (stEl) stEl.style.display = '';
+          if (bSync) bSync.style.display = '';
+          if (bRm) bRm.style.display = '';
+          var p = (rh.ports || []).find(function (x) { return x.kind === 'wireguard'; });
+          if (stEl) {
+            if (!cfg.enabled) { stEl.textContent = '服务未启用'; }
+            else if (p && p.mapped_nat && p.mapped_fw) { stEl.className = 'wis-pill ok'; stEl.textContent = 'ROS 已映射并放行'; }
+            else { stEl.className = 'wis-pill warn'; stEl.textContent = 'ROS 未完成映射'; }
+          }
+        } catch (e) {}
+      })();
+      document.getElementById('wg-sync-ros').onclick = async function () {
+        try {
+          var r = await api('/ros/nat/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'sync', name: 'WireGuard', protocol: 'udp', ext_port: Number(extPort), int_port: Number(cfg.port || 51820) }) });
+          toast((r.changes || ['已同步']).join('；'), 'ok');
+          loadWireGuardPage();
+        } catch (e) { toast('同步 ROS 失败：' + e.message, true); }
+      };
+      document.getElementById('wg-rm-ros').onclick = async function () {
+        if (!confirm('确认从 ROS 移除【LDM自动】创建的 WireGuard 端口映射？')) return;
+        try {
+          var r = await api('/ros/nat/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'remove', name: 'WireGuard', protocol: 'udp', ext_port: Number(extPort), int_port: Number(cfg.port || 51820) }) });
+          toast((r.changes || ['已移除']).join('；'), 'ok');
+          loadWireGuardPage();
+        } catch (e) { toast('移除失败：' + e.message, true); }
+      };
+
+      async function saveWGConfig(overrideEnabled) {
+        var en = overrideEnabled !== undefined ? overrideEnabled : document.getElementById('wg-enable').checked;
+        var payload = {
+          enabled: en,
+          port: parseInt(document.getElementById('wg-port').value, 10) || 51820,
+          subnet: (document.getElementById('wg-subnet').value || '').trim() || '10.66.66.1/24',
+          mtu: parseInt(document.getElementById('wg-mtu').value, 10) || 1420,
+          endpoint: (document.getElementById('wg-ep').value || '').trim(),
+          ext_port: parseInt(document.getElementById('wg-extport').value, 10) || 51820,
+          home_cidr: (document.getElementById('wg-homecidr').value || '').trim() || '192.168.0.0/24'
+        };
+        try {
+          var r = await api('/wg/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+          toast(en ? (r.running ? 'WireGuard 已启动并监听 UDP :' + payload.port : '配置已保存') : 'WireGuard 已停止');
+          loadWireGuardPage();
+        } catch (e) { toast('保存失败: ' + e.message, true); loadWireGuardPage(); }
+      }
+      document.getElementById('wg-save').onclick = function () { saveWGConfig(); };
+      document.getElementById('wg-enable').onchange = function () { saveWGConfig(this.checked); };
+
+      async function addPeer() {
+        var inp = document.getElementById('wg-new-name');
+        var name = (inp.value || '').trim() || ('设备-' + (peers.length + 1));
+        var btn = document.getElementById('wg-add-peer');
+        btn.disabled = true; btn.textContent = '创建中…';
+        try {
+          await api('/wg/peers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name }) });
+          toast('已添加设备「' + name + '」' + (d.running ? '并热同步生效' : ''));
+          loadWireGuardPage();
+        } catch (e) { toast('添加失败: ' + e.message, true); btn.disabled = false; btn.textContent = '＋ 添加设备'; }
+      }
+      document.getElementById('wg-add-peer').onclick = addPeer;
+      document.getElementById('wg-new-name').onkeydown = function (e) { if (e.key === 'Enter') addPeer(); };
+
+      root.querySelectorAll('[data-wg-exp]').forEach(function (b) {
+        b.onclick = function () { openWGExportModal(peers[Number(b.dataset.wgExp)], cfg, gwIP); };
+      });
+      root.querySelectorAll('[data-wg-tog]').forEach(function (b) {
+        b.onclick = async function () {
+          var p = peers[Number(b.dataset.wgTog)];
+          b.disabled = true;
+          try {
+            await api('/wg/peers/' + encodeURIComponent(p.id), {
+              method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: !p.enabled })
+            });
+            toast(p.enabled ? '已停用设备并热同步' : '已启用设备并热同步');
+            loadWireGuardPage();
+          } catch (e) { toast('操作失败: ' + e.message, true); b.disabled = false; }
+        };
+      });
+      root.querySelectorAll('[data-wg-del]').forEach(function (b) {
+        b.onclick = async function () {
+          var p = peers[Number(b.dataset.wgDel)];
+          if (!confirm('确认删除设备「' + p.name + '」(' + p.address + ')？该设备将立即失去回家访问权限。')) return;
+          b.disabled = true;
+          try {
+            await api('/wg/peers/' + encodeURIComponent(p.id), { method: 'DELETE' });
+            toast('已删除设备并热同步');
+            loadWireGuardPage();
+          } catch (e) { toast('删除失败: ' + e.message, true); b.disabled = false; }
+        };
+      });
+    } catch (e) { root.innerHTML = '<div class="wis-card">加载 WireGuard 失败：' + esc(e.message) + '</div>'; }
+  }
+
+  function openWGExportModal(peer, cfg, gwIP) {
+    var extPort = cfg.ext_port || cfg.port || 51820;
+    var body =
+      '<div style="display:flex;flex-direction:column;gap:12px">' +
+        '<div class="wis-tile" id="wge-tip" style="border-color:color-mix(in srgb,var(--w-accent) 45%,var(--w-line));font-size:12.5px"></div>' +
+        '<div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">公网 DDNS 域名或公网 IP</div><input class="wis-inp wis-mono" id="wge-ep" style="width:100%;box-sizing:border-box" value="' + esc(cfg.endpoint || '') + '" placeholder="home.yourdomain.com" /></div>' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">外网映射 UDP 端口</div><input class="wis-inp wis-mono" id="wge-port" type="number" style="width:100%;box-sizing:border-box" value="' + esc(extPort) + '" /></div>' +
+        '</div>' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">家里内网网段</div><input class="wis-inp wis-mono" id="wge-cidr" style="width:100%;box-sizing:border-box" value="' + esc(cfg.home_cidr || '192.168.0.0/24') + '" /></div>' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">回家流量模式</div>' +
+            '<select class="wis-sel" id="wge-mode" style="width:100%">' +
+              '<option value="home_only">仅回家访问内网（内网走隧道，其余本地直连）</option>' +
+              '<option value="home_proxy">全局回家 + 家里分流（全屋 MosDNS + 节点分流）</option>' +
+            '</select>' +
+          '</div>' +
+        '</div>' +
+        '<div class="wis-row" style="justify-content:space-between">' +
+          '<span class="wis-muted" style="font-size:11.5px">二维码与密钥 100% 本地生成，零外传第三方接口</span>' +
+          '<button type="button" class="wis-btn pri" id="wge-gen">刷新配置与二维码</button>' +
+        '</div>' +
+        '<div id="wge-out" style="display:none;grid-template-columns:210px minmax(0,1fr);gap:12px;align-items:start">' +
+          '<div class="wis-tile" style="text-align:center;padding:12px">' +
+            '<div id="wge-qr" style="background:#fff;padding:10px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;min-width:170px;min-height:170px"></div>' +
+            '<div class="wis-muted" style="font-size:11.5px;margin-top:8px">打开 WireGuard 官方 App<br/>点「＋ → 从二维码创建」</div>' +
+          '</div>' +
+          '<div class="wis-tile">' +
+            '<div class="wis-row" style="justify-content:space-between;margin-bottom:6px"><b>客户端配置文件 (.conf)</b><div class="wis-row"><button type="button" class="wis-btn sm" id="wge-dl">下载 .conf</button><button type="button" class="wis-btn sm pri" id="wge-cp">复制配置</button></div></div>' +
+            '<pre id="wge-conf" class="wis-mono" style="background:#0b1220;color:#cbd5e1;padding:10px;border-radius:10px;overflow:auto;max-height:220px;font-size:11px;margin:0"></pre>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    openModal('WireGuard 回家配置 · ' + peer.name + ' (' + peer.address + ')', body, '<button type="button" class="wis-btn" id="wge-close">关闭</button>');
+    document.getElementById('wge-close').onclick = closeModal;
+
+    var lastFilename = 'home-wg.conf';
+    function refreshTip() {
+      var ep = parseInt(document.getElementById('wge-port').value, 10) || extPort;
+      document.getElementById('wge-tip').innerHTML = '<b>主路由放行提示：</b>请在主路由放行/转发 <span class="wis-pill acc">UDP :' + ep + '</span> → <span class="wis-mono"><b>' + esc(gwIP) + ':' + (cfg.port || 51820) + '</b></span>（仅需 UDP）。';
+    }
+    refreshTip();
+    document.getElementById('wge-port').oninput = refreshTip;
+
+    async function doExport() {
+      var btn = document.getElementById('wge-gen');
+      btn.disabled = true; btn.textContent = '生成中…';
+      try {
+        var r = await api('/wg/peers/' + encodeURIComponent(peer.id) + '/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            endpoint: (document.getElementById('wge-ep').value || '').trim(),
+            ext_port: parseInt(document.getElementById('wge-port').value, 10) || extPort,
+            home_cidr: (document.getElementById('wge-cidr').value || '').trim() || '192.168.0.0/24',
+            mode: document.getElementById('wge-mode').value
+          })
+        });
+        lastFilename = r.filename || 'home-wg.conf';
+        document.getElementById('wge-conf').textContent = r.config || '';
+        var qrBox = document.getElementById('wge-qr');
+        if (r.qr_svg) {
+          qrBox.innerHTML = r.qr_svg;
+          var svgEl = qrBox.querySelector('svg');
+          if (svgEl) { svgEl.style.width = '168px'; svgEl.style.height = '168px'; svgEl.style.display = 'block'; }
+        } else {
+          qrBox.innerHTML = '<span style="color:#334155;font-size:12px">本机未安装 qrencode<br/>请直接下载或复制 .conf</span>';
+        }
+        document.getElementById('wge-out').style.display = 'grid';
+      } catch (e) { toast('生成失败: ' + e.message, true); }
+      finally { btn.disabled = false; btn.textContent = '刷新配置与二维码'; }
+    }
+    document.getElementById('wge-gen').onclick = doExport;
+    document.getElementById('wge-mode').onchange = doExport;
+    document.getElementById('wge-cp').onclick = function () { copyText(document.getElementById('wge-conf').textContent); };
+    document.getElementById('wge-dl').onclick = function () {
+      var txt = document.getElementById('wge-conf').textContent || '';
+      var blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = lastFilename;
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    };
+    doExport();
+  }
+
+  /* ==========================================================================
+   * 12.5 Inbounds & Home-VPN Page (Mihomo + sing-box Dual-Core Sync)
+   * ========================================================================== */
+  async function loadInboundsPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML = '<div class="wis-card">加载入站监听与回家通道…</div>';
+    try {
+      var d = await api('/inbounds');
+      var nativeList = d.native || [];
+      var items = d.items || [];
+      var protoLabel = { 'vless-reality': 'VLESS + REALITY', shadowsocks: 'Shadowsocks', trojan: 'Trojan TLS', vless: 'VLESS TLS', 'vless-ws': 'VLESS + WS', mixed: 'Mixed 代理' };
+
+      root.innerHTML =
+        '<div class="wis-card" style="margin-bottom:14px">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">网关原生入站监听</div>' +
+            '<span class="wis-pill ok">Mihomo / sing-box 双内核自动同步</span>' +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px">' +
+            nativeList.map(function (n) {
+              var ep = n.port ? (n.listen + ':' + n.port) : n.listen;
+              return '<div class="wis-tile">' +
+                '<div class="wis-row" style="justify-content:space-between"><b>' + esc(n.name) + '</b><span class="wis-pill ok">运行中</span></div>' +
+                '<div class="wis-mono" style="font-size:13px;font-weight:700;margin-top:6px">' + esc(ep) + '</div>' +
+                '<div class="wis-muted" style="font-size:11.5px;margin-top:3px">' + esc(n.desc || '') + '</div>' +
+              '</div>';
+            }).join('') +
+          '</div>' +
+        '</div>' +
+        '<div class="wis-card">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">自定义加密入站（回家通道） <span class="wis-pill">' + items.length + ' 条</span></div>' +
+            '<div class="wis-row">' +
+              '<button type="button" class="wis-btn sm" id="inb-refresh">刷新</button>' +
+              '<button type="button" class="wis-btn sm pri" id="inb-add">＋ 新建回家入站</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="wis-row" style="margin-bottom:12px;flex-wrap:wrap;gap:6px">' +
+            '<span class="wis-muted" style="font-size:12px;font-weight:700">⚡ 一键生成协议模板：</span>' +
+            '<button type="button" class="wis-btn sm pri" data-inb-tpl="vless-reality">VLESS + REALITY</button>' +
+            '<button type="button" class="wis-btn sm" data-inb-tpl="shadowsocks">Shadowsocks</button>' +
+            '<button type="button" class="wis-btn sm" data-inb-tpl="trojan">Trojan TLS</button>' +
+            '<button type="button" class="wis-btn sm" data-inb-tpl="vless">VLESS TLS</button>' +
+            '<button type="button" class="wis-btn sm" data-inb-tpl="vless-ws">VLESS + WS</button>' +
+            '<button type="button" class="wis-btn sm" data-inb-tpl="mixed">Mixed 代理</button>' +
+          '</div>' +
+          (items.length ? (
+            '<div class="wis-tbl-wrap"><table class="wis-tbl"><thead><tr><th>名称</th><th>协议</th><th>监听端口</th><th>凭证 / 证书</th><th>状态</th><th style="text-align:right">操作</th></tr></thead><tbody>' +
+            items.map(function (it, idx) {
+              var cred = it.protocol === 'vless-reality'
+                ? ('REALITY · SNI ' + (it.sni || 'www.apple.com') + ' · sid ' + (it.short_id || '-') + (it.public_key ? (' · pbk ' + it.public_key.slice(0, 10) + '…') : ''))
+                : (it.protocol === 'shadowsocks' ? ((it.cipher || 'aes-256-gcm') + ' · ' + (it.secret || '••••'))
+                : (it.protocol === 'vless-ws' ? ('WS ' + (it.ws_path || '/ws') + (it.tls ? ' · TLS' : ' · 明文反代') + ' · ' + (it.secret || '••••'))
+                : (it.protocol === 'mixed' ? ((it.username ? (it.username + ' : ') : '') + (it.secret || '无密码'))
+                : ((it.secret || '••••') + (it.cert_path ? ' · 自签 TLS' : '')))));
+              return '<tr>' +
+                '<td><b>' + esc(it.name) + '</b><div class="wis-muted wis-mono" style="font-size:11px">' + esc(it.id) + '</div></td>' +
+                '<td><span class="wis-pill acc">' + esc(protoLabel[it.protocol] || it.protocol) + '</span></td>' +
+                '<td class="wis-mono">' + esc((it.listen || '0.0.0.0') + ':' + it.port) + '</td>' +
+                '<td class="wis-mono wis-muted" style="font-size:11.5px">' + esc(cred) + '</td>' +
+                '<td>' + (it.enabled ? '<span class="wis-pill ok">监听中</span>' : '<span class="wis-pill">已停用</span>') + ' <span class="wis-pill" data-inb-live-badge="' + esc(it.id) + '" style="display:none"></span></td>' +
+                '<td style="text-align:right"><div class="wis-row" style="justify-content:flex-end;gap:6px;flex-wrap:wrap">' +
+                  '<button type="button" class="wis-btn sm pri" data-inb-exp="' + idx + '">扫码 / 导出</button>' +
+                  (it.enabled ? '<button type="button" class="wis-btn sm" data-inb-ros-sync="' + idx + '" style="display:none" title="自动在 ROS 写入带【LDM自动】中文注释的 NAT 与 WAN 放行规则">同步 ROS</button>' : '') +
+                  '<button type="button" class="wis-btn sm" data-inb-tog="' + idx + '">' + (it.enabled ? '停用' : '启用') + '</button>' +
+                  '<button type="button" class="wis-btn sm" data-inb-edit="' + idx + '">编辑</button>' +
+                  '<button type="button" class="wis-btn sm danger" data-inb-del="' + idx + '">删除</button>' +
+                '</div></td>' +
+              '</tr>';
+            }).join('') +
+            '</tbody></table></div>'
+          ) : (
+            '<div class="wis-tile" style="padding:18px;text-align:center">' +
+              '<div style="font-weight:700;font-size:14px;margin-bottom:6px">暂未配置回家加密入站</div>' +
+              '<div class="wis-muted" style="font-size:12.5px;line-height:1.7">出门在外想直连家里 NAS / PVE / 局域网服务，或通过家里网关安全上网？<br/>1. 点击右上角「＋ 新建回家入站」（推荐 Shadowsocks 或 Trojan TLS，自动签发自签证书）<br/>2. 在主路由将该端口做公网映射（或使用 Lucky STUN 打洞）<br/>3. 点击「导出回家配置」，一键复制分享 URI / Clash YAML / sing-box JSON 导入手机或电脑</div>' +
+            '</div>'
+          )) +
+        '</div>' +
+        '<div class="wis-card" style="margin-top:14px">' +
+          '<div class="wis-card-hd">' +
+            '<div class="wis-card-t">入站信息 · 实时与近期连入记录 <span class="wis-pill ok" id="inb-act-online">在线 0</span> <span class="wis-pill" id="inb-act-clients">独立来源 0</span></div>' +
+            '<div class="wis-row" style="gap:6px;flex-wrap:wrap">' +
+              '<button type="button" class="wis-btn sm pri" data-inb-act-tab="all">全部</button>' +
+              '<button type="button" class="wis-btn sm" data-inb-act-tab="active">仅在线</button>' +
+              '<button type="button" class="wis-btn sm" data-inb-act-tab="history">已断开</button>' +
+              '<button type="button" class="wis-btn sm" id="inb-act-refresh">刷新</button>' +
+              '<button type="button" class="wis-btn sm danger" id="inb-act-kick-all">断开全部连接</button>' +
+            '</div>' +
+          '</div>' +
+          '<div id="inb-act-body"><div class="wis-muted" style="padding:10px 0;font-size:12.5px">正在拉取入站连接信息…</div></div>' +
+        '</div>' +
+        (function () {
+          var gwIP = (window.location.hostname && /^\d+\.\d+\.\d+\.\d+$/.test(window.location.hostname)) ? window.location.hostname : '192.168.1.2';
+          var activeList = items.filter(function (x) { return x.enabled; });
+          var portSummary = activeList.length
+            ? activeList.map(function (x) { return '<span class="wis-pill acc">' + esc(x.name) + ' · TCP/UDP :' + x.port + ' → ' + esc(gwIP) + ':' + x.port + '</span>'; }).join(' ')
+            : '<span class="wis-pill">尚未启用自定义入站（示例端口：TCP/UDP 10443 → ' + esc(gwIP) + ':10443）</span>';
+          var rosLines = (activeList.length ? activeList : [{ name: '回家通道', port: 10443 }]).map(function (x) {
+            return '/ip firewall nat add chain=dstnat in-interface-list=WAN protocol=tcp dst-port=' + x.port + ' action=dst-nat to-addresses=' + gwIP + ' to-ports=' + x.port + ' comment="m@m回家-' + x.name + '-TCP"\n' +
+                   '/ip firewall nat add chain=dstnat in-interface-list=WAN protocol=udp dst-port=' + x.port + ' action=dst-nat to-addresses=' + gwIP + ' to-ports=' + x.port + ' comment="m@m回家-' + x.name + '-UDP"';
+          }).join('\n');
+          return '<div class="wis-card" style="margin-top:14px">' +
+            '<div class="wis-card-hd">' +
+              '<div class="wis-card-t">主路由端口放行与外网回家指引</div>' +
+              '<span class="wis-pill warn">必须同时放行 TCP + UDP</span>' +
+            '</div>' +
+            '<div class="wis-row" style="margin-bottom:10px;flex-wrap:wrap;gap:6px"><span class="wis-muted" style="font-size:12.5px;font-weight:700">当前需映射端口：</span>' + portSummary + '</div>' +
+            '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:12px">' +
+              '<div class="wis-tile"><div style="font-weight:700;font-size:13px">1. 有公网 IPv4（端口转发）</div><div class="wis-muted" style="font-size:12px;margin-top:4px;line-height:1.6">在主路由（RouterOS / OpenWrt / 爱快）添加端口转发：将公网 <b>TCP + UDP</b> 对应端口指向本机 <span class="wis-mono">' + esc(gwIP) + '</span>，外网端口可与内网一致或自定义高位端口。</div></div>' +
+              '<div class="wis-tile"><div style="font-weight:700;font-size:13px">2. 无公网 IPv4（Lucky STUN）</div><div class="wis-muted" style="font-size:12px;margin-top:4px;line-height:1.6">用 Lucky STUN 穿透指向 <span class="wis-mono">' + esc(gwIP) + ':入站端口</span>，导出配置时把「外网映射端口」改成 STUN 分配的公网端口即可。</div></div>' +
+              '<div class="wis-tile"><div style="font-weight:700;font-size:13px">3. 公网 IPv6 直连（免 NAT）</div><div class="wis-muted" style="font-size:12px;margin-top:4px;line-height:1.6">新建入站时将监听地址选为 <span class="wis-mono">::</span>（双栈），在主路由 IPv6 防火墙放行对应目标端口（TCP + UDP）入站即可直连。</div></div>' +
+            '</div>' +
+            '<div class="wis-tile">' +
+              '<div class="wis-row" style="justify-content:space-between;margin-bottom:6px"><b style="font-size:12.5px">RouterOS v7 一键端口映射参考命令（自动带出当前入站端口）</b><button type="button" class="wis-btn sm" id="inb-cp-ros">复制命令</button></div>' +
+              '<pre id="inb-ros-cmd" class="wis-mono" style="background:#0b1220;color:#cbd5e1;padding:10px;border-radius:10px;overflow:auto;font-size:11.5px;margin:0">' + esc(rosLines) + '</pre>' +
+            '</div>' +
+          '</div>';
+        })();
+
+      function buildInboundTemplate(proto) {
+        var usedPorts = {};
+        items.forEach(function (x) { if (x.port) usedPorts[Number(x.port)] = true; });
+        var baseMap = { 'vless-reality': 55556, shadowsocks: 10443, trojan: 10444, vless: 10445, 'vless-ws': 10446, mixed: 10447 };
+        var port = baseMap[proto] || 10443;
+        while (usedPorts[port] && port < 65000) port++;
+
+        function randHex(len) {
+          var hexChars = '0123456789abcdef';
+          var out = '';
+          if (window.crypto && window.crypto.getRandomValues) {
+            var arr = new Uint8Array(len);
+            window.crypto.getRandomValues(arr);
+            for (var i = 0; i < len; i++) out += hexChars[arr[i] % 16];
+            return out;
+          }
+          for (var j = 0; j < len; j++) out += hexChars[Math.floor(Math.random() * 16)];
+          return out;
+        }
+
+        function randStr(len) {
+          var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+          var out = '';
+          if (window.crypto && window.crypto.getRandomValues) {
+            var arr = new Uint8Array(len);
+            window.crypto.getRandomValues(arr);
+            for (var i = 0; i < len; i++) out += chars[arr[i] % chars.length];
+            return out;
+          }
+          for (var j = 0; j < len; j++) out += chars[Math.floor(Math.random() * chars.length)];
+          return out;
+        }
+        function randUUID() {
+          if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+          return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+            var r = Math.random() * 16 | 0;
+            return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+          });
+        }
+        if (proto === 'vless-reality') {
+          return { name: '回家-REALITY-' + port, protocol: 'vless-reality', listen: '::', port: port, cipher: 'aes-256-gcm', username: '', secret: randUUID(), sni: 'www.apple.com', ws_path: '/ws', tls: true, short_id: randHex(8), flow: 'xtls-rprx-vision', enabled: true };
+        }
+        if (proto === 'shadowsocks') {
+          return { name: '回家-SS-' + port, protocol: 'shadowsocks', listen: '::', port: port, cipher: 'aes-256-gcm', username: '', secret: randStr(24), sni: '', ws_path: '/ws', tls: false, enabled: true };
+        }
+        if (proto === 'trojan') {
+          return { name: '回家-Trojan-' + port, protocol: 'trojan', listen: '::', port: port, cipher: 'aes-256-gcm', username: '', secret: randStr(24), sni: '', ws_path: '/ws', tls: true, enabled: true };
+        }
+        if (proto === 'vless') {
+          return { name: '回家-VLESS-' + port, protocol: 'vless', listen: '::', port: port, cipher: 'aes-256-gcm', username: '', secret: randUUID(), sni: '', ws_path: '/ws', tls: true, enabled: true };
+        }
+        if (proto === 'vless-ws') {
+          return { name: '回家-VLESS-WS-' + port, protocol: 'vless-ws', listen: '::', port: port, cipher: 'aes-256-gcm', username: '', secret: randUUID(), sni: '', ws_path: '/ws-' + randStr(6).toLowerCase(), tls: false, enabled: true };
+        }
+        return { name: '回家-Mixed-' + port, protocol: 'mixed', listen: '0.0.0.0', port: port, cipher: 'aes-256-gcm', username: 'home', secret: randStr(18), sni: '', ws_path: '/ws', tls: false, enabled: true };
+      }
+
+      var bCpRos = document.getElementById('inb-cp-ros');
+      if (bCpRos) bCpRos.onclick = function () { copyText(document.getElementById('inb-ros-cmd').textContent); };
+      document.getElementById('inb-refresh').onclick = loadInboundsPage;
+
+      var actFilter = 'all';
+      function fmtRelTime(ts) {
+        if (!ts) return '-';
+        var diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+        if (diff < 5) return '刚刚';
+        if (diff < 60) return diff + '秒前';
+        if (diff < 3600) return Math.floor(diff / 60) + '分钟前';
+        var d = new Date(ts * 1000);
+        return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0');
+      }
+      async function refreshInboundActivity() {
+        var bodyEl = document.getElementById('inb-act-body');
+        if (!bodyEl || curSection !== 'inbounds') return;
+        try {
+          var act = await api('/inbounds/activity');
+          var onlineEl = document.getElementById('inb-act-online');
+          var cliEl = document.getElementById('inb-act-clients');
+          if (onlineEl) onlineEl.textContent = '在线 ' + (act.active_count || 0);
+          if (cliEl) cliEl.textContent = '独立来源 ' + (act.unique_clients || 0);
+          var byInb = act.by_inbound || {};
+          root.querySelectorAll('[data-inb-live-badge]').forEach(function (el) {
+            var st = byInb[el.dataset.inbLiveBadge];
+            if (st && (st.active_count > 0 || st.recent_count > 0)) {
+              el.style.display = '';
+              el.className = 'wis-pill ' + (st.active_count > 0 ? 'acc' : '');
+              el.textContent = st.active_count > 0 ? ('在线 ' + st.active_count + ' 条') : ('近期 ' + st.recent_count + ' 条');
+            } else {
+              el.style.display = 'none';
+            }
+          });
+          var list = act.recent || [];
+          if (actFilter === 'active') list = list.filter(function (x) { return x.active; });
+          else if (actFilter === 'history') list = list.filter(function (x) { return !x.active; });
+          if (!list.length) {
+            bodyEl.innerHTML = '<div class="wis-tile" style="padding:14px;text-align:center"><div class="wis-muted" style="font-size:12.5px">' +
+              (actFilter === 'active' ? '当前暂无活跃的回家入站连接' : '暂无回家入站连入记录（手机/电脑连入自定义回家入站后会自动显示来源 IP、访问目标与流量）') +
+              '</div></div>';
+            return;
+          }
+          bodyEl.innerHTML = '<div class="wis-tbl-wrap"><table class="wis-tbl"><thead><tr>' +
+            '<th>状态</th><th>连入通道</th><th>来源 IP（谁连进来）</th><th>访问目标</th><th>出站去向</th><th>流量 (↑/↓)</th><th>活跃时间</th><th style="text-align:right">操作</th>' +
+            '</tr></thead><tbody>' +
+            list.map(function (c) {
+              var src = (c.source_ip || '-') + (c.source_port ? (':' + c.source_port) : '');
+              var inbTag = (c.inbound_name || '-') + (c.inbound_port ? (' :' + c.inbound_port) : '');
+              var protoSub = (c.inbound_type || c.network || '') + (c.inbound_user ? (' · ' + c.inbound_user) : '');
+              return '<tr>' +
+                '<td>' + (c.active ? '<span class="wis-pill ok">● 在线</span>' : '<span class="wis-pill">○ 已断开</span>') + '</td>' +
+                '<td><b>' + esc(inbTag) + '</b><div class="wis-muted wis-mono" style="font-size:11px">' + esc(protoSub) + '</div></td>' +
+                '<td class="wis-mono" style="font-size:12px">' + esc(src) + '</td>' +
+                '<td class="wis-mono" style="font-size:12px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(c.target || '') + '">' + esc(c.target || '-') + '</td>' +
+                '<td><span class="wis-pill acc">' + esc(c.outbound || '-') + '</span></td>' +
+                '<td class="wis-mono" style="font-size:11.5px">' + fmtBytes(c.upload || 0) + ' / ' + fmtBytes(c.download || 0) + '</td>' +
+                '<td class="wis-muted" style="font-size:11.5px">' + esc(fmtRelTime(c.last_seen)) + '</td>' +
+                '<td style="text-align:right">' + (c.active ? ('<button type="button" class="wis-btn sm danger" data-inb-kick="' + esc(c.id) + '">断开</button>') : '<span class="wis-muted" style="font-size:11px">-</span>') + '</td>' +
+              '</tr>';
+            }).join('') +
+            '</tbody></table></div>';
+          bodyEl.querySelectorAll('[data-inb-kick]').forEach(function (btn) {
+            btn.onclick = async function () {
+              btn.disabled = true;
+              try {
+                await api('/connections/' + encodeURIComponent(btn.dataset.inbKick), { method: 'DELETE' });
+                toast('已断开该入站连接');
+                refreshInboundActivity();
+              } catch (e) { toast('断开失败: ' + e.message, true); btn.disabled = false; }
+            };
+          });
+        } catch (e) {
+          bodyEl.innerHTML = '<div class="wis-muted" style="font-size:12px">获取入站信息失败：' + esc(e.message) + '</div>';
+        }
+      }
+      root.querySelectorAll('[data-inb-act-tab]').forEach(function (b) {
+        b.onclick = function () {
+          actFilter = b.dataset.inbActTab;
+          root.querySelectorAll('[data-inb-act-tab]').forEach(function (x) { x.classList.toggle('pri', x === b); });
+          refreshInboundActivity();
+        };
+      });
+      var bActRef = document.getElementById('inb-act-refresh');
+      if (bActRef) bActRef.onclick = refreshInboundActivity;
+      var bActKickAll = document.getElementById('inb-act-kick-all');
+      if (bActKickAll) bActKickAll.onclick = async function () {
+        if (!confirm('确认断开当前所有在线的回家/代理入站连接？（不影响家里正常 TUN 透明代理上网）')) return;
+        bActKickAll.disabled = true;
+        try {
+          var res = await api('/inbounds/activity', { method: 'DELETE' });
+          toast('已断开 ' + (res.closed || 0) + ' 条入站连接');
+          refreshInboundActivity();
+        } catch (e) {
+          toast('断开失败: ' + e.message, true);
+        } finally {
+          bActKickAll.disabled = false;
+        }
+      };
+      refreshInboundActivity();
+      if (window._ldmInbActTimer) clearInterval(window._ldmInbActTimer);
+      window._ldmInbActTimer = setInterval(function () {
+        if (curSection !== 'inbounds' || !document.getElementById('inb-act-body')) {
+          clearInterval(window._ldmInbActTimer);
+          window._ldmInbActTimer = null;
+          return;
+        }
+        refreshInboundActivity();
+      }, 5000);
+      document.getElementById('inb-add').onclick = function () { openInboundEditModal(null, buildInboundTemplate); };
+      root.querySelectorAll('[data-inb-tpl]').forEach(function (b) {
+        b.onclick = function () {
+          var tpl = buildInboundTemplate(b.dataset.inbTpl);
+          openInboundEditModal(tpl, buildInboundTemplate, true);
+        };
+      });
+      root.querySelectorAll('[data-inb-exp]').forEach(function (b) {
+        b.onclick = function () { openInboundExportModal(items[Number(b.dataset.inbExp)]); };
+      });
+      (async function () {
+        try {
+          var rh = await api('/ros/health');
+          if (rh && rh.available) {
+            root.querySelectorAll('[data-inb-ros-sync]').forEach(function (b) { b.style.display = ''; });
+          }
+        } catch (e) {}
+      })();
+      root.querySelectorAll('[data-inb-ros-sync]').forEach(function (b) {
+        b.onclick = async function () {
+          var it = items[Number(b.dataset.inbRosSync)];
+          b.disabled = true;
+          try {
+            var r = await api('/ros/nat/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'sync', name: it.name, protocol: 'both', ext_port: Number(it.port), int_port: Number(it.port) }) });
+            toast((r.changes || ['已同步到 ROS']).join('；'), 'ok');
+          } catch (e) { toast('同步 ROS 失败：' + e.message, true); }
+          finally { b.disabled = false; }
+        };
+      });
+      root.querySelectorAll('[data-inb-edit]').forEach(function (b) {
+        b.onclick = function () { openInboundEditModal(items[Number(b.dataset.inbEdit)]); };
+      });
+      root.querySelectorAll('[data-inb-tog]').forEach(function (b) {
+        b.onclick = async function () {
+          var it = items[Number(b.dataset.inbTog)];
+          b.disabled = true;
+          try {
+            await api('/inbounds/' + encodeURIComponent(it.id), {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(Object.assign({}, it, { enabled: !it.enabled }))
+            });
+            toast(it.enabled ? '已停用并重载内核' : '已启用并监听端口 :' + it.port);
+            loadInboundsPage();
+          } catch (e) { toast('操作失败: ' + e.message, true); b.disabled = false; }
+        };
+      });
+      root.querySelectorAll('[data-inb-del]').forEach(function (b) {
+        b.onclick = async function () {
+          var it = items[Number(b.dataset.inbDel)];
+          if (!confirm('确认删除回家入站「' + it.name + '」(:' + it.port + ') 并释放端口？')) return;
+          b.disabled = true;
+          try {
+            await api('/inbounds/' + encodeURIComponent(it.id), { method: 'DELETE' });
+            toast('已删除入站并重载内核');
+            loadInboundsPage();
+          } catch (e) { toast('删除失败: ' + e.message, true); b.disabled = false; }
+        };
+      });
+    } catch (e) { root.innerHTML = '<div class="wis-card">加载入站配置失败：' + esc(e.message) + '</div>'; }
+  }
+
+  function openInboundEditModal(item, tplBuilder, isTemplate) {
+    var isEdit = !!item && !isTemplate;
+    var cur = item || { name: '回家通道', protocol: 'shadowsocks', listen: '0.0.0.0', port: 10443, cipher: 'aes-256-gcm', username: '', secret: '', sni: '', ws_path: '/ws', tls: false, enabled: true };
+    var body =
+      '<div style="display:flex;flex-direction:column;gap:12px">' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">通道名称</div><input class="wis-inp" id="ie-name" style="width:100%;box-sizing:border-box" value="' + esc(cur.name) + '" placeholder="如：家里网关回家" /></div>' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">入站协议</div>' +
+            '<select class="wis-sel" id="ie-proto" style="width:100%" ' + (isEdit ? 'disabled' : '') + '>' +
+              '<option value="vless-reality" ' + (cur.protocol === 'vless-reality' ? 'selected' : '') + '>VLESS + REALITY（推荐 · 伪装 SNI 抗封锁 · 免证书）</option>' +
+              '<option value="shadowsocks" ' + (cur.protocol === 'shadowsocks' ? 'selected' : '') + '>Shadowsocks（轻量高速）</option>' +
+              '<option value="vless-ws" ' + (cur.protocol === 'vless-ws' ? 'selected' : '') + '>VLESS + WS（WebSocket · 适配 Lucky / Nginx / CDN 反代）</option>' +
+              '<option value="trojan" ' + (cur.protocol === 'trojan' ? 'selected' : '') + '>Trojan（TLS 伪装 · 自动自签证书）</option>' +
+              '<option value="vless" ' + (cur.protocol === 'vless' ? 'selected' : '') + '>VLESS（TLS · 自动自签证书）</option>' +
+              '<option value="mixed" ' + (cur.protocol === 'mixed' ? 'selected' : '') + '>Mixed（HTTP + SOCKS5 账密）</option>' +
+            '</select>' +
+          '</div>' +
+        '</div>' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">监听地址</div>' +
+            '<select class="wis-sel" id="ie-listen" style="width:100%">' +
+              '<option value="0.0.0.0" ' + ((cur.listen || '0.0.0.0') === '0.0.0.0' ? 'selected' : '') + '>0.0.0.0（IPv4 全网卡）</option>' +
+              '<option value="::" ' + (cur.listen === '::' ? 'selected' : '') + '>::（IPv4 + IPv6 双栈）</option>' +
+              '<option value="127.0.0.1" ' + (cur.listen === '127.0.0.1' ? 'selected' : '') + '>127.0.0.1（仅本机反代）</option>' +
+            '</select>' +
+          '</div>' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">监听端口（避开 53/80/7874/7890/9090/9099）</div><input class="wis-inp" id="ie-port" type="number" min="1" max="65535" style="width:100%;box-sizing:border-box" value="' + esc(cur.port) + '" /></div>' +
+        '</div>' +
+        '<div id="ie-ss-box"><div class="wis-muted" style="margin-bottom:4px;font-weight:700">Shadowsocks 加密算法</div>' +
+          '<select class="wis-sel" id="ie-cipher" style="width:100%">' +
+            '<option value="aes-256-gcm" ' + (cur.cipher === 'aes-256-gcm' ? 'selected' : '') + '>aes-256-gcm（兼容性最好）</option>' +
+            '<option value="chacha20-ietf-poly1305" ' + (cur.cipher === 'chacha20-ietf-poly1305' ? 'selected' : '') + '>chacha20-ietf-poly1305（移动端省电）</option>' +
+            '<option value="2022-blake3-aes-128-gcm" ' + (cur.cipher === '2022-blake3-aes-128-gcm' ? 'selected' : '') + '>2022-blake3-aes-128-gcm（SS-2022）</option>' +
+            '<option value="2022-blake3-aes-256-gcm" ' + (cur.cipher === '2022-blake3-aes-256-gcm' ? 'selected' : '') + '>2022-blake3-aes-256-gcm（SS-2022）</option>' +
+          '</select>' +
+        '</div>' +
+        '<div id="ie-mixed-box"><div class="wis-muted" style="margin-bottom:4px;font-weight:700">用户名（Mixed 可选）</div><input class="wis-inp" id="ie-user" style="width:100%;box-sizing:border-box" value="' + esc(cur.username || '') + '" placeholder="留空表示免认证（仅建议内网）" /></div>' +
+        '<div id="ie-ws-box" style="display:flex;flex-direction:column;gap:10px">' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">WebSocket 路径 (Path)</div><input class="wis-inp wis-mono" id="ie-wspath" style="width:100%;box-sizing:border-box" value="' + esc(cur.ws_path || '/ws') + '" placeholder="/ws" /></div>' +
+          '<label class="wis-tile" style="display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;margin:0"><span style="font-size:12.5px"><b>启用本地自签 TLS</b><div class="wis-muted" style="font-size:11px">挂 Lucky / Nginx / Cloudflare 443 反代时建议关闭；直接映射端口时可开启</div></span><input type="checkbox" id="ie-wstls" ' + (cur.tls ? 'checked' : '') + ' /></label>' +
+        '</div>' +
+        '<div id="ie-tls-box"><div class="wis-muted" style="margin-bottom:4px;font-weight:700" id="ie-sni-lbl">TLS / WS 伪装域名 (Host / SNI，可选)</div><input class="wis-inp" id="ie-sni" style="width:100%;box-sizing:border-box" value="' + esc(cur.sni || '') + '" placeholder="如：home.example.com（留空默认使用公网域名）" /></div>' +
+        '<div id="ie-reality-box" style="display:flex;flex-direction:column;gap:8px">' +
+          '<div class="wis-row" style="flex-wrap:wrap;gap:6px"><span class="wis-muted" style="font-size:11.5px">常用伪装 SNI：</span>' +
+            '<button type="button" class="wis-btn sm" data-rsni="www.apple.com">www.apple.com</button>' +
+            '<button type="button" class="wis-btn sm" data-rsni="swdist.apple.com">swdist.apple.com</button>' +
+            '<button type="button" class="wis-btn sm" data-rsni="www.microsoft.com">www.microsoft.com</button>' +
+            '<button type="button" class="wis-btn sm" data-rsni="www.icloud.com">www.icloud.com</button>' +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
+            '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">ShortID（8 位十六进制，留空自动生成）</div><input class="wis-inp wis-mono" id="ie-sid" style="width:100%;box-sizing:border-box" value="' + esc(cur.short_id || '') + '" placeholder="如：a1b2c3d4" /></div>' +
+            '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">REALITY PublicKey（服务端自动生成）</div><input class="wis-inp wis-mono" id="ie-pbk" readonly style="width:100%;box-sizing:border-box;opacity:.85" value="' + esc(cur.public_key || '') + '" placeholder="创建后自动生成标准 X25519 公私钥对" /></div>' +
+          '</div>' +
+        '</div>' +
+        '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700" id="ie-sec-lbl">密码 / UUID</div><input class="wis-inp wis-mono" id="ie-secret" style="width:100%;box-sizing:border-box" value="' + esc(isTemplate ? (cur.secret || '') : '') + '" placeholder="' + (isEdit ? '留空表示保持原密钥不变' : '留空将自动生成高强度随机密码 / UUID') + '" /></div>' +
+        '<label class="wis-tile" style="display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;margin:0"><span style="font-size:13px;font-weight:600">保存后立即启用并热重载当前代理内核</span><input type="checkbox" id="ie-en" ' + (cur.enabled ? 'checked' : '') + ' /></label>' +
+      '</div>';
+    openModal(isEdit ? ('编辑回家入站 · ' + cur.name) : (isTemplate ? ('自动生成模板 · ' + cur.name) : '新建回家加密入站'), body,
+      (!isEdit && tplBuilder ? '<button type="button" class="wis-btn" id="ie-gen-tpl">⚡ 自动填充当前协议模板</button>' : '') +
+      '<button type="button" class="wis-btn" id="ie-cancel">取消</button>' +
+      '<button type="button" class="wis-btn pri" id="ie-save">' + (isEdit ? '保存并重载' : '创建并启用') + '</button>');
+
+    function syncFields() {
+      var p = document.getElementById('ie-proto').value;
+      document.getElementById('ie-ss-box').style.display = p === 'shadowsocks' ? '' : 'none';
+      document.getElementById('ie-mixed-box').style.display = p === 'mixed' ? '' : 'none';
+      document.getElementById('ie-ws-box').style.display = p === 'vless-ws' ? 'flex' : 'none';
+      document.getElementById('ie-tls-box').style.display = (p === 'trojan' || p === 'vless' || p === 'vless-ws' || p === 'vless-reality') ? '' : 'none';
+      document.getElementById('ie-reality-box').style.display = p === 'vless-reality' ? 'flex' : 'none';
+      document.getElementById('ie-sni-lbl').textContent = p === 'vless-reality' ? 'REALITY 伪装目标域名 (SNI，免证书借用真实站点)' : 'TLS / WS 伪装域名 (Host / SNI，可选)';
+      document.getElementById('ie-sec-lbl').textContent = (p === 'vless' || p === 'vless-ws' || p === 'vless-reality') ? 'UUID（留空自动生成标准 v4 UUID）' : '连接密码（留空自动生成高强度随机密钥）';
+    }
+    syncFields();
+    document.getElementById('ie-proto').onchange = syncFields;
+    document.querySelectorAll('[data-rsni]').forEach(function (b) {
+      b.onclick = function () { document.getElementById('ie-sni').value = b.dataset.rsni; };
+    });
+    var genBtn = document.getElementById('ie-gen-tpl');
+    if (genBtn && tplBuilder) {
+      genBtn.onclick = function () {
+        var t = tplBuilder(document.getElementById('ie-proto').value);
+        document.getElementById('ie-name').value = t.name;
+        document.getElementById('ie-listen').value = t.listen;
+        document.getElementById('ie-port').value = t.port;
+        document.getElementById('ie-cipher').value = t.cipher;
+        document.getElementById('ie-user').value = t.username || '';
+        document.getElementById('ie-wspath').value = t.ws_path || '/ws';
+        document.getElementById('ie-wstls').checked = !!t.tls;
+        document.getElementById('ie-sni').value = t.sni || '';
+        document.getElementById('ie-sid').value = t.short_id || '';
+        document.getElementById('ie-secret').value = t.secret || '';
+        document.getElementById('ie-en').checked = true;
+        syncFields();
+        toast('已按当前协议自动生成模板（端口 :' + t.port + '）');
+      };
+    }
+    document.getElementById('ie-cancel').onclick = closeModal;
+    document.getElementById('ie-save').onclick = async function () {
+      var btn = this;
+      var payload = {
+        name: (document.getElementById('ie-name').value || '').trim() || '回家通道',
+        protocol: document.getElementById('ie-proto').value,
+        listen: document.getElementById('ie-listen').value,
+        port: parseInt(document.getElementById('ie-port').value, 10) || 0,
+        cipher: document.getElementById('ie-cipher').value,
+        username: (document.getElementById('ie-user').value || '').trim(),
+        sni: (document.getElementById('ie-sni').value || '').trim(),
+        short_id: (document.getElementById('ie-sid').value || '').trim(),
+        flow: document.getElementById('ie-proto').value === 'vless-reality' ? 'xtls-rprx-vision' : '',
+        ws_path: (document.getElementById('ie-wspath').value || '').trim() || '/ws',
+        tls: document.getElementById('ie-wstls').checked,
+        secret: (document.getElementById('ie-secret').value || '').trim(),
+        enabled: document.getElementById('ie-en').checked
+      };
+      if (payload.port < 1 || payload.port > 65535) { toast('请输入有效端口 (1-65535)', true); return; }
+      btn.disabled = true; btn.textContent = '应用并重载中…';
+      try {
+        if (isEdit) {
+          await api('/inbounds/' + encodeURIComponent(cur.id), {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+          });
+          toast('入站配置已保存并热重载');
+        } else {
+          await api('/inbounds', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+          });
+          toast('回家入站已创建并开始监听 :' + payload.port);
+        }
+        closeModal();
+        loadInboundsPage();
+      } catch (e) {
+        toast('保存失败: ' + e.message, true);
+        btn.disabled = false; btn.textContent = isEdit ? '保存并重载' : '创建并启用';
+      }
+    };
+  }
+
+  function openInboundExportModal(item) {
+    var gwIP = (window.location.hostname && /^\d+\.\d+\.\d+\.\d+$/.test(window.location.hostname)) ? window.location.hostname : '192.168.1.2';
+    var memHost = '';
+    var memCidr = '192.168.0.0/24';
+    try {
+      memHost = localStorage.getItem('ldm.home.host') || '';
+      memCidr = localStorage.getItem('ldm.home.cidr') || '192.168.0.0/24';
+    } catch (e) {}
+    var body =
+      '<div style="display:flex;flex-direction:column;gap:12px">' +
+        '<div class="wis-tile" id="ex-nat-tip" style="border-color:color-mix(in srgb,var(--w-accent) 45%,var(--w-line));font-size:12.5px;line-height:1.6"></div>' +
+        '<div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">公网 DDNS 域名或公网 IP</div><input class="wis-inp wis-mono" id="ex-host" style="width:100%;box-sizing:border-box" value="' + esc(memHost) + '" placeholder="例如：home.example.com 或公网 IP" /></div>' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">外网映射端口</div><input class="wis-inp wis-mono" id="ex-port" type="number" style="width:100%;box-sizing:border-box" value="' + esc(item.port) + '" /></div>' +
+        '</div>' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">家里内网网段 (CIDR)</div><input class="wis-inp wis-mono" id="ex-cidr" style="width:100%;box-sizing:border-box" value="' + esc(memCidr) + '" placeholder="192.168.0.0/24" /></div>' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">回家路由模式</div>' +
+            '<select class="wis-sel" id="ex-mode" style="width:100%">' +
+              '<option value="home_only">仅回家访问内网（内网走通道，其余直连）</option>' +
+              '<option value="home_proxy">回家 + 中转分流（内网与外网全走家里网关）</option>' +
+            '</select>' +
+          '</div>' +
+        '</div>' +
+        '<div class="wis-row" style="justify-content:space-between">' +
+          '<span class="wis-muted" style="font-size:11.5px">密钥仅在本机生成与展示，绝不经过第三方外部接口</span>' +
+          '<button type="button" class="wis-btn pri" id="ex-gen">生成回家配置</button>' +
+        '</div>' +
+        '<div id="ex-out" style="display:none;flex-direction:column;gap:10px">' +
+          '<div class="wis-tile" style="display:grid;grid-template-columns:200px minmax(0,1fr);gap:14px;align-items:center">' +
+            '<div style="text-align:center">' +
+              '<div id="ex-qr" style="background:#fff;padding:10px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;min-width:168px;min-height:168px"></div>' +
+              '<div class="wis-muted" style="font-size:11px;margin-top:6px">Shadowrocket / v2rayN / FlClash 扫码直导</div>' +
+            '</div>' +
+            '<div style="min-width:0">' +
+              '<div class="wis-row" style="justify-content:space-between;margin-bottom:6px"><b>标准分享 URI</b><button type="button" class="wis-btn sm pri" id="ex-cp-uri">复制 URI</button></div>' +
+              '<textarea id="ex-uri" readonly class="wis-inp wis-mono" rows="4" style="width:100%;box-sizing:border-box;font-size:11.5px;resize:none"></textarea>' +
+            '</div>' +
+          '</div>' +
+          '<div class="wis-tile" style="display:grid;grid-template-columns:200px minmax(0,1fr);gap:14px;align-items:center">' +
+            '<div style="text-align:center">' +
+              '<div id="ex-v2r-qr" style="background:#fff;padding:10px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;min-width:168px;min-height:168px"></div>' +
+              '<div class="wis-muted" style="font-size:11px;margin-top:6px">v2rayNG 路由设置 → 右上角 ⋮ → 扫码导入规则</div>' +
+            '</div>' +
+            '<div style="min-width:0">' +
+              '<div class="wis-row" style="justify-content:space-between;margin-bottom:6px"><b>v2rayNG 回家路由规则集（随上方路由模式联动）</b><button type="button" class="wis-btn sm" id="ex-cp-v2r">复制规则 JSON</button></div>' +
+              '<pre id="ex-v2r" class="wis-mono" style="background:#0b1220;color:#cbd5e1;padding:10px;border-radius:10px;overflow:auto;max-height:164px;font-size:11px;margin:0"></pre>' +
+            '</div>' +
+          '</div>' +
+          '<div class="wis-tile">' +
+            '<div class="wis-row" style="justify-content:space-between;margin-bottom:6px"><b>Clash / Mihomo 客户端配置片段</b><button type="button" class="wis-btn sm" id="ex-cp-yaml">复制 YAML</button></div>' +
+            '<pre id="ex-yaml" class="wis-mono" style="background:#0b1220;color:#cbd5e1;padding:10px;border-radius:10px;overflow:auto;max-height:170px;font-size:11px;margin:0"></pre>' +
+          '</div>' +
+          '<div class="wis-tile">' +
+            '<div class="wis-row" style="justify-content:space-between;margin-bottom:6px"><b>sing-box 客户端配置片段</b><button type="button" class="wis-btn sm" id="ex-cp-sb">复制 JSON</button></div>' +
+            '<pre id="ex-sb" class="wis-mono" style="background:#0b1220;color:#cbd5e1;padding:10px;border-radius:10px;overflow:auto;max-height:170px;font-size:11px;margin:0"></pre>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    openModal('导出回家客户端配置 · ' + item.name, body, '<button type="button" class="wis-btn" id="ex-done">关闭</button>');
+    document.getElementById('ex-done').onclick = closeModal;
+
+    async function doExport() {
+      var host = (document.getElementById('ex-host').value || '').trim();
+      var extPort = parseInt(document.getElementById('ex-port').value, 10) || item.port;
+      var cidr = (document.getElementById('ex-cidr').value || '').trim() || '192.168.0.0/24';
+      var mode = document.getElementById('ex-mode').value;
+      try {
+        if (host) localStorage.setItem('ldm.home.host', host);
+        localStorage.setItem('ldm.home.cidr', cidr);
+      } catch (e) {}
+      var btn = document.getElementById('ex-gen');
+      btn.disabled = true; btn.textContent = '生成中…';
+      try {
+        var r = await api('/inbounds/' + encodeURIComponent(item.id) + '/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ host: host, ext_port: extPort, home_cidr: cidr, mode: mode })
+        });
+        document.getElementById('ex-uri').value = r.share_uri || '';
+        var qrEl = document.getElementById('ex-qr');
+        if (qrEl) {
+          if (r.qr_svg) {
+            qrEl.innerHTML = r.qr_svg;
+            var sv = qrEl.querySelector('svg');
+            if (sv) { sv.style.width = '164px'; sv.style.height = '164px'; sv.style.display = 'block'; }
+          } else {
+            qrEl.innerHTML = '<span style="color:#334155;font-size:12px">本机未安装 qrencode<br/>请直接复制 URI 导入</span>';
+          }
+        }
+        document.getElementById('ex-v2r').textContent = r.v2rayng_rules_json || '';
+        var v2QrEl = document.getElementById('ex-v2r-qr');
+        if (v2QrEl) {
+          if (r.v2rayng_rules_qr_svg) {
+            v2QrEl.innerHTML = r.v2rayng_rules_qr_svg;
+            var sv2 = v2QrEl.querySelector('svg');
+            if (sv2) { sv2.style.width = '164px'; sv2.style.height = '164px'; sv2.style.display = 'block'; }
+          } else {
+            v2QrEl.innerHTML = '<span style="color:#334155;font-size:12px">本机未安装 qrencode<br/>请复制右侧 JSON 导入</span>';
+          }
+        }
+        document.getElementById('ex-yaml').textContent = r.clash_yaml || '';
+        document.getElementById('ex-sb').textContent = r.sing_json || '';
+        document.getElementById('ex-out').style.display = 'flex';
+      } catch (e) { toast('生成失败: ' + e.message, true); }
+      finally { btn.disabled = false; btn.textContent = '生成回家配置'; }
+    }
+    function refreshNatTip() {
+      var ep = parseInt(document.getElementById('ex-port').value, 10) || item.port;
+      var tipEl = document.getElementById('ex-nat-tip');
+      if (tipEl) {
+        tipEl.innerHTML = '<b>主路由放行提示：</b>请在主路由将外网端口 <span class="wis-pill acc">TCP + UDP :' + ep + '</span> 转发至本机 <span class="wis-mono"><b>' + esc(gwIP) + ':' + item.port + '</b></span>（若走 IPv6 直连则放行目标端口 :' + item.port + ' 入站防火墙；切勿暴露面板 80 或 DNS 53 端口）。';
+      }
+    }
+    refreshNatTip();
+    document.getElementById('ex-port').oninput = refreshNatTip;
+    document.getElementById('ex-mode').onchange = doExport;
+    document.getElementById('ex-gen').onclick = doExport;
+    document.querySelectorAll('[data-ex-host]').forEach(function (b) {
+      b.onclick = function () {
+        document.getElementById('ex-host').value = b.dataset.exHost;
+        doExport();
+      };
+    });
+    document.getElementById('ex-cp-uri').onclick = function () { copyText(document.getElementById('ex-uri').value); };
+    document.getElementById('ex-cp-v2r').onclick = function () { copyText(document.getElementById('ex-v2r').textContent); };
+    document.getElementById('ex-cp-yaml').onclick = function () { copyText(document.getElementById('ex-yaml').textContent); };
+    document.getElementById('ex-cp-sb').onclick = function () { copyText(document.getElementById('ex-sb').textContent); };
+    doExport();
+  }
+
+  /* ==========================================================================
+   * 12b. Enhanced Pages: Clients, DNS Upstreams Health, Config Snapshots
+   * ========================================================================== */
+  async function loadSettingsMCPPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    stopTimers();
+    root.innerHTML = '<section class="wis-card"><div class="wis-card-hd"><div class="wis-card-t">🤖 内置 MCP 服务端（AI 接入）</div></div><div id="mcp-body"><div class="wis-muted">读取 MCP 配置中…</div></div></section>';
+
+    async function render() {
+      var body = document.getElementById('mcp-body');
+      try {
+        var d = await api('/mcp/config');
+        var endpointUrl = location.origin + (d.endpoint || '/mcp');
+        var token = d.token || '';
+        var mcpJson = JSON.stringify({
+          mcpServers: {
+            'ldm-gateway': {
+              serverUrl: endpointUrl,
+              headers: {
+                Authorization: 'Bearer ' + token
+              }
+            }
+          }
+        }, null, 2);
+
+        var tools = d.tools || [];
+        body.innerHTML =
+          '<div class="wis-grid12">' +
+            '<div class="wis-s6 wis-tile" style="padding:14px">' +
+              '<div class="wis-row" style="justify-content:space-between;margin-bottom:10px">' +
+                '<b>服务状态与权限</b>' +
+                '<span class="wis-pill ' + (d.enabled ? 'ok' : 'bad') + '">' + (d.enabled ? '运行中 · Streamable HTTP' : '已关闭') + '</span>' +
+              '</div>' +
+              '<div style="display:flex;flex-direction:column;gap:10px;font-size:12.5px">' +
+                '<label class="wis-row" style="justify-content:space-between;cursor:pointer"><span>启用 MCP 服务端（<code>POST /mcp</code>）</span><input type="checkbox" id="mcp-en" ' + (d.enabled ? 'checked' : '') + '></label>' +
+                '<label class="wis-row" style="justify-content:space-between;cursor:pointer"><span>允许受控写操作（切节点 / ECMP 探测 / 设备策略）</span><input type="checkbox" id="mcp-wr" ' + (d.allow_write ? 'checked' : '') + '></label>' +
+                '<div>' +
+                  '<div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">MCP 接入地址</div>' +
+                  '<div class="wis-row" style="gap:6px"><input class="wis-inp wis-mono" readonly value="' + esc(endpointUrl) + '" style="flex:1"><button type="button" class="wis-btn sm" id="mcp-cp-url">复制地址</button></div>' +
+                '</div>' +
+                '<div>' +
+                  '<div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">Bearer Token（已纳入截图脱敏保护）</div>' +
+                  '<div class="wis-row" style="gap:6px"><input class="wis-inp wis-mono" data-priv="1" readonly value="' + esc(token) + '" style="flex:1"><button type="button" class="wis-btn sm" id="mcp-cp-tok">复制</button><button type="button" class="wis-btn sm danger" id="mcp-rot">轮换</button></div>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="wis-s6 wis-tile" style="padding:14px;display:flex;flex-direction:column;gap:8px">' +
+              '<div class="wis-row" style="justify-content:space-between"><b>AI 客户端配置片段（Antigravity / Claude / Cursor）</b><button type="button" class="wis-btn sm pri" id="mcp-cp-json">一键复制 JSON</button></div>' +
+              '<pre class="wis-mono" data-priv="1" style="margin:0;padding:10px;border-radius:10px;background:rgba(0,0,0,.32);font-size:11.5px;overflow:auto;flex:1">' + esc(mcpJson) + '</pre>' +
+            '</div>' +
+          '</div>' +
+          '<div style="margin-top:14px">' +
+            '<div style="font-weight:700;font-size:13px;margin-bottom:8px">已内置工具清单（' + tools.filter(function (t) { return t.active; }).length + ' / ' + tools.length + ' 启用）</div>' +
+            '<div class="wis-tbl-wrap"><table class="wis-tbl"><thead><tr><th>工具名称</th><th>分类</th><th>权限</th><th>功能说明</th><th>状态</th></tr></thead><tbody>' +
+              tools.map(function (t) {
+                return '<tr>' +
+                  '<td class="wis-mono" style="font-weight:700">' + esc(t.name) + '</td>' +
+                  '<td><span class="wis-pill">' + esc(t.category || '-') + '</span></td>' +
+                  '<td><span class="wis-pill ' + (t.write_op ? 'warn' : 'ok') + '">' + (t.write_op ? '读写操作' : '只读诊断') + '</span></td>' +
+                  '<td class="wis-muted" style="font-size:12px">' + esc(t.description || '') + '</td>' +
+                  '<td><span class="wis-pill ' + (t.active ? 'ok' : '') + '">' + (t.active ? '已开放' : '未开放') + '</span></td>' +
+                '</tr>';
+              }).join('') +
+            '</tbody></table></div>' +
+          '</div>';
+
+        var saveToggle = async function () {
+          try {
+            await api('/mcp/config', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                enabled: document.getElementById('mcp-en').checked,
+                allow_write: document.getElementById('mcp-wr').checked
+              })
+            });
+            toast('MCP 配置已保存生效', 'ok');
+            render();
+          } catch (e) { toast('保存失败：' + e.message, true); }
+        };
+        document.getElementById('mcp-en').onchange = saveToggle;
+        document.getElementById('mcp-wr').onchange = saveToggle;
+        document.getElementById('mcp-rot').onclick = async function () {
+          if (!confirm('轮换 Token 后旧客户端需同步更新，确认轮换？')) return;
+          await api('/mcp/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rotate_token: true }) });
+          toast('已生成新的 MCP Token', 'ok');
+          render();
+        };
+        document.getElementById('mcp-cp-url').onclick = function () { copyText(endpointUrl); toast('已复制 MCP 地址'); };
+        document.getElementById('mcp-cp-tok').onclick = function () { copyText(token); toast('已复制 Token'); };
+        document.getElementById('mcp-cp-json').onclick = function () { copyText(mcpJson); toast('已复制 MCP 客户端配置 JSON'); };
+      } catch (e) {
+        body.innerHTML = '<div class="wis-alert bad">加载 MCP 配置失败：' + esc(e.message) + '</div>';
+      }
+    }
+    render();
+  }
+
+  async function loadClientsPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML = '<section class="wis-card"><div class="wis-card-hd"><div class="wis-card-t">内网客户端与实时流量 <span class="wis-pill acc" id="cli-ros-badge" style="display:none">ROS 设备名已同步</span></div><button type="button" class="wis-btn sm" id="cli-ref">刷新</button></div><div id="cli-body"><div class="wis-muted">正在发现局域网设备…</div></div></section>';
+    async function render() {
+      var body = document.getElementById('cli-body');
+      try {
+        var r = await api('/clients');
+        var list = r.clients || [];
+        var rosAvail = !!r.ros_available;
+        var rb = document.getElementById('cli-ros-badge');
+        if (rb) rb.style.display = rosAvail ? '' : 'none';
+        var opts = r.policy_options || ['DIRECT', '🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点'];
+        if (!list.length) { body.innerHTML = '<div class="wis-muted">暂未发现内网设备</div>'; return; }
+        body.innerHTML = '<div style="overflow-x:auto"><table class="wis-tbl"><thead><tr><th>IP / ROS 设备名</th><th>本地备注</th><th>分流策略</th><th>状态</th><th>活跃连接</th><th>代理流量 (↓/↑)</th><th>常访主机</th><th>操作</th></tr></thead><tbody>' +
+          list.map(function (c) {
+            var curPol = c.policy || '';
+            var selStyle = curPol ? 'border-color:var(--w-accent,#60a5fa);color:var(--w-accent,#60a5fa);font-weight:700' : '';
+            var optHtml = '<option value="">默认规则分流</option>' + opts.map(function (o) {
+              var lbl = o === 'DIRECT' ? '国内直连 (DIRECT)' : o;
+              return '<option value="' + esc(o) + '"' + (curPol === o ? ' selected' : '') + '>' + esc(lbl) + '</option>';
+            }).join('');
+            var rosTag = c.ros_name ? ('<div style="font-size:11.5px;color:var(--w-fg,#e2e8f0);font-weight:600">' + esc(c.ros_name) + '</div>') : '';
+            var stRaw = String(c.state || '').toUpperCase();
+            var stLabel = stRaw === 'REACHABLE' ? '在线 (活跃)'
+              : stRaw === 'STALE' ? '在线 (静默)'
+              : (stRaw === 'DELAY' || stRaw === 'PROBE') ? '探测中'
+              : stRaw === 'PERMANENT' ? '静态绑定'
+              : (stRaw === 'FAILED' || stRaw === 'INCOMPLETE') ? '离线'
+              : (c.online ? '在线' : (c.state || '未知'));
+            var stCls = stRaw === 'REACHABLE' ? 'ok'
+              : stRaw === 'STALE' ? 'acc'
+              : (stRaw === 'DELAY' || stRaw === 'PROBE') ? 'warn'
+              : (stRaw === 'FAILED' || stRaw === 'INCOMPLETE') ? 'bad'
+              : (c.online ? 'ok' : '');
+            var stBadge = c.blocked
+              ? '<span class="wis-pill bad">已断网</span>'
+              : ('<span class="wis-pill ' + stCls + '">' + esc(stLabel) + '</span>');
+            var blkBtn = rosAvail
+              ? ('<button type="button" class="wis-btn sm ' + (c.blocked ? 'ok' : 'danger') + '" data-ros-block="' + esc(c.ip) + '" data-blocked="' + (c.blocked ? '1' : '0') + '" data-dev-name="' + esc(c.alias || c.ros_name || c.ip) + '">' + (c.blocked ? '恢复上网' : '断网') + '</button>')
+              : '';
+            return '<tr>' +
+              '<td class="wis-mono">' + esc(c.ip) + rosTag + '<div class="wis-muted" style="font-size:10.5px">' + esc(c.mac || '') + '</div></td>' +
+              '<td><input class="wis-inp" style="width:130px;padding:4px 8px" data-alias-ip="' + esc(c.ip) + '" value="' + esc(c.alias || '') + '" placeholder="' + esc(c.ros_name || '点击填写设备名') + '"></td>' +
+              '<td><select class="wis-sel" style="min-width:138px;padding:4px 8px;' + selStyle + '" data-policy-ip="' + esc(c.ip) + '">' + optHtml + '</select></td>' +
+              '<td>' + stBadge + '</td>' +
+              '<td class="wis-mono">' + c.active_conns + '</td>' +
+              '<td class="wis-mono">' + fmtBytes(c.download) + ' / ' + fmtBytes(c.upload) + '</td>' +
+              '<td class="wis-muted" style="font-size:12px">' + esc((c.top_hosts || []).join(', ') || '-') + '</td>' +
+              '<td><div class="wis-row" style="gap:6px"><button type="button" class="wis-btn sm pri" data-save-alias="' + esc(c.ip) + '">保存名</button>' + blkBtn + '</div></td>' +
+            '</tr>';
+          }).join('') + '</tbody></table></div>';
+        body.querySelectorAll('[data-policy-ip]').forEach(function (sel) {
+          sel.onchange = async function () {
+            var ip = sel.dataset.policyIp;
+            var target = sel.value;
+            sel.disabled = true;
+            try {
+              await api('/clients/policy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: ip, target: target }) });
+              toast(ip + ' 分流策略已热更新为：' + (target || '默认规则分流'), 'ok');
+              render();
+            } catch (e) {
+              toast('策略更新失败：' + e.message, true);
+              sel.disabled = false;
+            }
+          };
+        });
+        body.querySelectorAll('[data-save-alias]').forEach(function (btn) {
+          btn.onclick = async function () {
+            var ip = btn.dataset.saveAlias;
+            var inp = body.querySelector('[data-alias-ip="' + ip + '"]');
+            try {
+              await api('/clients/alias', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: ip, alias: inp ? inp.value : '' }) });
+              ensureROSDevMap(true);
+              toast('已保存 ' + ip + ' 备注名');
+            } catch (e) { toast('保存失败：' + e.message, true); }
+          };
+        });
+        body.querySelectorAll('[data-ros-block]').forEach(function (btn) {
+          btn.onclick = async function () {
+            var ip = btn.dataset.rosBlock;
+            var isBlk = btn.dataset.blocked === '1';
+            var nm = btn.dataset.devName || ip;
+            if (!isBlk && !confirm('确认通过 ROS 防火墙临时断开 ' + nm + ' (' + ip + ') 的外网连接？\n（仅拦截出 WAN，随时可一键恢复）')) return;
+            btn.disabled = true;
+            try {
+              await api('/ros/client-block', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: ip, block: !isBlk, name: nm }) });
+              toast(isBlk ? ('已恢复 ' + nm + ' 上网') : ('已断开 ' + nm + ' 外网'), 'ok');
+              render();
+            } catch (e) {
+              toast('操作失败：' + e.message, true);
+              btn.disabled = false;
+            }
+          };
+        });
+      } catch (e) { body.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">加载失败：' + esc(e.message) + '</div>'; }
+    }
+    document.getElementById('cli-ref').onclick = render;
+    render();
+  }
+
+  async function loadDNSUpstreamsHealthPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML =
+      '<section class="wis-card">' +
+        '<div class="wis-card-hd">' +
+          '<div class="wis-card-t">DNS 上游实时健康与启停看板 <span class="wis-pill acc" id="uh-ecs">ECS: --</span></div>' +
+          '<button type="button" class="wis-btn sm pri" id="uh-probe">立即全量测速</button>' +
+        '</div>' +
+        '<div class="wis-muted" style="margin-bottom:10px;font-size:12px">海外 DoH 上游可直接在「代理出口」下拉框指定走哪个节点组（自动写入 Mihomo 置顶分流规则并热重载，同域名/IP 目标自动同步）。</div>' +
+        '<div id="uh-body"><div class="wis-muted">正在探测所有上游…</div></div>' +
+      '</section>' +
+      '<section class="wis-card" style="margin-top:12px">' +
+        '<div class="wis-card-hd">' +
+          '<div class="wis-card-t">Mihomo 内置海外 DoH 上游 <span class="wis-pill" style="font-size:11px">dns.nameserver</span></div>' +
+          '<span class="wis-muted" style="font-size:12px">直接改写 #策略组 后缀并热重载</span>' +
+        '</div>' +
+        '<div id="uh-mihomo-body"><div class="wis-muted">加载中…</div></div>' +
+      '</section>';
+
+    function fmtDelayBadge(ok, ms, enabled, errText) {
+      if (enabled === false) return '<span class="wis-muted">-</span>';
+      if (!ok) return errText ? '<span class="wis-pill bad">超时</span>' : '<span class="wis-muted">-</span>';
+      var val = Number(ms || 0);
+      var cls = val < 60 ? 'color:#34d399;background:rgba(16,185,129,0.14);border:1px solid rgba(52,211,153,0.32)'
+        : (val < 120 ? 'color:#fbbf24;background:rgba(245,158,11,0.14);border:1px solid rgba(251,191,36,0.32)'
+          : 'color:#f87171;background:rgba(239,68,68,0.14);border:1px solid rgba(248,113,113,0.32)');
+      return '<span class="wis-mono" title="已预热 TLS 长连接，显示稳态查询真实 RTT" style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;' + cls + '">' + val.toFixed(1) + ' ms</span>';
+    }
+
+    function buildProxySelectHTML(curGroup, groups, attrs, isDirectAllowed) {
+      var isDirect = curGroup === 'DIRECT';
+      var bgStyle = isDirect
+        ? 'background:rgba(248,113,113,0.16);border-color:rgba(248,113,113,0.45);color:#fca5a5;'
+        : 'background:rgba(37,99,235,0.22);border-color:rgba(96,165,250,0.55);color:#dbeafe;';
+      var opts = [];
+      if (isDirectAllowed) {
+        opts.push('<option value=""' + (curGroup === '' ? ' selected' : '') + '>经代理 · 默认跟随规则</option>');
+      }
+      (groups || []).forEach(function (g) {
+        var msTxt = g.delay_ms > 0 ? (' · ' + g.delay_ms + ' ms') : '';
+        opts.push('<option value="' + esc(g.name) + '"' + (curGroup === g.name ? ' selected' : '') + '>经代理 · ' + esc(g.name) + esc(msTxt) + '</option>');
+      });
+      opts.push('<option value="DIRECT"' + (isDirect ? ' selected' : '') + '>直连（DIRECT · 国内可能超时）</option>');
+      return '<select ' + attrs + ' style="max-width:255px;padding:4px 8px;border-radius:999px;font-size:12px;font-weight:500;cursor:pointer;outline:none;border:1px solid;' + bgStyle + '">' + opts.join('') + '</select>';
+    }
+
+    async function render(force) {
+      var body = document.getElementById('uh-body');
+      var mBody = document.getElementById('uh-mihomo-body');
+      if (force) body.innerHTML = '<div class="wis-muted">正在并发探活所有已启用 DNS 上游…</div>';
+      try {
+        var r = await api('/dns/upstreams-health' + (force ? '?probe=1' : ''));
+        var ecsEl = document.getElementById('uh-ecs');
+        if (ecsEl) ecsEl.textContent = 'ECS: ' + (r.ecs || '默认');
+        var rows = r.upstreams || [];
+        var groups = r.proxy_groups || [];
+        var mRows = r.mihomo_dns || [];
+
+        body.innerHTML = '<div style="overflow-x:auto"><table class="wis-tbl"><thead><tr><th>分组</th><th>标签</th><th>协议</th><th>代理出口</th><th>地址</th><th>健康状态</th><th>实测延迟</th><th>开关</th></tr></thead><tbody>' +
+          rows.map(function (u) {
+            var st = !u.enabled ? '<span class="wis-pill">已停用</span>' : (u.ok ? '<span class="wis-pill ok">健康</span>' : '<span class="wis-pill bad">' + esc(u.error || '异常') + '</span>');
+            var msHtml = fmtDelayBadge(u.ok, u.latency_ms, u.enabled, u.error);
+            var proxyCell = u.is_foreign
+              ? buildProxySelectHTML(
+                  u.proxy_group || '',
+                  groups,
+                  'data-uproxy="1" data-group="' + esc(u.group) + '" data-tag="' + esc(u.tag) + '" data-addr="' + esc(u.addr) + '" data-dial="' + esc(u.dial_addr || '') + '"',
+                  true
+                )
+              : '<span class="wis-pill" style="opacity:.75">国内直连</span>';
+            return '<tr>' +
+              '<td>' + esc(u.group_name) + '</td>' +
+              '<td><b>' + esc(u.tag) + '</b></td>' +
+              '<td class="wis-mono">' + esc(u.protocol) + '</td>' +
+              '<td>' + proxyCell + '</td>' +
+              '<td class="wis-mono" style="font-size:12px">' + esc(u.addr) + '</td>' +
+              '<td>' + st + '</td>' +
+              '<td>' + msHtml + '</td>' +
+              '<td><button type="button" class="wis-btn sm ' + (u.enabled ? '' : 'pri') + '" data-utog="' + esc(u.group) + '|' + esc(u.tag) + '|' + (u.enabled ? '0' : '1') + '">' + (u.enabled ? '停用' : '启用') + '</button></td>' +
+            '</tr>';
+          }).join('') + '</tbody></table></div>';
+
+        body.querySelectorAll('[data-utog]').forEach(function (b) {
+          b.onclick = async function () {
+            var p = b.dataset.utog.split('|');
+            try {
+              await api('/dns/upstreams-toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group: p[0], tag: p[1], enabled: p[2] === '1' }) });
+              toast('已更新上游并重载 MosDNS');
+              render(true);
+            } catch (e) { toast('操作失败：' + e.message, true); }
+          };
+        });
+
+        body.querySelectorAll('[data-uproxy]').forEach(function (sel) {
+          sel.onchange = async function () {
+            sel.disabled = true;
+            try {
+              var res = await api('/dns/upstream-proxy', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  scope: 'mosdns',
+                  group: sel.dataset.group,
+                  tag: sel.dataset.tag,
+                  addr: sel.dataset.addr,
+                  dial_addr: sel.dataset.dial,
+                  proxy_group: sel.value
+                })
+              });
+              toast(res.message || '已更新 DNS 代理出口');
+              render(true);
+            } catch (e) {
+              toast('切换失败：' + e.message, true);
+              sel.disabled = false;
+              render(false);
+            }
+          };
+        });
+
+        if (mBody) {
+          if (!mRows.length) {
+            mBody.innerHTML = '<div class="wis-muted">未解析到 Mihomo dns.nameserver 条目</div>';
+          } else {
+            mBody.innerHTML = '<div style="overflow-x:auto"><table class="wis-tbl"><thead><tr><th>名称</th><th>地址</th><th>代理出口</th><th>健康状态</th><th>实测延迟</th></tr></thead><tbody>' +
+              mRows.map(function (m) {
+                var mSt = m.ok ? '<span class="wis-pill ok">健康</span>' : (m.error ? '<span class="wis-pill bad">' + esc(m.error) + '</span>' : '<span class="wis-pill">待测</span>');
+                var mMsHtml = fmtDelayBadge(m.ok, m.latency_ms, true, m.error);
+                return '<tr>' +
+                  '<td><b>' + esc(m.label) + '</b></td>' +
+                  '<td class="wis-mono" style="font-size:12px">' + esc(m.base_addr) + '</td>' +
+                  '<td>' + buildProxySelectHTML(
+                    m.proxy_group || 'DIRECT',
+                    groups,
+                    'data-mproxy="1" data-addr="' + esc(m.base_addr) + '"',
+                    false
+                  ) + '</td>' +
+                  '<td>' + mSt + '</td>' +
+                  '<td>' + mMsHtml + '</td>' +
+                '</tr>';
+              }).join('') + '</tbody></table></div>';
+            mBody.querySelectorAll('[data-mproxy]').forEach(function (sel) {
+              sel.onchange = async function () {
+                sel.disabled = true;
+                try {
+                  var res = await api('/dns/upstream-proxy', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      scope: 'mihomo',
+                      addr: sel.dataset.addr,
+                      proxy_group: sel.value
+                    })
+                  });
+                  toast(res.message || '已更新 Mihomo DoH 出口');
+                  render(true);
+                } catch (e) {
+                  toast('切换失败：' + e.message, true);
+                  sel.disabled = false;
+                  render(false);
+                }
+              };
+            });
+          }
+        }
+      } catch (e) { body.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">加载失败：' + esc(e.message) + '</div>'; }
+    }
+    document.getElementById('uh-probe').onclick = function () { render(true); };
+    render(false);
+  }
+
+  async function loadSnapshotsPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML = '<section class="wis-card"><div class="wis-card-hd"><div class="wis-card-t">配置一键快照备份与恢复</div><button type="button" class="wis-btn sm pri" id="snap-new">+ 新建配置快照</button></div><div class="wis-muted" style="margin-bottom:10px">完整打包 MosDNS 配置、Mihomo 规则、节点策略与自定义名单；还原前会自动生成保护快照。</div><div id="snap-body"><div class="wis-muted">加载快照列表…</div></div></section>';
+    async function render() {
+      var body = document.getElementById('snap-body');
+      try {
+        var r = await api('/snapshots');
+        var list = r.snapshots || [];
+        if (!list.length) { body.innerHTML = '<div class="wis-muted">暂无快照，点击右上角「新建配置快照」立即创建。</div>'; return; }
+        body.innerHTML = '<div style="overflow-x:auto"><table class="wis-tbl"><thead><tr><th>快照文件名</th><th>创建时间</th><th>大小</th><th>操作</th></tr></thead><tbody>' +
+          list.map(function (s) {
+            return '<tr>' +
+              '<td class="wis-mono">' + esc(s.name) + '</td>' +
+              '<td class="wis-mono">' + esc(s.created_at) + '</td>' +
+              '<td class="wis-mono">' + fmtBytes(s.size) + '</td>' +
+              '<td class="wis-row">' +
+                '<a class="wis-btn sm" href="/api/mam/snapshots/download?name=' + encodeURIComponent(s.name) + '">下载</a>' +
+                '<button type="button" class="wis-btn sm bad" data-snap-res="' + esc(s.name) + '">一键还原</button>' +
+              '</td>' +
+            '</tr>';
+          }).join('') + '</tbody></table></div>';
+        body.querySelectorAll('[data-snap-res]').forEach(function (b) {
+          b.onclick = async function () {
+            var name = b.dataset.snapRes;
+            if (!confirm('确认还原快照 ' + name + '？（还原前会自动备份当前配置，并重启 MosDNS 和 Mihomo）')) return;
+            try {
+              var rr = await api('/snapshots/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name }) });
+              toast(rr.message || '还原成功');
+              render();
+            } catch (e) { toast('还原失败：' + e.message, true); }
+          };
+        });
+      } catch (e) { body.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">加载失败：' + esc(e.message) + '</div>'; }
+    }
+    document.getElementById('snap-new').onclick = async function () {
+      try {
+        var r = await api('/snapshots/create', { method: 'POST' });
+        toast('已创建快照：' + (r.snapshot && r.snapshot.name));
+        render();
+      } catch (e) { toast('创建失败：' + e.message, true); }
+    };
+    render();
+  }
+
+  /* ==========================================================================
+   * 12.4 Split Radar & Streaming/AI Unlock Diagnostics
+   * ========================================================================== */
+  async function loadSplitRadarPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    if (!document.getElementById('ldm-radar-css')) {
+      var stEl = document.createElement('style');
+      stEl.id = 'ldm-radar-css';
+      stEl.textContent =
+        '.rd-wrap{display:flex;flex-direction:column;gap:14px;font-variant-numeric:tabular-nums}' +
+        '.rd-hero{position:relative;overflow:hidden;border:1px solid rgba(56,189,248,.22);background:linear-gradient(135deg,rgba(15,23,42,.55),rgba(30,41,59,.35))}' +
+        '.rd-hero::before{content:"";position:absolute;inset:0 0 auto 0;height:2px;background:linear-gradient(90deg,#22d3ee,#6366f1,#a855f7,transparent)}' +
+        '.rd-pulse{width:8px;height:8px;border-radius:50%;background:#34d399;box-shadow:0 0 0 0 rgba(52,211,153,.7);animation:rdPulse 2s infinite;display:inline-block;flex:none}' +
+        '@keyframes rdPulse{0%{box-shadow:0 0 0 0 rgba(52,211,153,.65)}70%{box-shadow:0 0 0 7px rgba(52,211,153,0)}100%{box-shadow:0 0 0 0 rgba(52,211,153,0)}}' +
+        '.rd-eg-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;margin-top:10px}' +
+        '@media(max-width:1180px){.rd-eg-grid{grid-template-columns:repeat(auto-fit,minmax(138px,1fr))}}' +
+        '.rd-eg-card{position:relative;overflow:hidden;padding:10px 11px;border-radius:12px;border:1px solid rgba(148,163,184,.16);background:rgba(15,23,42,.38);display:flex;flex-direction:column;gap:5px;transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease;min-width:0}' +
+        '.rd-eg-card:hover{transform:translateY(-1px);border-color:rgba(56,189,248,.45);box-shadow:0 6px 20px rgba(2,132,199,.15)}' +
+        '.rd-eg-card.is-cn::before{content:"";position:absolute;inset:0 0 auto 0;height:2px;background:linear-gradient(90deg,#22d3ee,#34d399)}' +
+        '.rd-eg-card.is-prx::before{content:"";position:absolute;inset:0 0 auto 0;height:2px;background:linear-gradient(90deg,#60a5fa,#a78bfa)}' +
+        '.rd-eg-hd{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0}' +
+        '.rd-eg-t{display:flex;align-items:center;gap:5px;font-size:11.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+        '.rd-eg-ip{font-size:12.5px;font-weight:700;letter-spacing:-.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+        '.rd-eg-ft{display:flex;align-items:center;justify-content:space-between;font-size:10.5px;color:var(--w-muted)}' +
+        '.rd-sec-hd{display:flex;align-items:center;justify-content:space-between;margin:9px 0 6px;padding-bottom:4px;border-bottom:1px solid rgba(148,163,184,.12);font-size:11.5px;font-weight:700;letter-spacing:.2px}' +
+        '.rd-sec-hd:first-child{margin-top:0}' +
+        '.rd-un-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}' +
+        '@media(max-width:1180px){.rd-un-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}' +
+        '@media(max-width:860px){.rd-un-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}' +
+        '@media(max-width:560px){.rd-un-grid{grid-template-columns:1fr}}' +
+        '.rd-un-card{padding:8px 10px;border-radius:10px;border:1px solid rgba(148,163,184,.14);background:rgba(15,23,42,.34);display:flex;flex-direction:column;gap:5px;transition:border-color .15s ease,background .15s ease;min-width:0}' +
+        '.rd-un-card:hover{border-color:rgba(96,165,250,.4);background:rgba(30,41,59,.45)}' +
+        '.rd-un-top{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}' +
+        '.rd-un-title{display:flex;align-items:baseline;gap:5px;min-width:0;overflow:hidden}' +
+        '.rd-un-key{font-size:10px;color:var(--w-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+        '.rd-un-bot{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}' +
+        '.rd-un-meta{font-size:10.5px;color:var(--w-muted);white-space:nowrap;flex:none;text-align:right}' +
+        '.rd-pick-btn{display:inline-flex;align-items:center;gap:3px;max-width:62%;padding:1px 7px;border-radius:999px;font-size:10.5px;cursor:pointer;border:1px solid rgba(96,165,250,.35);background:rgba(59,130,246,.14);color:#93c5fd;transition:all .15s ease}' +
+        '.rd-pick-btn:hover{background:rgba(59,130,246,.28);border-color:rgba(147,197,253,.65);color:#fff}' +
+        '.rd-mx-cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}' +
+        '@media(max-width:1080px){.rd-mx-cols{grid-template-columns:1fr}}' +
+        '.rd-mx-col{padding:11px 13px;border-radius:12px;border:1px solid rgba(148,163,184,.14);background:rgba(15,23,42,.3);display:flex;flex-direction:column;gap:7px}' +
+        '.rd-mx-col-hd{display:flex;align-items:center;justify-content:space-between;padding-bottom:6px;border-bottom:1px solid rgba(148,163,184,.12);margin-bottom:2px}' +
+        '.rd-mx-col-t{font-size:12px;font-weight:700;color:var(--w-text)}' +
+        '.rd-mx-col-avg{font-size:11px;color:var(--w-muted)}' +
+        '.rd-mx-row{display:grid;grid-template-columns:72px minmax(60px,1fr) 52px 96px;align-items:center;gap:8px;padding:4px 0;font-size:12px}' +
+        '.rd-mx-name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+        '.rd-track{position:relative;height:4px;border-radius:999px;background:rgba(148,163,184,.16);overflow:visible}' +
+        '.rd-track-fill{height:100%;border-radius:999px;width:0%;transition:width .35s ease}' +
+        '.rd-track-dot{position:absolute;top:50%;width:7px;height:7px;border-radius:50%;transform:translate(-50%,-50%);transition:left .35s ease;opacity:0}' +
+        '.rd-mx-ms{text-align:right;font-size:11.5px;font-weight:700;white-space:nowrap}' +
+        '.rd-mx-rt{justify-self:end;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;padding:1px 7px}';
+      document.head.appendChild(stEl);
+    }
+
+    root.innerHTML =
+      '<div class="rd-wrap">' +
+        '<div class="wis-card rd-hero">' +
+          '<div class="wis-card-hd" style="margin-bottom:2px">' +
+            '<div style="display:flex;align-items:center;gap:10px">' +
+              '<span class="rd-pulse"></span>' +
+              '<div><div class="wis-card-t" style="font-size:15px">📡 分流雷达 · 全链路出口与解锁体检</div><div class="wis-muted" style="font-size:11.5px">ROS 多线直连实锤 · AI/流媒体 Go 后端真解锁 · 浏览器端到端延迟与上帝视角路由</div></div>' +
+            '</div>' +
+            '<button type="button" class="wis-btn sm pri" id="radar-run-all">⚡ 一键全量体检</button>' +
+          '</div>' +
+          '<div id="radar-egress" class="rd-eg-grid"><div class="wis-muted" style="grid-column:1/-1;font-size:12px">并发探测多出口中…</div></div>' +
+        '</div>' +
+        '<div class="wis-card">' +
+          '<div class="wis-card-hd" style="margin-bottom:4px">' +
+            '<div class="wis-card-t">🔓 AI 与流媒体真解锁矩阵</div>' +
+            '<div style="display:flex;align-items:center;gap:10px"><span class="wis-muted" style="font-size:11.5px">点击节点胶囊可直接切换并同步分流规则</span><span class="wis-pill wis-mono" id="radar-unlock-ts" style="font-size:11px">--</span></div>' +
+          '</div>' +
+          '<div id="radar-unlock"><div class="wis-muted" style="font-size:12px">检测中…</div></div>' +
+        '</div>' +
+        '<div class="wis-card">' +
+          '<div class="wis-card-hd" style="margin-bottom:8px">' +
+            '<div class="wis-card-t">🌐 端到端延迟雷达 + m@m 上帝视角路由</div>' +
+            '<button type="button" class="wis-btn sm" id="radar-ping-btn">↻ 重测延迟</button>' +
+          '</div>' +
+          '<div id="radar-matrix" class="rd-mx-cols"></div>' +
+        '</div>' +
+      '</div>';
+
+    var RADAR_SITES = [
+      { cat: '国内直连', name: '百度', domain: 'www.baidu.com', url: 'https://www.baidu.com/favicon.ico', expectDirect: true },
+      { cat: '国内直连', name: '淘宝', domain: 'www.taobao.com', url: 'https://www.taobao.com/favicon.ico', expectDirect: true },
+      { cat: '国内直连', name: 'B站', domain: 'www.bilibili.com', url: 'https://www.bilibili.com/favicon.ico', expectDirect: true },
+      { cat: '国内直连', name: '微信', domain: 'wx.qq.com', url: 'https://wx.qq.com/favicon.ico', expectDirect: true },
+      { cat: 'AI 与核心', name: 'ChatGPT', domain: 'chatgpt.com', url: 'https://chatgpt.com/favicon.ico', expectDirect: false },
+      { cat: 'AI 与核心', name: 'Claude', domain: 'claude.ai', url: 'https://claude.ai/favicon.ico', expectDirect: false },
+      { cat: 'AI 与核心', name: 'Gemini', domain: 'gemini.google.com', url: 'https://gemini.google.com/favicon.ico', expectDirect: false },
+      { cat: 'AI 与核心', name: 'Google', domain: 'www.google.com', url: 'https://www.google.com/generate_204', expectDirect: false },
+      { cat: '流媒体与开发', name: 'YouTube', domain: 'www.youtube.com', url: 'https://www.youtube.com/generate_204', expectDirect: false },
+      { cat: '流媒体与开发', name: 'Netflix', domain: 'www.netflix.com', url: 'https://www.netflix.com/favicon.ico', expectDirect: false },
+      { cat: '流媒体与开发', name: 'GitHub', domain: 'github.com', url: 'https://github.com/favicon.ico', expectDirect: false },
+      { cat: '流媒体与开发', name: 'Cloudflare', domain: 'www.cloudflare.com', url: 'https://www.cloudflare.com/favicon.ico', expectDirect: false }
+    ];
+
+    async function runEgress() {
+      var box = document.getElementById('radar-egress');
+      if (!box) return;
+      box.innerHTML = '<div class="wis-muted" style="grid-column:1/-1;font-size:12px">并发探测 ROS 多线与代理出口中…</div>';
+      try {
+        var r = await api('/diag/egress');
+        var list = (r && r.egress) || [];
+        var shortMap = {
+          cn_cmcc: '移动目标', cn_cu: '联通目标', cn_ct: '电信目标', cn_other: '其他目标',
+          cn_ipip: '国内直连', proxy_default: '代理 (CF)', ai_chatgpt: 'ChatGPT', ai_claude: 'Claude'
+        };
+        box.innerHTML = list.map(function (it) {
+          var isCN = it.mode === 'direct';
+          var title = shortMap[it.id] || it.label;
+          var dot = '<span class="wis-dot' + (it.ok ? '' : ' bad') + '" style="flex:none"></span>';
+          var tag = it.colo ? '<span class="wis-pill ' + (isCN ? 'ok' : 'acc') + ' wis-mono" style="font-size:10px;padding:1px 6px;flex:none">' + esc(it.colo) + '</span>' : (it.loc ? '<span class="wis-pill wis-mono" style="font-size:10px;padding:1px 6px;flex:none">' + esc(it.loc) + '</span>' : '');
+          var tip = [it.label, it.ip, it.isp, it.loc, it.colo, it.error].filter(Boolean).join(' · ');
+          return '<div class="rd-eg-card ' + (isCN ? 'is-cn' : 'is-prx') + '" title="' + esc(tip) + '">' +
+            '<div class="rd-eg-hd"><span class="rd-eg-t">' + dot + esc(title) + '</span>' + tag + '</div>' +
+            '<div class="rd-eg-ip wis-mono">' + esc(it.ip || it.error || '--') + '</div>' +
+            '<div class="rd-eg-ft"><span class="wis-mono">' + (it.latency_ms || 0) + 'ms</span><span class="wis-mono">' + esc(it.loc || '') + '</span></div>' +
+          '</div>';
+        }).join('');
+      } catch (e) { box.innerHTML = '<div class="wis-muted" style="grid-column:1/-1;color:var(--w-bad)">出口探测失败：' + esc(e.message) + '</div>'; }
+    }
+
+    async function runUnlock() {
+      var box = document.getElementById('radar-unlock');
+      var ts = document.getElementById('radar-unlock-ts');
+      if (!box) return;
+      box.innerHTML = '<div class="wis-muted" style="font-size:12px">正在经代理并发真测 16 项服务响应体…</div>';
+      try {
+        var r = await api('/diag/unlock');
+        if (ts) ts.textContent = '更新 ' + (r.checked_at || '--');
+        var items = (r && r.items) || [];
+        var stMap = {
+          unlocked: ['ok', '已解锁'],
+          originals_only: ['warn', '仅自制剧'],
+          blocked: ['bad', '受限'],
+          error: ['bad', '异常']
+        };
+        var groups = [
+          { key: 'ai', title: '🤖 AI 服务' },
+          { key: 'video', title: '🎬 国际流媒体与音乐' },
+          { key: 'local', title: '🌏 港台日区域流媒体' },
+          { key: 'social', title: '🌐 社交、开发与核心规则集' }
+        ];
+        var html = '';
+        groups.forEach(function (g) {
+          var sub = [];
+          items.forEach(function (it, idx) { if (it.category === g.key) sub.push({ it: it, idx: idx }); });
+          if (!sub.length) return;
+          var okCnt = sub.filter(function (x) { return x.it.status === 'unlocked'; }).length;
+          html += '<div class="rd-sec-hd"><span>' + g.title + '</span><span class="wis-muted wis-mono" style="font-weight:500">' + okCnt + ' / ' + sub.length + ' 已解锁</span></div>';
+          html += '<div class="rd-un-grid">' + sub.map(function (entry) {
+            var it = entry.it, idx = entry.idx;
+            var st = stMap[it.status] || ['', it.status];
+            var meta = [it.region, it.colo, it.latency_ms ? (it.latency_ms + 'ms') : ''].filter(Boolean).join('·');
+            var tip = [it.name, it.rule_key ? ('规则集: ' + it.rule_key) : '', it.detail, it.rule_target ? ('当前策略: ' + it.rule_target) : ''].filter(Boolean).join(' | ');
+            return '<div class="rd-un-card" title="' + esc(tip) + '">' +
+              '<div class="rd-un-top">' +
+                '<div class="rd-un-title"><b style="font-size:12px;white-space:nowrap">' + esc(it.name) + '</b>' + (it.rule_key ? '<span class="rd-un-key wis-mono">' + esc(it.rule_key) + '</span>' : '') + '</div>' +
+                '<span class="wis-pill ' + st[0] + '" style="flex:none;font-size:10px;padding:1px 6px">' + st[1] + '</span>' +
+              '</div>' +
+              '<div class="rd-un-bot">' +
+                (it.leaf_node ? '<button type="button" class="rd-pick-btn wis-mono" data-radar-pick="' + idx + '" title="点击切换「' + esc(it.rule_key || it.name) + '」分流规则"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">↳ ' + esc(it.leaf_node) + '</span><span>▾</span></button>' : '<span></span>') +
+                '<span class="rd-un-meta wis-mono">' + esc(meta) + '</span>' +
+              '</div>' +
+            '</div>';
+          }).join('') + '</div>';
+        });
+        box.innerHTML = html;
+        box.querySelectorAll('[data-radar-pick]').forEach(function (btn) {
+          btn.onclick = function () {
+            var item = items[Number(btn.getAttribute('data-radar-pick'))];
+            if (item) openRadarRuleSwitchModal(item);
+          };
+        });
+      } catch (e) { box.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">解锁检测失败：' + esc(e.message) + '</div>'; }
+    }
+
+    async function openRadarRuleSwitchModal(item) {
+      try {
+        var res = await Promise.all([api('/proxies'), api('/rules/managed')]);
+        var liveProxies = (res[0] && res[0].proxies) || {};
+        var managedItems = ((res[1] && res[1].items) || []).slice();
+        var presets = (res[1] && res[1].presets) || [];
+
+        var dynGroups = [];
+        ['🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点'].forEach(function (k) { if (liveProxies[k]) dynGroups.push(k); });
+        Object.keys(liveProxies).forEach(function (k) { if (isGroupType(liveProxies[k].type) && k !== 'GLOBAL' && k !== '🐟 漏网之鱼' && dynGroups.indexOf(k) === -1) dynGroups.push(k); });
+        var builtInSet = { DIRECT: true, REJECT: true, 'REJECT-DROP': true, COMPATIBLE: true, PASS: true, GLOBAL: true };
+        var dynNodes = Object.keys(liveProxies).filter(function (k) { var p = liveProxies[k]; return p && !isGroupType(p.type) && !builtInSet[k]; }).sort();
+
+        var curTarget = item.rule_target || '🚀 默认代理';
+        var optHtml =
+          '<optgroup label="策略组">' + dynGroups.map(function (g) { return '<option value="' + esc(g) + '" ' + (curTarget === g ? 'selected' : '') + '>' + esc(fmtTarget(g)) + '</option>'; }).join('') + '</optgroup>' +
+          '<optgroup label="基础动作"><option value="DIRECT" ' + (curTarget === 'DIRECT' ? 'selected' : '') + '>国内直连</option></optgroup>' +
+          '<optgroup label="指定单节点 (' + dynNodes.length + ')">' + dynNodes.map(function (n) {
+            var p = liveProxies[n] || {};
+            var ms = (Array.isArray(p.history) && p.history.length) ? Number(p.history[p.history.length - 1].delay || 0) : 0;
+            var extra = [p.type || '', ms > 0 ? (ms + 'ms') : ''].filter(Boolean).join(' · ');
+            return '<option value="' + esc(n) + '" ' + (curTarget === n ? 'selected' : '') + '>' + esc(n + (extra ? (' (' + extra + ')') : '')) + '</option>';
+          }).join('') + '</optgroup>';
+
+        var wrap = document.createElement('div');
+        wrap.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(8,12,24,.72);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:16px';
+        wrap.innerHTML =
+          '<div style="width:100%;max-width:380px;background:#111827;border:1px solid rgba(148,163,184,.28);border-radius:16px;padding:20px;color:#e5e7eb;box-shadow:0 24px 64px rgba(0,0,0,.55)">' +
+            '<div style="font-size:15px;font-weight:700;margin-bottom:6px">切换「' + esc(item.name) + '」出口</div>' +
+            '<div style="font-size:12px;color:#94a3b8;margin-bottom:14px">将自动更新（或新增启用）对应分流规则并热重载内核，保存后自动重测解锁状态。</div>' +
+            '<select id="radar-sw-sel" class="wis-sel" style="width:100%;margin-bottom:14px">' + optHtml + '</select>' +
+            '<div style="display:flex;gap:8px;justify-content:flex-end">' +
+              '<button type="button" id="radar-sw-cancel" class="wis-btn sm">取消</button>' +
+              '<button type="button" id="radar-sw-ok" class="wis-btn sm pri">同步到分流规则并重测</button>' +
+            '</div>' +
+          '</div>';
+        document.body.appendChild(wrap);
+        function close() { if (wrap.parentNode) wrap.parentNode.removeChild(wrap); }
+        document.getElementById('radar-sw-cancel').onclick = close;
+        wrap.onclick = function (e) { if (e.target === wrap) close(); };
+        document.getElementById('radar-sw-ok').onclick = async function () {
+          var newTgt = document.getElementById('radar-sw-sel').value;
+          var btn = document.getElementById('radar-sw-ok');
+          btn.disabled = true; btn.textContent = '同步生效中…';
+          try {
+            var rid = item.rule_id || item.id;
+            var found = false;
+            for (var i = 0; i < managedItems.length; i++) {
+              if (managedItems[i].id === rid || (item.domain && managedItems[i].key === ('DOMAIN-SUFFIX,' + item.domain))) {
+                managedItems[i].target = newTgt;
+                managedItems[i].enabled = true;
+                found = true;
+                break;
+              }
+            }
+            if (!found) {
+              var preset = presets.find(function (p) { return p.id === rid; });
+              var newItem = preset ? Object.assign({}, preset, { target: newTgt, enabled: true }) : {
+                id: 'radar-' + item.id,
+                name: '🎯 ' + item.name,
+                kind: 'custom',
+                key: 'DOMAIN-SUFFIX,' + (item.domain || (item.id + '.com')),
+                target: newTgt,
+                enabled: true,
+                desc: '由分流雷达一键创建的专属分流规则'
+              };
+              var insIdx = managedItems.findIndex(function (x) { return x.key === 'mrs-gfw' || x.key === 'mrs-non-cn'; });
+              if (insIdx >= 0) managedItems.splice(insIdx, 0, newItem);
+              else managedItems.push(newItem);
+            }
+            await api('/rules/managed', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: managedItems }) });
+            managedRulesDraft = null;
+            toast('已将「' + item.name + '」同步至 ' + newTgt + '，正在重测…');
+            close();
+            runUnlock();
+          } catch (e) {
+            toast('同步失败：' + e.message, true);
+            btn.disabled = false; btn.textContent = '同步到分流规则并重测';
+          }
+        };
+      } catch (e) { toast('读取规则失败：' + e.message, true); }
+    }
+
+    async function runMatrix() {
+      var box = document.getElementById('radar-matrix');
+      if (!box) return;
+      var cats = ['国内直连', 'AI 与核心', '流媒体与开发'];
+      var catSamples = { '国内直连': [], 'AI 与核心': [], '流媒体与开发': [] };
+      box.innerHTML = cats.map(function (c, ci) {
+        var rows = [];
+        RADAR_SITES.forEach(function (s, i) { if (s.cat === c) rows.push({ s: s, i: i }); });
+        return '<div class="rd-mx-col">' +
+          '<div class="rd-mx-col-hd"><span class="rd-mx-col-t">' + esc(c) + '</span><span class="rd-mx-col-avg wis-mono" id="radar-cavg-' + ci + '">预热测速中…</span></div>' +
+          rows.map(function (r) {
+            return '<div class="rd-mx-row" id="radar-row-' + r.i + '" title="' + esc(r.s.domain) + '">' +
+              '<span class="rd-mx-name">' + esc(r.s.name) + '</span>' +
+              '<div class="rd-track"><div class="rd-track-fill" id="radar-fill-' + r.i + '"></div><div class="rd-track-dot" id="radar-dot-' + r.i + '"></div></div>' +
+              '<span class="rd-mx-ms wis-mono" id="radar-ms-' + r.i + '" style="color:var(--w-muted)">预热</span>' +
+              '<span class="wis-pill wis-mono rd-mx-rt" id="radar-rt-' + r.i + '">…</span>' +
+            '</div>';
+          }).join('') +
+        '</div>';
+      }).join('');
+
+      function probeOnce(url, timeoutMs) {
+        return new Promise(function (resolve, reject) {
+          var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          var timer = setTimeout(function () { if (ctrl) ctrl.abort(); reject(new Error('timeout')); }, timeoutMs || 4500);
+          var t0 = performance.now();
+          fetch(url + (url.indexOf('?') >= 0 ? '&' : '?') + '_t=' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), {
+            mode: 'no-cors', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined
+          }).then(function () {
+            clearTimeout(timer);
+            resolve(Math.round(performance.now() - t0));
+          }).catch(function (err) {
+            clearTimeout(timer);
+            reject(err);
+          });
+        });
+      }
+
+      // Two-stage probe: 1 warm-up (TLS/DNS handshake, excluded) + 2 steady RTT probes (take min)
+      RADAR_SITES.forEach(function (s, i) {
+        (async function () {
+          var el = document.getElementById('radar-ms-' + i);
+          var fill = document.getElementById('radar-fill-' + i);
+          var dot = document.getElementById('radar-dot-' + i);
+          var rowEl = document.getElementById('radar-row-' + i);
+          try {
+            var coldMs = await probeOnce(s.url, 4500);
+            if (el) el.textContent = '测速…';
+            await new Promise(function (res) { setTimeout(res, 60); });
+            var m1 = await probeOnce(s.url, 4000);
+            var m2 = m1;
+            try { m2 = await probeOnce(s.url, 4000); } catch (e) {}
+            var ms = Math.min(m1, m2);
+            var col = ms < 100 ? '#34d399' : (ms < 240 ? '#fbbf24' : '#f87171');
+            var pct = Math.max(6, Math.min(100, Math.round((ms / 320) * 100)));
+            if (el) { el.textContent = ms + 'ms'; el.style.color = col; }
+            if (fill) { fill.style.width = pct + '%'; fill.style.background = col; }
+            if (dot) { dot.style.left = pct + '%'; dot.style.background = col; dot.style.boxShadow = '0 0 8px ' + col; dot.style.opacity = '1'; }
+            if (rowEl) rowEl.title = s.domain + ' · 稳态 RTT ' + ms + 'ms（冷建连 ' + coldMs + 'ms）';
+            catSamples[s.cat].push(ms);
+            var ci = cats.indexOf(s.cat);
+            var avgEl = document.getElementById('radar-cavg-' + ci);
+            if (avgEl && catSamples[s.cat].length) {
+              var sum = catSamples[s.cat].reduce(function (a, b) { return a + b; }, 0);
+              var avg = Math.round(sum / catSamples[s.cat].length);
+              avgEl.textContent = '均值 ' + avg + 'ms';
+              avgEl.style.color = avg < 100 ? '#34d399' : (avg < 240 ? '#fbbf24' : '#f87171');
+            }
+          } catch (e) {
+            if (el) { el.textContent = '超时'; el.style.color = '#f87171'; }
+          }
+        })();
+      });
+
+      try {
+        var doms = RADAR_SITES.map(function (s) { return s.domain; }).join(',');
+        var r = await api('/diag/inspect?domains=' + encodeURIComponent(doms));
+        ((r && r.items) || []).forEach(function (it, i) {
+          var rt = document.getElementById('radar-rt-' + i);
+          var site = RADAR_SITES[i];
+          if (!rt || !site) return;
+          var anom = '';
+          if (site.expectDirect && it.is_fakeip) anom = '⚠️ 误走代理';
+          else if (!site.expectDirect && !it.is_fakeip && it.leaf_node === 'DIRECT') anom = '⚠️ 漏分流';
+          if (anom) {
+            rt.className = 'wis-pill bad';
+            rt.textContent = anom;
+          } else {
+            rt.className = it.leaf_node === 'DIRECT' ? 'wis-pill ok wis-mono' : 'wis-pill acc wis-mono';
+            rt.textContent = it.leaf_node || it.rule || '--';
+          }
+          rt.title = 'DNS: ' + (it.dns_verdict || '') + ' | 规则: ' + (it.rule || '');
+        });
+      } catch (e) {}
+    }
+
+    function runAll() { runEgress(); runUnlock(); runMatrix(); }
+    var btnAll = document.getElementById('radar-run-all');
+    if (btnAll) btnAll.onclick = runAll;
+    var btnPing = document.getElementById('radar-ping-btn');
+    if (btnPing) btnPing.onclick = runMatrix;
+    runAll();
+  }
+
+  /* ==========================================================================
+   * 12.5 Panel Auth Guard & Security Lock Modal
+   * ========================================================================== */
+  var authOverlayOpen = false;
+  function showAuthModal(mode, username) {
+    if (authOverlayOpen) return;
+    authOverlayOpen = true;
+    var wrap = document.createElement('div');
+    wrap.id = 'ldm-auth-overlay';
+    wrap.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(8,12,24,.78);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;padding:16px';
+    var isLogin = mode === 'login';
+    var isManage = mode === 'manage';
+    wrap.innerHTML =
+      '<div style="width:100%;max-width:360px;background:#111827;border:1px solid rgba(148,163,184,.25);border-radius:16px;padding:24px;color:#e5e7eb;box-shadow:0 24px 64px rgba(0,0,0,.55);font-family:inherit">' +
+        '<div style="font-size:17px;font-weight:700;margin-bottom:6px">' + (isLogin ? '🔐 登录 m@m 网关面板' : (isManage ? '🔒 面板安全锁设置' : '🛡️ 开启面板登录保护')) + '</div>' +
+        '<div style="font-size:12px;color:#94a3b8;margin-bottom:16px">' + (isLogin ? '请输入管理员账号与密码以访问管理接口' : '开启后所有管理 API、凭据与升级入口均需登录验证') + '</div>' +
+        '<div style="display:flex;flex-direction:column;gap:10px">' +
+          '<input id="ldm-auth-u" class="wis-inp" placeholder="用户名" value="' + esc(username || 'admin') + '" />' +
+          (isManage ? '<input id="ldm-auth-old" class="wis-inp" type="password" placeholder="原密码（改密时填写）" />' : '') +
+          '<input id="ldm-auth-p" class="wis-inp" type="password" placeholder="' + (isLogin ? '密码' : '设置新密码（至少 6 位）') + '" />' +
+          '<div id="ldm-auth-err" style="font-size:12px;color:#f87171;min-height:16px"></div>' +
+          '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">' +
+            (!isLogin ? '<button type="button" id="ldm-auth-cancel" class="wis-btn sm">取消</button>' : '') +
+            (isManage ? '<button type="button" id="ldm-auth-logout" class="wis-btn sm">退出登录</button>' : '') +
+            '<button type="button" id="ldm-auth-ok" class="wis-btn sm pri">' + (isLogin ? '登录' : '保存并启用') + '</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(wrap);
+    function close() { authOverlayOpen = false; if (wrap.parentNode) wrap.parentNode.removeChild(wrap); }
+    var cBtn = document.getElementById('ldm-auth-cancel');
+    if (cBtn) cBtn.onclick = close;
+    var loBtn = document.getElementById('ldm-auth-logout');
+    if (loBtn) loBtn.onclick = async function () {
+      await fetch('/api/mam/auth/logout', { method: 'POST' });
+      location.reload();
+    };
+    async function submit() {
+      var u = (document.getElementById('ldm-auth-u').value || 'admin').trim();
+      var p = document.getElementById('ldm-auth-p').value || '';
+      var oldEl = document.getElementById('ldm-auth-old');
+      var errEl = document.getElementById('ldm-auth-err');
+      errEl.textContent = '';
+      var ep = isLogin ? '/api/mam/auth/login' : '/api/mam/auth/setup';
+      var payload = isLogin ? { username: u, password: p } : { username: u, password: p, old_password: oldEl ? oldEl.value : '' };
+      try {
+        var r = await fetch(ep, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        var j = await r.json();
+        if (!r.ok || !j.ok) { errEl.textContent = j.error || '操作失败'; return; }
+        close();
+        location.reload();
+      } catch (e) { errEl.textContent = e.message || '网络错误'; }
+    }
+    document.getElementById('ldm-auth-ok').onclick = submit;
+    document.getElementById('ldm-auth-p').onkeydown = function (e) { if (e.key === 'Enter') submit(); };
+    setTimeout(function () { var el = document.getElementById('ldm-auth-p'); if (el) el.focus(); }, 30);
+  }
+
+  function initPanelAuthGuard() {
+    var origFetch = window.fetch;
+    if (origFetch && !window.__LDM_AUTH_PATCHED__) {
+      window.__LDM_AUTH_PATCHED__ = true;
+      window.fetch = function () {
+        return origFetch.apply(this, arguments).then(function (resp) {
+          if (resp && resp.status === 401) {
+            var u = (typeof arguments[0] === 'string') ? arguments[0] : (arguments[0] && arguments[0].url || '');
+            if (u.indexOf('/api/mam/auth/') === -1 && (u.indexOf('/api/mam/') >= 0 || u.indexOf('/api/v1/') >= 0)) {
+              showAuthModal('login', 'admin');
+            }
+          }
+          return resp;
+        });
+      };
+    }
+    fetch('/api/mam/auth/status').then(function (r) { return r.json(); }).then(function (st) {
+      if (!st || !st.ok) return;
+      if (st.enabled && !st.logged_in) {
+        showAuthModal('login', st.username);
+        return;
+      }
+      if (!document.getElementById('ldm-auth-pill')) {
+        var btn = document.createElement('button');
+        btn.id = 'ldm-auth-pill';
+        btn.type = 'button';
+        btn.className = 'wis-btn sm';
+        btn.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:9990;opacity:.88;backdrop-filter:blur(8px);border-radius:999px;font-size:11.5px;' + (st.enabled ? 'border-color:rgba(52,211,153,.45);color:#34d399' : 'border-color:rgba(251,191,36,.5);color:#fbbf24');
+        btn.textContent = st.enabled ? '🔒 面板已加锁' : '🔓 未设密码（点击加锁）';
+        btn.onclick = function () { showAuthModal(st.enabled ? 'manage' : 'setup', st.username); };
+        document.body.appendChild(btn);
+      }
+    }).catch(function () {});
+  }
+
+
+  /* ==========================================================================
+   * 12.8 MosDNS v5 Native Control Pages (100% Open-Source Replacement for LocalDNS)
+   * ========================================================================== */
+  function humanizeMosDNSError(errRaw) {
+    var s = String(errRaw || '').trim();
+    if (!s) return '';
+    if (/429|too many requests/i.test(s)) {
+      return '上游 DoH 被限流 (HTTP 429) 【可能原因：公共 DoH 免费版单 IP 并发过高，建议在「DNS → 上游与状态」同时开启阿里 223 / 腾讯 119 UDP 分流】';
+    }
+    if (/i\/o timeout|context deadline exceeded|timeout/i.test(s)) {
+      return '上游响应超时 【可能原因：公共上游偶发抖动、走代理的 DoH 节点延迟偏高或丢包（MosDNS 会并发问备用上游兜底）】';
+    }
+    if (/connection refused/i.test(s)) {
+      return '上游端口拒绝连接 【可能原因：代理内核未就绪、SOCKS5 端口未监听，或上游服务器维护】';
+    }
+    if (/connection reset|broken pipe|\bEOF\b/i.test(s)) {
+      return '上游长连接被重置 【可能原因：DoH/DoT 空闲长连接被远端回收（偶发属正常，MosDNS 会自动重建重试）或代理节点瞬断】';
+    }
+    if (/tls:|x509:|handshake/i.test(s)) {
+      return 'TLS 握手或证书失败 【可能原因：链路干扰、代理节点异常，或网关系统时间不准】';
+    }
+    if (/socks5/i.test(s)) {
+      return '代理隧道转发失败 【可能原因：代理内核正在重载，或上游绑定的国家/节点当前不可用】';
+    }
+    if (/no such host|server misbehaving/i.test(s)) {
+      return '无法解析上游域名 【可能原因：加密 DNS 引导地址不可达，建议检查 Bootstrap IP】';
+    }
+    // 剥离任何 HTML 标签源码
+    var clean = s.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    return clean.length > 120 ? clean.slice(0, 120) + '…' : clean;
+  }
+
+  function parseMosDNSLogLine(raw) {
+    var line = String(raw || '').trim();
+    if (!line) return null;
+    var timeStr = '--:--:--', level = 'INFO', detail = '', meaning = '';
+    var mTime = line.match(/(\d{2}:\d{2}:\d{2})/);
+    if (mTime) timeStr = mTime[1];
+    if (/\bERROR\b|\berr\b/i.test(line)) level = 'ERROR';
+    else if (/\bWARN\b/i.test(line)) level = 'WARN';
+    else if (/\bDEBUG\b/i.test(line)) level = 'DEBUG';
+
+    // 提取 MosDNS 末尾 JSON 元数据
+    var jObj = null;
+    var jStart = line.indexOf('{');
+    if (jStart >= 0 && line.lastIndexOf('}') > jStart) {
+      try { jObj = JSON.parse(line.slice(jStart, line.lastIndexOf('}') + 1)); } catch (_) {}
+    }
+
+    var pluginTagCN = {
+      geosite_cn: '国内直连域名集',
+      geosite_non_cn: '海外代理域名集',
+      apple_cn: '苹果国内直连库',
+      microsoft_cn: '微软国内直连库',
+      google_cn: 'Google 国内直连库',
+      ad_block: 'DNS 广告拦截库',
+      pcdn_domains: 'PCDN 屏蔽名单',
+      learned_cn: '自学习国内直连库',
+      geoip_cn: '国内 IP 地址段库',
+      direct_domains: '自定义强制直连名单',
+      proxy_domains: '自定义强制代理名单',
+      realip_domains: '强制境外真实 IP 名单',
+      block_domains: '自定义屏蔽名单',
+      custom_hosts: '自定义 Hosts 映射',
+      lazy_cache: 'DNS 高速缓存（乐观缓存）',
+      forward_local: '国内直连上游转发器',
+      forward_remote: '境外加密上游转发器',
+      forward_fakeip: 'Fake-IP 虚 IP 转发器',
+      query_local: '国内直连解析管线',
+      query_foreign: '境外代理解析管线',
+      query_remote_realip: '境外真实 IP 解析管线',
+      query_fallback: '未知域名兜底分流管线',
+      main_sequence: '主解析调度管线',
+      udp_server: 'UDP 53 端口监听模块',
+      tcp_server: 'TCP 53 端口监听模块'
+    };
+    var pluginTypeCN = {
+      domain_set: '域名规则集',
+      ip_set: 'IP 地址集',
+      cache: '内存缓存',
+      forward: '上游转发器',
+      sequence: '分流管线',
+      hosts: '静态 Hosts',
+      udp_server: 'UDP 服务',
+      tcp_server: 'TCP 服务'
+    };
+
+    if (/main config loaded/i.test(line)) {
+      meaning = '主配置加载成功';
+      detail = '已读取配置文件 ' + ((jObj && jObj.file) || '/etc/mosdns/config.yaml');
+    } else if (/starting shutdown sequences/i.test(line)) {
+      meaning = '开始安全关闭服务';
+      detail = '正在依次关闭各模块并保存热缓存';
+    } else if (/closing plugin/i.test(line)) {
+      meaning = '关闭模块';
+      var ctg = (jObj && jObj.tag) || '';
+      detail = pluginTagCN[ctg] || (ctg.indexOf('custom_rs_') === 0 ? ('自定义规则集 ' + ctg.slice(10)) : ctg);
+    } else if (/all plugins were closed/i.test(line)) {
+      meaning = '全部模块已关闭';
+      detail = '旧进程资源已安全释放';
+    } else if (/cache dumped/i.test(line)) {
+      meaning = '热缓存已落盘保存';
+      detail = '已将 ' + ((jObj && jObj.entries != null) ? jObj.entries : '') + ' 条热缓存写入磁盘，重启后自动恢复';
+    } else if (/cache loaded|loaded.*cache/i.test(line)) {
+      meaning = '已加载历史热缓存';
+      detail = (jObj && jObj.entries != null) ? ('已从磁盘恢复 ' + jObj.entries + ' 条热缓存') : '已从磁盘恢复历史缓存';
+    } else if (/Consumed .* CPU time/i.test(line)) {
+      var cpuM = line.match(/Consumed\s+([\d.]+s)/i);
+      meaning = '服务阶段运行统计';
+      detail = '上一运行周期累计占用处理器时间 ' + (cpuM ? cpuM[1] : '');
+    } else if (/all plugins are loaded/i.test(line)) {
+      meaning = '全部模块加载完成';
+      detail = '所有规则集、缓存与上游模块已就绪，开始提供 DNS 服务';
+    } else if (/udp server started/i.test(line)) {
+      meaning = 'UDP 监听服务已启动';
+      detail = '已在 ' + ((jObj && jObj.addr) || ':53') + ' (UDP) 开始接收局域网 DNS 请求';
+    } else if (/tcp server started/i.test(line)) {
+      meaning = 'TCP 监听服务已启动';
+      detail = '已在 ' + ((jObj && jObj.addr) || ':53') + ' (TCP) 开始接收局域网 DNS 请求';
+    } else if (/starting api http server/i.test(line)) {
+      meaning = '控制与指标接口已启动';
+      detail = '监听本地管理地址 ' + ((jObj && jObj.addr) || '127.0.0.1:9099');
+    } else if (/loading plugin/i.test(line)) {
+      meaning = '加载模块';
+      var tg = (jObj && jObj.tag) || '';
+      var tp = (jObj && jObj.type) || '';
+      var tgCN = pluginTagCN[tg] || (tg.indexOf('custom_rs_') === 0 ? ('自定义规则集 ' + tg.slice(10)) : tg);
+      var tpCN = pluginTypeCN[tp] || tp;
+      detail = tgCN + (tpCN ? ('（' + tpCN + '）') : '');
+    } else if (/signal received/i.test(line)) {
+      meaning = '收到重启或停止信号';
+      detail = '正在平滑重载配置';
+    } else if (/use of closed network connection/i.test(line)) {
+      level = 'WARN';
+      meaning = '重载期间旧端口关闭（正常现象）';
+      detail = '服务重启切换监听端口时产生的常规提示，非故障';
+    } else if (/Started mosdns\.service|Stopped mosdns\.service|Stopping mosdns\.service|Deactivated successfully/i.test(line)) {
+      meaning = /Started/i.test(line) ? 'DNS 服务启动完成' : 'DNS 服务停止/准备重启';
+      detail = '系统服务管理器状态变更';
+    } else if (/learn_cn/i.test(line)) {
+      meaning = '自学习收录国内域名';
+      var qL = (jObj && (jObj.query || jObj.qname)) ? String(jObj.query || jObj.qname) : '';
+      detail = (qL ? ('命中国内 IP：' + qL + ' → ') : '') + '已自动收录至自学习国内直连库';
+    } else if (/429|too many requests/i.test(line)) {
+      level = 'WARN';
+      meaning = '上游 DoH 触发限流 (HTTP 429)';
+      var q429 = jObj && (jObj.question || jObj.qname || jObj.domain || jObj.query);
+      detail = (q429 ? ('域名 ' + String(q429) + ' · ') : '') + humanizeMosDNSError(line);
+    } else if (jObj && (jObj.question || jObj.qname || jObj.domain || jObj.query)) {
+      var q = jObj.question || jObj.qname || jObj.domain || jObj.query;
+      if (Array.isArray(q)) q = q.join(', ');
+      meaning = jObj.error ? '域名解析失败' : '实时 DNS 查询记录';
+      var parts = ['域名: ' + String(q)];
+      if (jObj.client || jObj.remote_addr) parts.push('来源: ' + (jObj.client || jObj.remote_addr));
+      if (jObj.elapsed) parts.push('耗时: ' + jObj.elapsed);
+      if (jObj.resp || jObj.answer) parts.push('应答: ' + String(jObj.resp || jObj.answer));
+      if (jObj.error) parts.push('原因: ' + humanizeMosDNSError(jObj.error));
+      detail = parts.join(' · ');
+    } else if (/cache.*dump|dumped/i.test(line)) {
+      meaning = 'DNS 缓存落盘保存';
+      detail = '热缓存已持久化至磁盘';
+    } else if (/forward.*err|timeout|i\/o timeout|bad http status|connection refused|socks5/i.test(line)) {
+      meaning = '上游查询异常';
+      detail = humanizeMosDNSError((jObj && jObj.error) ? jObj.error : line);
+    } else {
+      meaning = level === 'ERROR' ? '运行异常' : (level === 'WARN' ? '运行提醒' : '运行日志');
+      var body = line.replace(/^.*mosdns\[\d+\]:\s*/, '').replace(/^\d{4}-\d{2}-\d{2}T\S+\s+(INFO|WARN|ERROR|DEBUG)\s+/i, '');
+      detail = humanizeMosDNSError(body);
+    }
+    return { time: timeStr, level: level, meaning: meaning, detail: detail, raw: line };
+  }
+
+  var mosLogRawMode = false;
+  async function loadMosDNSLogsPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML = '<div class="wis-card"><div class="wis-sub">正在加载 MosDNS v5 运行指标与日志...</div></div>';
+    try {
+      var res = await Promise.all([api('/dns/status'), api('/logs?unit=mosdns&lines=120'), api('/dns/debug-capture').catch(function () { return { active: false }; })]);
+      var st = res[0] || {}, lg = res[1] || {}, cap = res[2] || {}, m = st.metrics || {};
+      var cfg = st.config || {};
+      var rawLines = String(lg.logs || '').split('\n').filter(function (s) { return s.trim(); });
+      var parsed = rawLines.map(parseMosDNSLogLine).filter(Boolean).reverse();
+      var lvlPill = function (lv) {
+        if (lv === 'ERROR') return '<span class="wis-pill bad">错误</span>';
+        if (lv === 'WARN') return '<span class="wis-pill warn">提醒</span>';
+        if (lv === 'DEBUG') return '<span class="wis-pill acc">抓包</span>';
+        return '<span class="wis-pill ok">信息</span>';
+      };
+      var logContentHtml = mosLogRawMode
+        ? ('<pre class="wis-mono" style="margin:0;padding:12px;border-radius:10px;background:var(--w-fill);font-size:12px;max-height:460px;overflow:auto;white-space:pre-wrap">' + esc(lg.logs || '暂无日志') + '</pre>')
+        : ('<div style="overflow-x:auto;max-height:460px;overflow-y:auto"><table class="wis-tbl"><thead><tr><th style="width:76px">时间</th><th style="width:66px">级别</th><th style="width:210px">中文解读</th><th>详情</th></tr></thead><tbody>' +
+            (parsed.length ? parsed.map(function (it) {
+              return '<tr>' +
+                '<td class="wis-mono" style="font-size:12px;white-space:nowrap">' + esc(it.time) + '</td>' +
+                '<td>' + lvlPill(it.level) + '</td>' +
+                '<td style="font-weight:500">' + esc(it.meaning) + '</td>' +
+                '<td class="wis-muted" style="font-size:12px;word-break:break-all">' + esc(it.detail) + '</td>' +
+              '</tr>';
+            }).join('') : '<tr><td colspan="4" class="wis-muted" style="text-align:center;padding:24px">暂无日志（日常为 warn 静默高性能模式，需要查看逐条域名请求请点右上角「开启 60 秒实时抓包」）</td></tr>') +
+          '</tbody></table></div>');
+
+      root.innerHTML =
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:14px">' +
+          '<div class="wis-card"><div class="wis-sub">DNS 引擎状态</div><div class="wis-kpi-val">' + (st.active ? '运行中' : '已停止') + '</div><div class="wis-sub wis-mono">' + esc(st.version || 'v5') + ' · ' + esc(st.listen || ':53') + '</div></div>' +
+          '<div class="wis-card"><div class="wis-sub">累计解析 / 失败</div><div class="wis-kpi-val wis-mono">' + Number(m.query_total || 0).toLocaleString() + '</div><div class="wis-sub">失败 ' + (m.err_total || 0) + ' 次 · 协程 ' + (m.goroutines || 0) + '</div></div>' +
+          '<div class="wis-card"><div class="wis-sub">缓存命中率</div><div class="wis-kpi-val wis-mono">' + (cfg.cache_enabled ? (Number(m.cache_hit_rate || 0).toFixed(1) + '%') : '已关闭') + '</div><div class="wis-sub">已缓存 ' + (m.cache_size || 0) + ' 条（普通 ' + (m.cache_hit || 0) + ' · 乐观 ' + (m.cache_lazy_hit || 0) + '）</div></div>' +
+          '<div class="wis-card"><div class="wis-sub">内存占用</div><div class="wis-kpi-val wis-mono">' + (m.mem_alloc_mb || 0) + ' MB</div><div class="wis-sub">模式：' + (st.mode === 'realip' ? '真实 IP 零泄漏' : (st.mode === 'realip-geoip' ? '真实 IP 智能分流' : '虚拟 IP 极速')) + '</div></div>' +
+        '</div>' +
+        '<div class="wis-card" style="margin-bottom:14px">' +
+          '<div class="wis-row" style="justify-content:space-between;margin-bottom:10px"><div><div class="wis-h3">域名解析拨测 (:53)</div><div class="wis-sub">输入任意域名，直测当前网关 DNS 解析延迟与结果</div></div></div>' +
+          '<div class="wis-row" style="gap:8px;margin-bottom:10px">' +
+            '<input id="mos-log-dom" class="wis-inp" style="flex:1;min-width:180px;box-sizing:border-box" value="www.google.com" placeholder="输入域名，例如 www.google.com 或 cn.bing.com">' +
+            '<select id="mos-log-qt" class="wis-inp" style="width:120px;flex:0 0 120px"><option value="A">A (IPv4)</option><option value="AAAA">AAAA (IPv6)</option></select>' +
+            '<button class="wis-btn sm pri" id="mos-log-run">拨测</button>' +
+          '</div>' +
+          '<div id="mos-log-res" style="padding:10px 14px;border-radius:10px;background:var(--w-fill);font-size:13px;color:var(--w-muted)">点击「拨测」查看实时解析延迟与返回 IP</div>' +
+        '</div>' +
+        '<div class="wis-card">' +
+          '<div class="wis-row" style="justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:8px">' +
+            '<div><div class="wis-h3">DNS 实时日志' + (cap.active ? ' <span class="wis-pill warn">抓包中 · 剩余 ' + (cap.remaining_sec || 0) + 's</span>' : '') + '</div><div class="wis-sub">日常仅记录配置加载与告警以保持 11 万 QPS；排障时可临时开启 60 秒逐条抓包（到期自动关闭）</div></div>' +
+            '<div class="wis-row" style="gap:6px">' +
+              '<button class="wis-btn sm" id="mos-log-mode">' + (mosLogRawMode ? '切换中文解读' : '查看原始日志') + '</button>' +
+              (cap.active ? '' : '<input id="mos-cap-sec" class="wis-inp wis-mono" type="number" min="10" max="3600" value="60" style="width:74px;padding:4px 8px;box-sizing:border-box;text-align:center" title="自定义抓包时长（10~3600 秒）"><span class="wis-sub">秒</span>') +
+              '<button class="wis-btn sm ' + (cap.active ? 'danger' : 'pri') + '" id="mos-cap-btn">' + (cap.active ? '停止抓包' : '开启抓包') + '</button>' +
+              '<button class="wis-btn sm" id="mos-log-ref">刷新</button>' +
+            '</div>' +
+          '</div>' +
+          logContentHtml +
+        '</div>';
+      document.getElementById('mos-log-ref').onclick = loadMosDNSLogsPage;
+      document.getElementById('mos-log-mode').onclick = function () { mosLogRawMode = !mosLogRawMode; loadMosDNSLogsPage(); };
+      var capBtn = document.getElementById('mos-cap-btn');
+      if (capBtn) capBtn.onclick = async function () {
+        var secEl = document.getElementById('mos-cap-sec');
+        var sec = secEl ? (parseInt(secEl.value, 10) || 60) : 60;
+        if (sec < 10) sec = 10;
+        if (sec > 3600) sec = 3600;
+        try {
+          var r = await api('/dns/debug-capture', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enable: !cap.active, duration_sec: sec }) });
+          toast(r.message || '状态已更新');
+          loadMosDNSLogsPage();
+        } catch (e) { toast(e.message, true); }
+      };
+      document.getElementById('mos-log-run').onclick = async function () {
+        var dom = (document.getElementById('mos-log-dom').value || '').trim();
+        var qt = document.getElementById('mos-log-qt').value;
+        var out = document.getElementById('mos-log-res');
+        out.innerHTML = '正在拨测…';
+        try {
+          var r = await api('/dns/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ domain: dom, qtype: qt }) });
+          var ips = (r.ips && r.ips.length) ? r.ips.join(', ') : (r.error || '无记录');
+          var badge = r.ok ? (r.is_fakeip ? '<span class="wis-pill acc">Fake-IP 代理</span>' : '<span class="wis-pill ok">直连 / 真实 IP</span>') : '<span class="wis-pill bad">拦截或失败</span>';
+          out.innerHTML =
+            '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:10px">' +
+              '<div class="wis-row" style="gap:10px">' +
+                '<span style="font-size:18px;font-weight:700;color:var(--w-ok)" class="wis-mono">' + esc(r.latency_ms) + ' ms</span>' +
+                badge +
+                '<span class="wis-mono" style="color:var(--w-fg)">' + esc(r.domain) + ' (' + esc(r.qtype || qt) + ')</span>' +
+              '</div>' +
+              '<div class="wis-mono" style="color:var(--w-fg);font-size:12.5px">' + esc(ips) + '</div>' +
+            '</div>';
+        } catch (e) { out.innerHTML = '<span class="wis-pill bad">' + esc(e.message) + '</span>'; }
+      };
+    } catch (e) {
+      root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
+    }
+  }
+
+  var mosRuleKind = 'direct';
+  async function loadMosDNSRulesPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML = '<div class="wis-card"><div class="wis-sub">正在加载 MosDNS 规则与名单...</div></div>';
+    try {
+      var res = await Promise.all([api('/dns/status'), api('/dns/rules')]);
+      var st = res[0] || {}, rr = res[1] || {}, rs = st.rule_stats || {};
+      var cfg = JSON.parse(JSON.stringify(st.config || {}));
+      if (!cfg.rule_urls) cfg.rule_urls = {};
+      if (!Array.isArray(cfg.custom_rulesets)) cfg.custom_rulesets = [];
+      var defURLs = st.default_rule_urls || {};
+      var ruleSets = [
+        { key: 'enable_cn', stat: 'geosite_cn', title: '国内直连', tag: '直连加速', desc: '国内常见域名直接返回国内真实 IP，不绕行代理内核' },
+        { key: 'enable_apple_cn', stat: 'apple_cn', title: '苹果国内直连', tag: '直连加速', desc: 'AppStore、iCloud 及苹果国内 CDN 走本地直连' },
+        { key: 'enable_microsoft_cn', stat: 'microsoft_cn', title: '微软国内直连', tag: '直连加速', desc: 'Windows 更新、Office CDN、Bing 国内版直连' },
+        { key: 'enable_google_cn', stat: 'google_cn', title: 'Google 国内直连', tag: '直连加速', desc: 'Google 字体、下载镜像等国内节点资源直连' },
+        { key: 'enable_non_cn', stat: 'geosite_non_cn', title: '海外代理名单', tag: '交由代理', desc: '明确海外域名直接发 Fake-IP/境外 IP，交由代理分流' },
+        { key: 'enable_ad_block', stat: 'ad_block', title: 'DNS 广告拦截', tag: '源头拦截', desc: '命中开源广告/追踪库直接返回空域名（按需开启）' },
+        { key: 'enable_pcdn_block', stat: 'pcdn_domains', title: 'PCDN 屏蔽', tag: '源头拦截', desc: '拦截视频与网盘 PCDN 调度域名，防止偷跑上行带宽' },
+        { key: 'enable_auto_learn', stat: 'learned_cn', title: '国内域名自学习', tag: '智能学习', desc: 'Real-IP 智能分流查出国内 IP 的未知域名自动收录直连' }
+      ];
+      var actionLabels = { direct: '直连加速', proxy: '交由代理', realip: '境外真实IP', block: '源头拦截' };
+      var customCardsHtml = cfg.custom_rulesets.map(function (cr, idx) {
+        var sid = String(cr.id || '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+        var cnt = Number(rs['custom_' + sid] || 0).toLocaleString();
+        var tag = actionLabels[cr.action] || '交由代理';
+        return '<div class="wis-tile" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;padding:14px 16px">' +
+          '<div>' +
+            '<div class="wis-row" style="justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:6px">' +
+              '<span style="font-size:14px;font-weight:600;color:var(--w-fg)">' + esc(cr.name || cr.id) + '</span>' +
+              '<span class="wis-muted" style="font-size:12px;white-space:nowrap">' + cnt + ' 条</span>' +
+            '</div>' +
+            '<div class="wis-muted wis-mono" style="font-size:11.5px;line-height:1.45;word-break:break-all;margin-bottom:6px">' + esc(cr.url || '未设置链接') + '</div>' +
+          '</div>' +
+          '<div class="wis-row" style="justify-content:space-between;align-items:center;gap:6px">' +
+            '<span class="wis-pill ' + (cr.enabled ? 'ok' : '') + '">' + (cr.enabled ? '已启用' : '已关闭') + ' · ' + tag + '</span>' +
+            '<div class="wis-row" style="gap:6px">' +
+              '<button class="wis-btn sm mos-cr-upd" data-id="custom_' + esc(sid) + '" style="padding:3px 8px;font-size:11.5px">拉取</button>' +
+              '<button class="wis-btn sm danger mos-cr-del" data-idx="' + idx + '" style="padding:3px 8px;font-size:11.5px">删</button>' +
+              '<input type="checkbox" class="mos-cr-chk" data-idx="' + idx + '" ' + (cr.enabled ? 'checked' : '') + '>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+      var urlRowsHtml = [
+        ['geosite_cn', '国内直连 (geosite_cn)'],
+        ['apple_cn', '苹果国内 (apple_cn)'],
+        ['microsoft_cn', '微软国内 (microsoft_cn)'],
+        ['google_cn', 'Google 国内 (google_cn)'],
+        ['geosite_non_cn', '海外代理 (geosite_non_cn)'],
+        ['ad_block', '广告拦截 (ad_block)'],
+        ['geoip_cn', '国内 IP 段 (geoip_cn)']
+      ].map(function (u) {
+        return '<div style="display:grid;grid-template-columns:190px 1fr;gap:10px;align-items:center;margin-bottom:8px">' +
+          '<span class="wis-sub" style="font-size:12.5px">' + u[1] + '</span>' +
+          '<input class="wis-inp wis-mono mos-rurl-inp" data-k="' + u[0] + '" value="' + esc(cfg.rule_urls[u[0]] || '') + '" placeholder="默认：' + esc(defURLs[u[0]] || '') + '" style="width:100%;box-sizing:border-box;font-size:12px">' +
+        '</div>';
+      }).join('');
+      var tabs = [
+        ['direct', '强制直连 (' + (rs.direct_domains || 0) + ')'],
+        ['proxy', '强制代理 (' + (rs.proxy_domains || 0) + ')'],
+        ['realip', '强制境外真实 IP (' + (rs.realip_domains || 0) + ')'],
+        ['learned', '自学习国内 (' + (rs.learned_cn || 0) + ')'],
+        ['block', '自定义屏蔽 (' + (rs.block_domains || 0) + ')'],
+        ['pcdn', 'PCDN 名单 (' + (rs.pcdn_domains || 0) + ')'],
+        ['hosts', '自定义 Hosts (' + (rs.hosts || 0) + ')']
+      ];
+      var placeholders = {
+        direct: '每行一条，最高优先级直连（不进代理），例如：\ndomain:example.cn\nfull:api.example.com',
+        proxy: '每行一条，最高优先级走代理（覆盖上方直连规则，交由分流规则选节点），例如：\ndomain:openai.com\nfull:copilot.microsoft.com',
+        realip: '每行一条，Fake-IP 模式下也强制返回境外真实 IP，例如：\ndomain:stun.l.google.com',
+        learned: '由 Real-IP 智能分流自动学习收录的国内域名（每行一条 full:xxx），可随时手动删改或清空保存',
+        block: '每行一条，命中后返回 NXDOMAIN，例如：\ndomain:ads.example.com',
+        pcdn: '每行一条，命中后返回 NXDOMAIN 拦截 PCDN 调度，例如：\ndomain:szbdyd.com\ndomain:mcdn.bilivideo.cn',
+        hosts: '每行一条，Hosts 格式（域名 IP），例如：\nrouter.lan 192.168.0.1\nnas.home 192.168.0.10'
+      };
+      root.innerHTML =
+        '<div class="wis-card" style="margin-bottom:14px">' +
+          '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">' +
+            '<div><div class="wis-h3">DNS 规则集与自定义远程名单</div><div class="wis-sub">离线 CN IP 段 ' + Number(rs.geoip_cn || 0).toLocaleString() + ' 条 · 关闭的规则集不加载进内存以保持高吞吐</div></div>' +
+            '<div class="wis-row" style="gap:8px;flex-wrap:wrap">' +
+              '<button class="wis-btn sm" id="mos-add-cr-tog">＋ 添加自定义规则</button>' +
+              '<button class="wis-btn sm" id="mos-urls-tog">自定义规则链接</button>' +
+              '<button class="wis-btn sm" id="mos-geo-upd">在线更新全部规则集</button>' +
+              '<button class="wis-btn sm pri" id="mos-rset-save">保存并生效</button>' +
+            '</div>' +
+          '</div>' +
+          '<div id="mos-add-cr-box" style="display:none;padding:12px 14px;border-radius:12px;background:var(--w-fill);margin-bottom:14px">' +
+            '<div style="font-size:13px;font-weight:600;margin-bottom:8px">新增自定义远程规则集（纯文本每行一条域名，支持 domain:/full: 前缀）</div>' +
+            '<div style="display:grid;grid-template-columns:160px 140px 1fr auto;gap:8px;align-items:center">' +
+              '<input id="mos-cr-name" class="wis-inp" placeholder="规则名称（如 私有直连）" style="width:100%;box-sizing:border-box">' +
+              '<select id="mos-cr-act" class="wis-inp" style="width:100%;box-sizing:border-box"><option value="direct">直连加速</option><option value="proxy">交由代理</option><option value="realip">境外真实IP</option><option value="block">源头拦截</option></select>' +
+              '<input id="mos-cr-url" class="wis-inp wis-mono" placeholder="规则获取链接 https://..." style="width:100%;box-sizing:border-box">' +
+              '<button class="wis-btn sm pri" id="mos-cr-add">添加并拉取</button>' +
+            '</div>' +
+          '</div>' +
+          '<div id="mos-urls-box" style="display:none;padding:12px 14px;border-radius:12px;background:var(--w-fill);margin-bottom:14px">' +
+            '<div class="wis-row" style="justify-content:space-between;margin-bottom:10px"><span style="font-size:13px;font-weight:600">自定义内置规则集获取链接（留空则使用默认开源源）</span><button class="wis-btn sm pri" id="mos-urls-save">保存链接</button></div>' +
+            urlRowsHtml +
+          '</div>' +
+          '<div style="padding:10px 14px;border-radius:12px;background:var(--w-fill);margin-bottom:14px;font-size:12.5px;line-height:1.65;color:var(--w-muted)">' +
+            '<strong style="color:var(--w-fg);font-weight:600">与「代理分流规则」的关系（职责解耦 · 不会打架，不是互斥）：</strong>' +
+            'DNS 规则是<strong style="color:var(--w-fg);font-weight:500">第 1 道门</strong>，只决定域名返回「国内真实 IP（直出不进代理）」还是「Fake-IP / 境外 IP（进入代理）」；代理分流规则是<strong style="color:var(--w-fg);font-weight:500">第 2 道门</strong>，只决定进入代理后的流量走哪国节点。' +
+            '若开启了某项直连（如微软国内直连）但又想让其中个别子域名走代理节点，只需把该子域名填入下方「强制代理」名单即可覆盖。' +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(265px,1fr));gap:12px">' +
+            ruleSets.map(function (item) {
+              var on = !!cfg[item.key];
+              var cnt = Number(rs[item.stat] || 0).toLocaleString();
+              return '<div class="wis-tile" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;padding:14px 16px">' +
+                '<div>' +
+                  '<div class="wis-row" style="justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:6px">' +
+                    '<span style="font-size:14px;font-weight:600;color:var(--w-fg)">' + item.title + '</span>' +
+                    '<span class="wis-muted" style="font-size:12px;white-space:nowrap">' + cnt + ' 条</span>' +
+                  '</div>' +
+                  '<div class="wis-muted" style="font-size:12.5px;line-height:1.5">' + item.desc + '</div>' +
+                '</div>' +
+                '<div class="wis-row" style="justify-content:space-between;align-items:center">' +
+                  '<span class="wis-pill ' + (on ? 'ok' : '') + '" data-rset-pill="' + item.key + '">' + (on ? '已启用' : '已关闭') + ' · ' + item.tag + '</span>' +
+                  '<input type="checkbox" class="mos-rset-chk" data-key="' + item.key + '" data-tag="' + item.tag + '" ' + (on ? 'checked' : '') + '>' +
+                '</div>' +
+              '</div>';
+            }).join('') +
+            customCardsHtml +
+          '</div>' +
+        '</div>' +
+        '<div class="wis-card">' +
+          '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">' +
+            '<div><div class="wis-h3">自定义分流与屏蔽名单</div><div class="wis-sub">最高优先级，优先于上方内置规则集生效</div></div>' +
+            '<div class="wis-row" style="gap:6px">' +
+              (mosRuleKind === 'learned' ? '<button class="wis-btn sm" id="mos-learn-sync">立即同步自学习</button>' : '') +
+              '<button class="wis-btn sm pri" id="mos-rsave">保存当前名单并重载</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="wis-row" style="gap:6px;flex-wrap:wrap;margin-bottom:12px" id="mos-rtabs">' +
+            tabs.map(function (t) { return '<button class="wis-btn sm ' + (mosRuleKind === t[0] ? 'pri' : '') + '" data-k="' + t[0] + '">' + t[1] + '</button>'; }).join('') +
+          '</div>' +
+          '<textarea id="mos-reditor" class="wis-inp wis-mono" style="width:100%;box-sizing:border-box;min-height:240px;font-size:12.5px;line-height:1.55" placeholder="' + esc(placeholders[mosRuleKind] || '') + '">' + esc((rr.rules && rr.rules[mosRuleKind]) || '') + '</textarea>' +
+        '</div>';
+      document.getElementById('mos-add-cr-tog').onclick = function () {
+        var bx = document.getElementById('mos-add-cr-box');
+        bx.style.display = bx.style.display === 'none' ? '' : 'none';
+      };
+      document.getElementById('mos-urls-tog').onclick = function () {
+        var bx = document.getElementById('mos-urls-box');
+        bx.style.display = bx.style.display === 'none' ? '' : 'none';
+      };
+      document.getElementById('mos-urls-save').onclick = async function () {
+        cfg.rule_urls = {};
+        root.querySelectorAll('.mos-rurl-inp').forEach(function (inp) {
+          var v = (inp.value || '').trim();
+          if (v) cfg.rule_urls[inp.dataset.k] = v;
+        });
+        try {
+          var r = await api('/dns/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
+          toast(r.message || '自定义规则链接已保存');
+          loadMosDNSRulesPage();
+        } catch (e) { toast(e.message, true); }
+      };
+      document.getElementById('mos-cr-add').onclick = async function () {
+        var name = (document.getElementById('mos-cr-name').value || '').trim();
+        var action = document.getElementById('mos-cr-act').value;
+        var url = (document.getElementById('mos-cr-url').value || '').trim();
+        if (!name || !/^https?:\/\//i.test(url)) return toast('请填写名称和有效的 http(s):// 规则链接', true);
+        var id = 'r' + Date.now().toString(36);
+        cfg.custom_rulesets.push({ id: id, name: name, action: action, url: url, enabled: true });
+        try {
+          await api('/dns/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
+          toast('已添加，正在拉取远程规则...');
+          var ur = await api('/dns/rules/update-geo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'custom_' + id }) });
+          toast(ur.message || '已拉取并生效');
+          loadMosDNSRulesPage();
+        } catch (e) { toast(e.message, true); }
+      };
+      root.querySelectorAll('.mos-cr-del').forEach(function (b) {
+        b.onclick = async function () {
+          cfg.custom_rulesets.splice(Number(b.dataset.idx), 1);
+          try {
+            await api('/dns/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
+            toast('已删除自定义规则集');
+            loadMosDNSRulesPage();
+          } catch (e) { toast(e.message, true); }
+        };
+      });
+      root.querySelectorAll('.mos-cr-upd').forEach(function (b) {
+        b.onclick = async function () {
+          toast('正在拉取规则...');
+          try {
+            var r = await api('/dns/rules/update-geo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: b.dataset.id }) });
+            toast(r.message || '更新完成');
+            loadMosDNSRulesPage();
+          } catch (e) { toast(e.message, true); }
+        };
+      });
+      root.querySelectorAll('.mos-rset-chk').forEach(function (chk) {
+        chk.onchange = function () {
+          var p = root.querySelector('[data-rset-pill="' + chk.dataset.key + '"]');
+          if (p) {
+            p.className = 'wis-pill ' + (chk.checked ? 'ok' : '');
+            p.textContent = (chk.checked ? '已启用' : '已关闭') + ' · ' + chk.dataset.tag;
+          }
+        };
+      });
+      document.getElementById('mos-rtabs').querySelectorAll('[data-k]').forEach(function (b) {
+        b.onclick = function () { mosRuleKind = b.dataset.k; loadMosDNSRulesPage(); };
+      });
+      document.getElementById('mos-rset-save').onclick = async function () {
+        root.querySelectorAll('.mos-rset-chk').forEach(function (chk) {
+          cfg[chk.dataset.key] = chk.checked;
+        });
+        root.querySelectorAll('.mos-cr-chk').forEach(function (chk) {
+          var idx = Number(chk.dataset.idx);
+          if (cfg.custom_rulesets[idx]) cfg.custom_rulesets[idx].enabled = chk.checked;
+        });
+        try {
+          var r = await api('/dns/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
+          toast(r.message || '规则集开关已保存并重载 MosDNS');
+          loadMosDNSRulesPage();
+        } catch (e) { toast(e.message, true); }
+      };
+      var lsBtn = document.getElementById('mos-learn-sync');
+      if (lsBtn) lsBtn.onclick = async function () {
+        try {
+          var r = await api('/dns/learn/sync', { method: 'POST' });
+          toast(r.message || '同步完成');
+          loadMosDNSRulesPage();
+        } catch (e) { toast(e.message, true); }
+      };
+      document.getElementById('mos-rsave').onclick = async function () {
+        try {
+          var r = await api('/dns/rules', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: mosRuleKind, content: document.getElementById('mos-reditor').value }) });
+          toast(r.message || '已保存并重载 MosDNS');
+          loadMosDNSRulesPage();
+        } catch (e) { toast(e.message, true); }
+      };
+      document.getElementById('mos-geo-upd').onclick = async function () {
+        toast('正在从开源仓库更新全部 7 套 DNS 规则集，请稍候...');
+        try {
+          var r = await api('/dns/rules/update-geo', { method: 'POST' });
+          toast(r.message || '更新完成');
+          loadMosDNSRulesPage();
+        } catch (e) { toast(e.message, true); }
+      };
+    } catch (e) {
+      root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
+    }
+  }
+
+  async function loadMosDNSUpstreamsPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML = '<div class="wis-card"><div class="wis-sub">正在加载 MosDNS 上游配置...</div></div>';
+    try {
+      var res = await Promise.all([api('/dns/status'), api('/proxies').catch(function () { return {}; })]);
+      var st = res[0] || {}, pxResp = res[1] || {};
+      var cfg = JSON.parse(JSON.stringify(st.config || {}));
+      var pxMap = pxResp.proxies || pxResp || {};
+      var groupNames = [], nodeNames = [];
+      Object.keys(pxMap).forEach(function (k) {
+        var it = pxMap[k];
+        if (!it || typeof it !== 'object' || k === 'DIRECT' || k === 'REJECT' || k === 'GLOBAL' || k === 'PASS' || k === 'COMPATIBLE') return;
+        var tp = String(it.type || '').toLowerCase();
+        if (tp === 'selector' || tp === 'urltest' || tp === 'fallback' || tp === 'loadbalance') groupNames.push(k);
+        else if (tp && tp !== 'direct' && tp !== 'reject' && tp !== 'rejectdrop' && tp !== 'pass') nodeNames.push(k);
+      });
+      groupNames.sort();
+      nodeNames.sort();
+
+      function buildProxyOptions(u) {
+        var cur = !u.use_proxy ? '__direct__' : (u.proxy_node || '__default__');
+        var html = '<option value="__direct__"' + (cur === '__direct__' ? ' selected' : '') + '>直连（不走代理）</option>' +
+          '<option value="__default__"' + (cur === '__default__' ? ' selected' : '') + '>代理 · 默认出口 (7890)</option>';
+        if (groupNames.length) {
+          html += '<optgroup label="指定国家 / 策略组">' + groupNames.map(function (g) {
+            return '<option value="' + esc(g) + '"' + (cur === g ? ' selected' : '') + '>' + esc(g) + '</option>';
+          }).join('') + '</optgroup>';
+        }
+        if (nodeNames.length) {
+          html += '<optgroup label="指定单个代理节点">' + nodeNames.map(function (n) {
+            return '<option value="' + esc(n) + '"' + (cur === n ? ' selected' : '') + '>' + esc(n) + '</option>';
+          }).join('') + '</optgroup>';
+        }
+        return html;
+      }
+
+      async function fillLatencies(force) {
+        try {
+          var r = await api('/dns/upstreams-health' + (force ? '?force=1' : ''));
+          var map = {};
+          (r.items || []).forEach(function (it) { map[it.group + ':' + it.addr] = it; });
+          ['cn', 'foreign'].forEach(function (g) {
+            (g === 'cn' ? cfg.cn_upstreams : cfg.foreign_upstreams).forEach(function (u, i) {
+              var td = document.getElementById('mu-rtt-' + g + '-' + i);
+              var it = map[g + ':' + u.addr];
+              if (td && it) {
+                td.innerHTML = it.ok
+                  ? '<span class="wis-pill ok">' + it.rtt_ms + ' ms</span>'
+                  : '<span class="wis-pill ' + (it.enabled ? 'bad' : '') + '">' + (it.enabled ? '超时' : '已停用') + '</span>';
+              }
+            });
+          });
+        } catch (_) {}
+      }
+
+      function draw() {
+        function rows(list, g) {
+          return (list || []).map(function (u, i) {
+            return '<tr>' +
+              '<td style="width:60px;white-space:nowrap"><input type="checkbox" class="mu-en" data-g="' + g + '" data-i="' + i + '" ' + (u.enabled ? 'checked' : '') + '></td>' +
+              '<td style="width:190px"><input class="wis-inp mu-lbl" data-g="' + g + '" data-i="' + i + '" value="' + esc(u.label || u.tag) + '" style="width:100%;box-sizing:border-box"></td>' +
+              '<td style="min-width:220px"><input class="wis-inp wis-mono mu-addr" data-g="' + g + '" data-i="' + i + '" value="' + esc(u.addr) + '" style="width:100%;box-sizing:border-box"></td>' +
+              '<td style="width:190px"><select class="wis-inp mu-pxsel" data-g="' + g + '" data-i="' + i + '" style="width:100%;box-sizing:border-box">' + buildProxyOptions(u) + '</select></td>' +
+              '<td class="wis-mono" style="width:92px;white-space:nowrap" id="mu-rtt-' + g + '-' + i + '"><span class="wis-muted">测速中…</span></td>' +
+              '<td style="width:52px"><button class="wis-btn sm mu-del" data-g="' + g + '" data-i="' + i + '">删</button></td>' +
+            '</tr>';
+          }).join('');
+        }
+        root.innerHTML =
+          '<div class="wis-card">' +
+            '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:14px">' +
+              '<div><div class="wis-h3">DNS 上游服务器管理</div><div class="wis-sub">支持 UDP / TCP / DoT / DoH，可为每条上游独立指定直连、默认代理或任意国家策略组/单节点</div></div>' +
+              '<div class="wis-row" style="gap:6px">' +
+                '<button class="wis-btn sm" id="mu-probe">刷新延迟</button>' +
+                '<button class="wis-btn sm" id="mu-add-cn">＋ 国内上游</button>' +
+                '<button class="wis-btn sm" id="mu-add-fg">＋ 境外上游</button>' +
+                '<button class="wis-btn sm pri" id="mu-save">保存并重启</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="wis-sub" style="margin-bottom:6px;font-weight:600">国内直连上游</div>' +
+            '<div style="overflow-x:auto;margin-bottom:16px"><table class="wis-tbl"><thead><tr><th>启用</th><th>名称</th><th>上游地址</th><th>代理隧道 / 出口</th><th>延迟</th><th>操作</th></tr></thead><tbody>' + rows(cfg.cn_upstreams, 'cn') + '</tbody></table></div>' +
+            '<div class="wis-sub" style="margin-bottom:6px;font-weight:600">境外加密上游</div>' +
+            '<div style="overflow-x:auto"><table class="wis-tbl"><thead><tr><th>启用</th><th>名称</th><th>上游地址</th><th>代理隧道 / 出口</th><th>延迟</th><th>操作</th></tr></thead><tbody>' + rows(cfg.foreign_upstreams, 'foreign') + '</tbody></table></div>' +
+          '</div>';
+        function sync() {
+          ['cn', 'foreign'].forEach(function (g) {
+            var arr = g === 'cn' ? cfg.cn_upstreams : cfg.foreign_upstreams;
+            arr.forEach(function (u, i) {
+              var en = root.querySelector('.mu-en[data-g="' + g + '"][data-i="' + i + '"]');
+              var lb = root.querySelector('.mu-lbl[data-g="' + g + '"][data-i="' + i + '"]');
+              var ad = root.querySelector('.mu-addr[data-g="' + g + '"][data-i="' + i + '"]');
+              var ps = root.querySelector('.mu-pxsel[data-g="' + g + '"][data-i="' + i + '"]');
+              if (en) u.enabled = en.checked;
+              if (lb) u.label = lb.value.trim() || u.tag;
+              if (ad) u.addr = ad.value.trim() || u.addr;
+              if (ps) {
+                if (ps.value === '__direct__') { u.use_proxy = false; u.proxy_node = ''; }
+                else if (ps.value === '__default__') { u.use_proxy = true; u.proxy_node = ''; }
+                else { u.use_proxy = true; u.proxy_node = ps.value; }
+              }
+            });
+          });
+        }
+        root.querySelectorAll('.mu-del').forEach(function (b) {
+          b.onclick = function () { sync(); (b.dataset.g === 'cn' ? cfg.cn_upstreams : cfg.foreign_upstreams).splice(Number(b.dataset.i), 1); draw(); };
+        });
+        document.getElementById('mu-add-cn').onclick = function () { sync(); cfg.cn_upstreams.push({ tag: 'cn-' + Date.now(), label: '新国内上游', addr: 'https://223.5.5.5/dns-query', enabled: true, use_proxy: false, proxy_node: '' }); draw(); };
+        document.getElementById('mu-add-fg').onclick = function () { sync(); cfg.foreign_upstreams.push({ tag: 'fg-' + Date.now(), label: '新境外上游', addr: 'https://1.1.1.1/dns-query', enabled: true, use_proxy: true, proxy_node: '' }); draw(); };
+        document.getElementById('mu-save').onclick = async function () {
+          sync();
+          try {
+            var r = await api('/dns/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
+            toast(r.message || 'MosDNS 配置已生效');
+            loadMosDNSUpstreamsPage();
+          } catch (e) { toast(e.message, true); }
+        };
+        document.getElementById('mu-probe').onclick = async function () {
+          toast('正在刷新上游延迟...');
+          await fillLatencies(true);
+          toast('测速完成');
+        };
+        fillLatencies(false);
+      }
+      draw();
+    } catch (e) {
+      root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
+    }
+  }
+
+  async function loadMosDNSHealthPage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML = '<div class="wis-card"><div class="wis-sub">正在测速上游延迟...</div></div>';
+    try {
+      var r = await api('/dns/upstreams-health?force=1');
+      var items = r.items || [];
+      root.innerHTML =
+        '<div class="wis-card">' +
+          '<div class="wis-row" style="justify-content:space-between;margin-bottom:12px">' +
+            '<div class="wis-h3">上游延迟检测 (' + items.length + ')</div>' +
+            '<button class="wis-btn sm pri" id="mh-ref">重新测速</button>' +
+          '</div>' +
+          '<div style="overflow-x:auto"><table class="wis-tbl"><thead><tr><th>分组</th><th>名称</th><th>地址</th><th>隧道</th><th>延迟</th></tr></thead><tbody>' +
+            items.map(function (it) {
+              var lat = it.ok ? ('<span class="wis-pill ok wis-mono">' + it.rtt_ms + ' ms</span>') : ('<span class="wis-pill ' + (it.enabled ? 'bad' : '') + '">' + (it.enabled ? '超时' : '已停用') + '</span>');
+              return '<tr>' +
+                '<td><span class="wis-pill">' + (it.group === 'cn' ? '国内' : '境外') + '</span></td>' +
+                '<td style="font-weight:500">' + esc(it.label || it.tag) + '</td>' +
+                '<td class="wis-mono" style="font-size:12.5px">' + esc(it.addr) + '</td>' +
+                '<td>' + (it.use_proxy ? '<span class="wis-pill acc">SOCKS5</span>' : '<span class="wis-sub">直连</span>') + '</td>' +
+                '<td>' + lat + '</td>' +
+              '</tr>';
+            }).join('') +
+          '</tbody></table></div>' +
+        '</div>';
+      document.getElementById('mh-ref').onclick = loadMosDNSHealthPage;
+    } catch (e) {
+      root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
+    }
+  }
+
+  async function loadMosDNSCachePage() {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    root.innerHTML = '<div class="wis-card"><div class="wis-sub">正在加载缓存与开关状态...</div></div>';
+    try {
+      var st = await api('/dns/status');
+      var cfg = JSON.parse(JSON.stringify(st.config || {}));
+      var m = st.metrics || {};
+      var v6Policy = cfg.ipv6_policy || (cfg.drop_foreign_aaaa ? 'drop_foreign' : 'allow_all');
+      var hitRateStr = cfg.cache_enabled ? (Number(m.cache_hit_rate || 0).toFixed(1) + '%') : '已关闭';
+      var lazyRate = m.cache_query > 0 ? ((Number(m.cache_lazy_hit || 0) / Number(m.cache_query)) * 100).toFixed(1) + '%' : '0.0%';
+
+      var switches = [
+        { id: 'mc-cen', on: !!cfg.cache_enabled, title: '核心缓存', desc: '对国内真实 IP 结果启用内存高速缓存，命中直接回包' },
+        { id: 'mc-len', on: !!cfg.lazy_cache_enabled, title: '乐观缓存', desc: '缓存过期时先秒回旧结果，后台静默刷新，体感零延迟' },
+        { id: 'mc-den', on: !!cfg.cache_dump_enabled, title: '缓存持久化', desc: '每 10 分钟保存热缓存至磁盘，重启服务后无需重新预热' },
+        { id: 'mc-q65', on: !!cfg.block_special_qtypes, title: '类型屏蔽 (HTTPS/SVCB)', desc: '代理与未知域名始终屏蔽 HTTPS/SVCB 防真实 IP 与 ECH 泄漏；国内直连照常解析 HTTPS 保 HTTP/3（全局禁 IPv6 时除外）' },
+        { id: 'mc-aln', on: !!cfg.enable_auto_learn, title: '国内域名自学习', desc: 'Real-IP 智能分流查出国内 IP 的未知域名自动收录直连（已学 ' + Number((st.rule_stats && st.rule_stats.learned_cn) || 0) + ' 条）' }
+      ];
+
+      root.innerHTML =
+        '<div class="wis-card" style="margin-bottom:14px">' +
+          '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:14px">' +
+            '<div><div class="wis-h3">缓存管理</div><div class="wis-sub">查看 MosDNS 缓存命中率、条目数与内存占用</div></div>' +
+            '<div class="wis-row" style="gap:8px">' +
+              '<button class="wis-btn sm" id="mc-yaml">查看配置文件</button>' +
+              '<button class="wis-btn sm danger" id="mc-flush">清空缓存</button>' +
+            '</div>' +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px">' +
+            '<div class="wis-tile" style="padding:14px 16px">' +
+              '<div style="font-weight:600;font-size:13.5px;margin-bottom:8px">主缓存（国内直连）</div>' +
+              '<div style="font-size:20px;font-weight:700;margin-bottom:6px" class="wis-mono">' + hitRateStr + ' <span style="font-size:12.5px;font-weight:400;color:var(--w-muted)">缓存命中率</span></div>' +
+              '<div class="wis-muted" style="font-size:12.5px;line-height:1.7">请求 ' + Number(m.cache_query || 0).toLocaleString() + '<br>条目 ' + Number(m.cache_size || 0).toLocaleString() + ' / ' + Number(cfg.cache_size || 20000).toLocaleString() + '<br>乐观命中 ' + lazyRate + '</div>' +
+            '</div>' +
+            '<div class="wis-tile" style="padding:14px 16px">' +
+              '<div style="font-weight:600;font-size:13.5px;margin-bottom:8px">全局解析统计</div>' +
+              '<div style="font-size:20px;font-weight:700;margin-bottom:6px" class="wis-mono">' + Number(m.query_total || 0).toLocaleString() + ' <span style="font-size:12.5px;font-weight:400;color:var(--w-muted)">累计解析</span></div>' +
+              '<div class="wis-muted" style="font-size:12.5px;line-height:1.7">失败 ' + (m.err_total || 0) + ' 次<br>并发协程 ' + (m.goroutines || 0) + '<br>内存占用 ' + (m.mem_alloc_mb || 0) + ' MB</div>' +
+            '</div>' +
+            '<div class="wis-tile" style="padding:14px 16px">' +
+              '<div style="font-weight:600;font-size:13.5px;margin-bottom:8px">引擎运行状态</div>' +
+              '<div style="font-size:20px;font-weight:700;margin-bottom:6px">' + (st.active ? '运行中' : '已停止') + '</div>' +
+              '<div class="wis-muted wis-mono" style="font-size:12.5px;line-height:1.7">' + esc(st.version || 'v5') + '<br>监听 ' + esc(st.listen) + ' · 管理口 :' + st.api_port + '<br>模式：' + (cfg.mode === 'realip' ? '真实 IP 零泄漏' : (cfg.mode === 'realip-geoip' ? '真实 IP 智能分流' : '虚拟 IP 极速')) + '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="wis-card" style="margin-bottom:14px">' +
+          '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:14px">' +
+            '<div><div class="wis-h3">功能开关与解析策略</div><div class="wis-sub">管理 DNS 缓存、拦截与分流模式，保存后立即生效</div></div>' +
+            '<button class="wis-btn sm pri" id="mc-save">保存并生效</button>' +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:16px">' +
+            switches.map(function (sw) {
+              return '<div class="wis-tile" style="display:flex;flex-direction:column;justify-content:space-between;gap:14px;padding:14px 16px">' +
+                '<div>' +
+                  '<div style="font-size:14px;font-weight:600;color:var(--w-fg);margin-bottom:5px">' + sw.title + '</div>' +
+                  '<div class="wis-muted" style="font-size:12.5px;line-height:1.5">' + sw.desc + '</div>' +
+                '</div>' +
+                '<div class="wis-row" style="justify-content:space-between;align-items:center">' +
+                  '<span class="wis-pill ' + (sw.on ? 'ok' : '') + '" id="' + sw.id + '-pill">' + (sw.on ? '已启用' : '已关闭') + '</span>' +
+                  '<input type="checkbox" id="' + sw.id + '" ' + (sw.on ? 'checked' : '') + '>' +
+                '</div>' +
+              '</div>';
+            }).join('') +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-bottom:14px">' +
+            '<div><div class="wis-sub" style="margin-bottom:6px">分流解析模式</div><select class="wis-inp" id="mc-mode" style="width:100%;box-sizing:border-box"><option value="fakeip" ' + (cfg.mode === 'fakeip' ? 'selected' : '') + '>Fake-IP（虚 IP 极速分流 · 0 泄漏 · 推荐）</option><option value="realip" ' + (cfg.mode === 'realip' ? 'selected' : '') + '>Real-IP 零泄漏（国内 DoH + 境外直走代理 DoH）</option><option value="realip-geoip" ' + (cfg.mode === 'realip-geoip' ? 'selected' : '') + '>Real-IP 智能分流（未知先查国外 0 泄漏，命中 CN IP 切国内 CDN）</option></select></div>' +
+            '<div><div class="wis-sub" style="margin-bottom:6px">IPv6 (AAAA) 策略</div><select class="wis-inp" id="mc-v6" style="width:100%;box-sizing:border-box"><option value="drop_foreign" ' + (v6Policy === 'drop_foreign' ? 'selected' : '') + '>仅丢弃境外 AAAA（国内双栈 · 防 V6 抢跑 · 推荐）</option><option value="allow_all" ' + (v6Policy === 'allow_all' ? 'selected' : '') + '>全部放行 IPv6（国内外完整双栈）</option><option value="drop_all" ' + (v6Policy === 'drop_all' ? 'selected' : '') + '>全局丢弃所有 AAAA（纯 IPv4 模式）</option></select></div>' +
+            '<div><div class="wis-sub" style="margin-bottom:6px">日志级别</div><select class="wis-inp" id="mc-log" style="width:100%;box-sizing:border-box"><option value="warn" ' + (cfg.log_level === 'warn' ? 'selected' : '') + '>仅告警（满血性能推荐）</option><option value="error" ' + (cfg.log_level === 'error' ? 'selected' : '') + '>仅错误（最精简）</option><option value="info" ' + (cfg.log_level === 'info' ? 'selected' : '') + '>常规运行日志</option><option value="debug" ' + (cfg.log_level === 'debug' ? 'selected' : '') + '>逐条调试日志（性能降低）</option></select></div>' +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px">' +
+            '<div><div class="wis-sub" style="margin-bottom:6px">缓存容量上限（条）</div><input class="wis-inp wis-mono" id="mc-csize" type="number" min="1000" max="500000" value="' + cfg.cache_size + '" style="width:100%;box-sizing:border-box"></div>' +
+            '<div><div class="wis-sub" style="margin-bottom:6px">乐观缓存宽限（秒）</div><input class="wis-inp wis-mono" id="mc-lttl" type="number" min="0" max="604800" value="' + cfg.lazy_cache_ttl + '" style="width:100%;box-sizing:border-box"></div>' +
+            '<div><div class="wis-sub" style="margin-bottom:6px">加密 DNS 引导地址</div><input class="wis-inp wis-mono" id="mc-boot" value="' + esc(cfg.bootstrap_dns || '223.5.5.5') + '" style="width:100%;box-sizing:border-box"></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="wis-card" id="mc-yaml-box" style="display:none"><div class="wis-h3" style="margin-bottom:8px">/etc/mosdns/config.yaml</div><pre class="wis-mono" id="mc-yaml-pre" style="margin:0;padding:10px;border-radius:10px;background:var(--w-fill);font-size:12px;max-height:420px;overflow:auto"></pre></div>';
+
+      switches.forEach(function (sw) {
+        var el = document.getElementById(sw.id);
+        var pill = document.getElementById(sw.id + '-pill');
+        if (el && pill) el.onchange = function () {
+          pill.className = 'wis-pill ' + (el.checked ? 'ok' : '');
+          pill.textContent = el.checked ? '已启用' : '已关闭';
+        };
+      });
+      document.getElementById('mc-flush').onclick = async function () {
+        try { var r = await api('/dns/cache/flush', { method: 'POST' }); toast(r.message || '缓存已清空'); loadMosDNSCachePage(); } catch (e) { toast(e.message, true); }
+      };
+      document.getElementById('mc-yaml').onclick = async function () {
+        try {
+          var r = await api('/dns/yaml');
+          document.getElementById('mc-yaml-pre').textContent = r.yaml || '';
+          document.getElementById('mc-yaml-box').style.display = '';
+        } catch (e) { toast(e.message, true); }
+      };
+      document.getElementById('mc-save').onclick = async function () {
+        cfg.mode = document.getElementById('mc-mode').value;
+        cfg.ipv6_policy = document.getElementById('mc-v6').value;
+        cfg.drop_foreign_aaaa = (cfg.ipv6_policy === 'drop_foreign' || cfg.ipv6_policy === 'drop_all');
+        cfg.log_level = document.getElementById('mc-log').value;
+        cfg.cache_enabled = document.getElementById('mc-cen').checked;
+        cfg.lazy_cache_enabled = document.getElementById('mc-len').checked;
+        cfg.cache_dump_enabled = document.getElementById('mc-den').checked;
+        cfg.block_special_qtypes = document.getElementById('mc-q65').checked;
+        cfg.enable_auto_learn = document.getElementById('mc-aln').checked;
+        cfg.cache_size = Number(document.getElementById('mc-csize').value) || 20000;
+        cfg.lazy_cache_ttl = Number(document.getElementById('mc-lttl').value);
+        if (isNaN(cfg.lazy_cache_ttl) || cfg.lazy_cache_ttl < 0) cfg.lazy_cache_ttl = 86400;
+        cfg.bootstrap_dns = (document.getElementById('mc-boot').value || '').trim() || '223.5.5.5';
+        try {
+          var r = await api('/dns/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
+          toast(r.message || 'MosDNS 配置已生效');
+          loadMosDNSCachePage();
+        } catch (e) { toast(e.message, true); }
+      };
+    } catch (e) {
+      root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
+    }
+  }
+
+  /* ==========================================================================
+   * 13. Bootstrapping (Wait until MosDNS DOM is ready)
+   * ========================================================================== */
+  function tryMount() {
+    if (document.getElementById('page-content') && document.getElementById('side-nav')) {
+      mountShell();
+      initPanelAuthGuard();
+      return true;
+    }
+    return false;
+  }
+  if (!tryMount()) {
+    var bootTimer = setInterval(function () { if (tryMount()) clearInterval(bootTimer); }, 120);
+  }
+})();

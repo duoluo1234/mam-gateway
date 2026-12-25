@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# m@m Docker 容器轻量 systemctl 兼容层（支持 mosdns / mihomo / sing-box / mam-panel）
+set -euo pipefail
+
+CMD="${1:-}"
+UNIT="${2:-}"
+SVC="${UNIT%.service}"
+
+PID_DIR="/run/mam"
+LOG_DIR="/var/log/mam"
+mkdir -p "$PID_DIR" "$LOG_DIR"
+
+pidfile() { echo "${PID_DIR}/${1}.pid"; }
+logfile() { echo "${LOG_DIR}/${1}.log"; }
+
+is_running() {
+  local pf
+  pf="$(pidfile "$1")"
+  [[ -f "$pf" ]] || return 1
+  local pid
+  pid="$(cat "$pf" 2>/dev/null || true)"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+start_svc() {
+  local s="$1"
+  if is_running "$s"; then
+    return 0
+  fi
+  local pf lf
+  pf="$(pidfile "$s")"
+  lf="$(logfile "$s")"
+  case "$s" in
+    mosdns)
+      nohup /usr/local/bin/mosdns start -c /etc/mosdns/config.yaml >>"$lf" 2>&1 </dev/null &
+      echo $! >"$pf"
+      ;;
+    mihomo)
+      nohup /usr/local/bin/mihomo -d /etc/mihomo -f /etc/mihomo/config.yaml >>"$lf" 2>&1 </dev/null &
+      echo $! >"$pf"
+      ;;
+    sing-box)
+      nohup /usr/local/bin/sing-box run -c /etc/sing-box/config.json >>"$lf" 2>&1 </dev/null &
+      echo $! >"$pf"
+      ;;
+    mam-panel)
+      local port="${MAM_PORT:-80}"
+      GOGC=60 GOMEMLIMIT=192MiB nohup /usr/local/bin/mam-panel \
+        -listen ":${port}" \
+        -mosdns-api "http://127.0.0.1:9099" \
+        -mihomo-api "http://127.0.0.1:9090" \
+        -mihomo-config "/etc/mihomo/config.yaml" >>"$lf" 2>&1 </dev/null &
+      echo $! >"$pf"
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+  sleep 0.4
+}
+
+stop_svc() {
+  local s="$1"
+  local pf
+  pf="$(pidfile "$s")"
+  if [[ -f "$pf" ]]; then
+    local pid
+    pid="$(cat "$pf" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.2
+      done
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$pf"
+  fi
+}
+
+case "$CMD" in
+  is-active)
+    if [[ "${2:-}" == "--quiet" ]]; then
+      SVC="${3%.service}"
+      is_running "$SVC"
+      exit $?
+    fi
+    if is_running "$SVC"; then
+      echo "active"
+      exit 0
+    else
+      echo "inactive"
+      exit 3
+    fi
+    ;;
+  start)
+    shift
+    for u in "$@"; do start_svc "${u%.service}"; done
+    ;;
+  stop)
+    shift
+    for u in "$@"; do stop_svc "${u%.service}"; done
+    ;;
+  restart)
+    shift
+    for u in "$@"; do
+      stop_svc "${u%.service}"
+      start_svc "${u%.service}"
+    done
+    ;;
+  enable|disable|daemon-reload)
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac

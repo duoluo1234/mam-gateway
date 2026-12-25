@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export TZ="${TZ:-Asia/Shanghai}"
+export MAM_PORT="${MAM_PORT:-80}"
+
+mkdir -p /run/mam /var/log/mam /var/lib/mam /etc/mam /etc/mosdns/rules /etc/mihomo /etc/sing-box /etc/wireguard
+
+for f in direct_domains.txt proxy_domains.txt realip_domains.txt block_domains.txt pcdn_domains.txt hosts.txt; do
+  [[ -f "/etc/mosdns/rules/$f" ]] || touch "/etc/mosdns/rules/$f"
+done
+
+for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_cn.txt ad_block.txt geoip_cn.txt; do
+  if [[ ! -s "/etc/mosdns/rules/$f" ]] && [[ -f "/opt/mam-defaults/rules/$f" ]]; then
+    cp -p "/opt/mam-defaults/rules/$f" "/etc/mosdns/rules/$f"
+  fi
+done
+
+if [[ ! -f /etc/mihomo/config.yaml ]]; then
+  cp -p /opt/mam-defaults/mihomo-config.yaml /etc/mihomo/config.yaml
+fi
+
+# 首次无 MosDNS 配置时自动生成标准 Fake-IP 配置
+if [[ ! -f /etc/mosdns/config.yaml ]]; then
+  cat > /etc/mosdns/config.yaml <<'YAML'
+log:
+  level: warn
+
+api:
+  http: "127.0.0.1:9099"
+
+plugins:
+  - tag: geosite_cn
+    type: domain_set
+    args:
+      files:
+        - "/etc/mosdns/rules/geosite_cn.txt"
+  - tag: geoip_cn
+    type: ip_set
+    args:
+      files:
+        - "/etc/mosdns/rules/geoip_cn.txt"
+  - tag: direct_domains
+    type: domain_set
+    args:
+      files:
+        - "/etc/mosdns/rules/direct_domains.txt"
+  - tag: proxy_domains
+    type: domain_set
+    args:
+      files:
+        - "/etc/mosdns/rules/proxy_domains.txt"
+  - tag: block_domains
+    type: domain_set
+    args:
+      files:
+        - "/etc/mosdns/rules/block_domains.txt"
+  - tag: custom_hosts
+    type: hosts
+    args:
+      files:
+        - "/etc/mosdns/rules/hosts.txt"
+  - tag: lazy_cache
+    type: cache
+    args:
+      size: 20000
+      lazy_cache_ttl: 86400
+      dump_file: "/var/lib/mam/mosdns-cache.dump"
+      dump_interval: 600
+  - tag: forward_local
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - addr: "https://223.5.5.5/dns-query"
+          bootstrap: "223.5.5.5"
+        - addr: "https://1.12.12.12/dns-query"
+          bootstrap: "223.5.5.5"
+  - tag: forward_remote
+    type: forward
+    args:
+      concurrent: 2
+      upstreams:
+        - addr: "https://1.1.1.1/dns-query"
+          socks5: "127.0.0.1:7890"
+          bootstrap: "223.5.5.5"
+        - addr: "https://8.8.8.8/dns-query"
+          socks5: "127.0.0.1:7890"
+          bootstrap: "223.5.5.5"
+  - tag: forward_fakeip
+    type: forward
+    args:
+      upstreams:
+        - addr: "udp://127.0.0.1:7874"
+  - tag: query_local
+    type: sequence
+    args:
+      - exec: $lazy_cache
+      - matches: has_resp
+        exec: accept
+      - exec: $forward_local
+      - exec: accept
+  - tag: query_foreign
+    type: sequence
+    args:
+      - matches: qtype 28
+        exec: reject 0
+      - exec: $forward_fakeip
+      - matches: "!has_resp"
+        exec: $forward_remote
+  - tag: main_sequence
+    type: sequence
+    args:
+      - exec: metrics_collector main
+      - exec: $custom_hosts
+      - matches: has_resp
+        exec: accept
+      - matches: qname $block_domains
+        exec: reject 3
+      - matches: qname $direct_domains
+        exec: goto query_local
+      - matches: qname $proxy_domains
+        exec: goto query_foreign
+      - matches: qname $geosite_cn
+        exec: goto query_local
+      - exec: goto query_foreign
+  - tag: udp_server
+    type: udp_server
+    args:
+      entry: main_sequence
+      listen: ":53"
+  - tag: tcp_server
+    type: tcp_server
+    args:
+      entry: main_sequence
+      listen: ":53"
+YAML
+fi
+
+echo "=============================================================="
+echo "  m@m Gateway (MosDNS v5 + Mihomo / sing-box Dual Core)"
+echo "  Web 控制台: :${MAM_PORT} | MosDNS: :53 / :9099 | Fake-IP: 198.18.0.0/15"
+echo "=============================================================="
+
+sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+sysctl -w net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1 || true
+sysctl -w net.ipv6.conf.all.accept_ra=2 >/dev/null 2>&1 || true
+sysctl -w net.ipv6.conf.default.accept_ra=2 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.all.send_redirects=0 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.default.send_redirects=0 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.default.rp_filter=0 >/dev/null 2>&1 || true
+WAN_IF="$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')"
+if [[ -n "${WAN_IF:-}" ]]; then
+  sysctl -w "net.ipv6.conf.${WAN_IF}.accept_ra=2" >/dev/null 2>&1 || true
+  iptables -t nat -C POSTROUTING -o "$WAN_IF" -j MASQUERADE >/dev/null 2>&1 || \
+    iptables -t nat -A POSTROUTING -o "$WAN_IF" -j MASQUERADE >/dev/null 2>&1 || true
+  ip6tables -t nat -C POSTROUTING -o "$WAN_IF" -j MASQUERADE >/dev/null 2>&1 || \
+    ip6tables -t nat -A POSTROUTING -o "$WAN_IF" -j MASQUERADE >/dev/null 2>&1 || true
+fi
+iptables -P FORWARD ACCEPT >/dev/null 2>&1 || true
+iptables -C FORWARD -d 198.18.0.0/15 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable >/dev/null 2>&1 || \
+  iptables -I FORWARD 1 -d 198.18.0.0/15 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable >/dev/null 2>&1 || true
+
+systemctl start mosdns.service
+
+ACTIVE_PROXY="mihomo"
+if [[ -f /etc/mihomo/.ldm-active-proxy ]]; then
+  saved="$(tr -d '[:space:]' < /etc/mihomo/.ldm-active-proxy || true)"
+  if [[ "$saved" == "sing-box" && -f /etc/sing-box/config.json ]]; then
+    ACTIVE_PROXY="sing-box"
+  fi
+fi
+systemctl start "${ACTIVE_PROXY}.service"
+systemctl start mam-panel.service
+
+cleanup() {
+  systemctl stop mam-panel.service || true
+  systemctl stop mihomo.service || true
+  systemctl stop sing-box.service || true
+  systemctl stop mosdns.service || true
+  exit 0
+}
+trap cleanup SIGTERM SIGINT
+
+while true; do
+  sleep 5
+  systemctl is-active --quiet mosdns.service 2>/dev/null || systemctl start mosdns.service || true
+  systemctl is-active --quiet mam-panel.service 2>/dev/null || systemctl start mam-panel.service || true
+done

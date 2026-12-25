@@ -1,0 +1,232 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	clientPoliciesFile     = "/etc/mihomo/client-policies.json"
+	clientPolicyBeginMark  = "  # BEGIN LDM-CLIENT-POLICIES"
+	clientPolicyEndMark    = "  # END LDM-CLIENT-POLICIES"
+	trafficTrendMaxPoints  = 300 // 2s * 300 = 10 minutes
+)
+
+var (
+	clientPolicyMu sync.Mutex
+
+	trafficTrendState struct {
+		mu           sync.Mutex
+		points       []TrafficTrendPoint
+		lastDNSTotal int64
+		lastDNSTs    time.Time
+		lastDNSQPS   float64
+	}
+)
+
+type TrafficTrendPoint struct {
+	TS      int64   `json:"ts"`
+	UpBps   uint64  `json:"up_bps"`
+	DownBps uint64  `json:"down_bps"`
+	DNSQPS  float64 `json:"dns_qps"`
+	Conns   int     `json:"conns"`
+}
+
+func sampleDNSQPS() float64 {
+	m := getMosDNSMetrics()
+	if m.QueryTotal <= 0 {
+		return trafficTrendState.lastDNSQPS
+	}
+	now := time.Now()
+	if !trafficTrendState.lastDNSTs.IsZero() && m.QueryTotal >= trafficTrendState.lastDNSTotal {
+		dt := now.Sub(trafficTrendState.lastDNSTs).Seconds()
+		if dt >= 1.0 {
+			qps := float64(m.QueryTotal-trafficTrendState.lastDNSTotal) / dt
+			if qps < 0 {
+				qps = 0
+			}
+			trafficTrendState.lastDNSQPS = float64(int(qps*10+0.5)) / 10.0
+			trafficTrendState.lastDNSTotal = m.QueryTotal
+			trafficTrendState.lastDNSTs = now
+		}
+	} else {
+		trafficTrendState.lastDNSTotal = m.QueryTotal
+		trafficTrendState.lastDNSTs = now
+	}
+	return trafficTrendState.lastDNSQPS
+}
+
+func recordTrafficTrendPoint(snap TrafficBarSnapshot) {
+	qps := sampleDNSQPS()
+	pt := TrafficTrendPoint{
+		TS:      snap.UpdatedAt,
+		UpBps:   snap.UpBps,
+		DownBps: snap.DownBps,
+		DNSQPS:  qps,
+		Conns:   snap.ConnsTotal,
+	}
+	trafficTrendState.mu.Lock()
+	trafficTrendState.points = append(trafficTrendState.points, pt)
+	if len(trafficTrendState.points) > trafficTrendMaxPoints {
+		trafficTrendState.points = trafficTrendState.points[len(trafficTrendState.points)-trafficTrendMaxPoints:]
+	}
+	trafficTrendState.mu.Unlock()
+}
+
+func handleTrafficTrend(w http.ResponseWriter, r *http.Request) {
+	trafficTrendState.mu.Lock()
+	pts := make([]TrafficTrendPoint, len(trafficTrendState.points))
+	copy(pts, trafficTrendState.points)
+	trafficTrendState.mu.Unlock()
+	writeJSON(w, 200, map[string]any{
+		"ok":     true,
+		"points": pts,
+		"count":  len(pts),
+	})
+}
+
+func loadClientPolicies() map[string]string {
+	raw, err := os.ReadFile(clientPoliciesFile)
+	if err != nil {
+		return map[string]string{}
+	}
+	m := map[string]string{}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+func saveClientPolicies(m map[string]string) error {
+	if err := os.MkdirAll(filepath.Dir(clientPoliciesFile), 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(clientPoliciesFile, append(b, '\n'), 0o600)
+}
+
+func buildClientPolicyBlock(policies map[string]string) string {
+	if len(policies) == 0 {
+		return ""
+	}
+	ips := make([]string, 0, len(policies))
+	for ip, tgt := range policies {
+		if strings.TrimSpace(ip) != "" && strings.TrimSpace(tgt) != "" {
+			ips = append(ips, ip)
+		}
+	}
+	sort.Strings(ips)
+	if len(ips) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(clientPolicyBeginMark + "\n")
+	for _, ip := range ips {
+		sb.WriteString(fmt.Sprintf("  - SRC-IP-CIDR,%s/32,%s\n", ip, policies[ip]))
+	}
+	sb.WriteString(clientPolicyEndMark + "\n")
+	return sb.String()
+}
+
+func applyClientPoliciesToYAML(cfgText string, policies map[string]string) (string, error) {
+	// Remove existing managed block if present
+	if bIdx := strings.Index(cfgText, clientPolicyBeginMark); bIdx >= 0 {
+		if eIdx := strings.Index(cfgText[bIdx:], clientPolicyEndMark); eIdx >= 0 {
+			endPos := bIdx + eIdx + len(clientPolicyEndMark)
+			if endPos < len(cfgText) && cfgText[endPos] == '\n' {
+				endPos++
+			}
+			cfgText = cfgText[:bIdx] + cfgText[endPos:]
+		}
+	}
+	block := buildClientPolicyBlock(policies)
+	if block == "" {
+		return cfgText, nil
+	}
+	marker := "\nrules:\n"
+	idx := strings.Index(cfgText, marker)
+	if idx < 0 {
+		if strings.HasPrefix(cfgText, "rules:\n") {
+			return "rules:\n" + block + cfgText[len("rules:\n"):], nil
+		}
+		return "", fmt.Errorf("rules section not found in mihomo config")
+	}
+	insertAt := idx + len(marker)
+	return cfgText[:insertAt] + block + cfgText[insertAt:], nil
+}
+
+func availableClientPolicyOptions() []string {
+	return []string{
+		"DIRECT",
+		"🚀 默认代理",
+		"🇯🇵 日本节点",
+		"🇭🇰 香港节点",
+		"🇸🇬 新加坡节点",
+		"🇹🇼 台湾节点",
+		"🇺🇸 美国节点",
+	}
+}
+
+func handleClientPolicySave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
+		return
+	}
+	var req struct {
+		IP     string `json:"ip"`
+		Target string `json:"target"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
+		return
+	}
+	req.IP = strings.TrimSpace(req.IP)
+	req.Target = strings.TrimSpace(req.Target)
+	parsed := net.ParseIP(req.IP)
+	if parsed == nil || parsed.To4() == nil {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "仅支持有效 IPv4 地址"})
+		return
+	}
+	req.IP = parsed.To4().String()
+
+	clientPolicyMu.Lock()
+	defer clientPolicyMu.Unlock()
+
+	policies := loadClientPolicies()
+	if req.Target == "" {
+		delete(policies, req.IP)
+	} else {
+		policies[req.IP] = req.Target
+	}
+
+	rawCfg, err := os.ReadFile(*mihomoCfgPath)
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "读取配置失败: " + err.Error()})
+		return
+	}
+	newCfg, err := applyClientPoliciesToYAML(string(rawCfg), policies)
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if err := applyConfigWithRollback(newCfg); err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "热重载失败: " + err.Error()})
+		return
+	}
+	if err := saveClientPolicies(policies); err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "保存策略状态失败: " + err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "ip": req.IP, "target": req.Target, "policies": policies})
+}

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# m@m Docker 容器轻量 journalctl 兼容层
+set -euo pipefail
+
+UNIT="mosdns"
+LINES=120
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -u) UNIT="${2%.service}"; shift 2 ;;
+    -n) LINES="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+
+LF="/var/log/mam/${UNIT}.log"
+if [[ -f "$LF" ]]; then
+  tail -n "$LINES" "$LF"
+else
+  echo "(暂无 ${UNIT} 日志输出)"
+fi

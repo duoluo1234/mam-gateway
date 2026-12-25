@@ -1,0 +1,1253 @@
+package main
+
+import (
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+var inboundsStatePath = flag.String("inbounds-state", "/etc/mihomo/inbounds-state.json", "custom inbounds state file path")
+
+const inboundCertDir = "/etc/mihomo/certs"
+
+type InboundItem struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Protocol   string `json:"protocol"` // "shadowsocks" | "trojan" | "vless" | "vless-ws" | "vless-reality" | "mixed"
+	Listen     string `json:"listen"`   // "0.0.0.0" | "::" | "127.0.0.1"
+	Port       int    `json:"port"`
+	Cipher     string `json:"cipher,omitempty"` // for shadowsocks
+	Username   string `json:"username,omitempty"`
+	Secret     string `json:"secret,omitempty"` // password or UUID (masked in list response)
+	SNI        string `json:"sni,omitempty"`
+	WSPath     string `json:"ws_path,omitempty"`
+	TLS        bool   `json:"tls,omitempty"`
+	CertPath   string `json:"cert_path,omitempty"`
+	KeyPath    string `json:"key_path,omitempty"`
+	PrivateKey string `json:"private_key,omitempty"` // REALITY X25519 private key (masked in list response)
+	PublicKey  string `json:"public_key,omitempty"`  // REALITY X25519 public key
+	ShortID    string `json:"short_id,omitempty"`    // REALITY short-id (hex)
+	Flow       string `json:"flow,omitempty"`        // e.g. xtls-rprx-vision
+	Dest       string `json:"dest,omitempty"`        // REALITY handshake dest, e.g. www.apple.com:443
+	Enabled    bool   `json:"enabled"`
+}
+
+type InboundsState struct {
+	Items []InboundItem `json:"items"`
+}
+
+var inboundsMu sync.Mutex
+
+func loadInboundsState() InboundsState {
+	inboundsMu.Lock()
+	defer inboundsMu.Unlock()
+	if b, err := os.ReadFile(*inboundsStatePath); err == nil {
+		var st InboundsState
+		if json.Unmarshal(b, &st) == nil {
+			return st
+		}
+	}
+	return InboundsState{Items: []InboundItem{}}
+}
+
+func saveInboundsStateFile(st InboundsState) error {
+	if err := os.MkdirAll(filepath.Dir(*inboundsStatePath), 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(*inboundsStatePath, b, 0o600)
+}
+
+func genRandomSecret(protocol, cipher string) string {
+	switch protocol {
+	case "vless", "vless-ws", "vless-reality":
+		var u [16]byte
+		_, _ = rand.Read(u[:])
+		u[6] = (u[6] & 0x0f) | 0x40
+		u[8] = (u[8] & 0x3f) | 0x80
+		return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
+	case "shadowsocks":
+		if strings.HasPrefix(cipher, "2022-blake3-aes-128") {
+			b := make([]byte, 16)
+			_, _ = rand.Read(b)
+			return base64.StdEncoding.EncodeToString(b)
+		}
+		if strings.HasPrefix(cipher, "2022-blake3-") {
+			b := make([]byte, 32)
+			_, _ = rand.Read(b)
+			return base64.StdEncoding.EncodeToString(b)
+		}
+	}
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func generateRealityKeyPair() (privB64, pubB64 string, err error) {
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return "", "", err
+	}
+	privB64 = base64.RawURLEncoding.EncodeToString(key.Bytes())
+	pubB64 = base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
+	return privB64, pubB64, nil
+}
+
+func generateRealityShortID() string {
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func parseRealityHandshake(sni, dest string) (host string, port int) {
+	sni = strings.TrimSpace(sni)
+	if sni == "" {
+		sni = "www.apple.com"
+	}
+	dest = strings.TrimSpace(dest)
+	if dest == "" {
+		return sni, 443
+	}
+	if idx := strings.LastIndex(dest, ":"); idx > 0 {
+		h := strings.TrimSpace(dest[:idx])
+		if p, err := strconv.Atoi(strings.TrimSpace(dest[idx+1:])); err == nil && p >= 1 && p <= 65535 {
+			if h != "" {
+				return h, p
+			}
+		}
+	}
+	return dest, 443
+}
+
+func ensureSelfSignedCert(id, sni string) (string, string, error) {
+	if err := os.MkdirAll(inboundCertDir, 0o700); err != nil {
+		return "", "", err
+	}
+	safeID := sanitizeKey(id)
+	if safeID == "" {
+		safeID = "default"
+	}
+	certPath := filepath.Join(inboundCertDir, safeID+".crt")
+	keyPath := filepath.Join(inboundCertDir, safeID+".key")
+	if _, err1 := os.Stat(certPath); err1 == nil {
+		if _, err2 := os.Stat(keyPath); err2 == nil {
+			return certPath, keyPath, nil
+		}
+	}
+	cn := strings.TrimSpace(sni)
+	if cn == "" {
+		cn = "home.ldm.local"
+	}
+	out, err := exec.Command("openssl", "req", "-x509", "-newkey", "ec",
+		"-pkeyopt", "ec_paramgen_curve:prime256v1",
+		"-keyout", keyPath, "-out", certPath,
+		"-days", "3650", "-nodes",
+		"-subj", "/CN="+cn).CombinedOutput()
+	if err != nil {
+		return "", "", fmt.Errorf("生成自签 TLS 证书失败: %s", strings.TrimSpace(string(out)))
+	}
+	_ = os.Chmod(keyPath, 0o600)
+	return certPath, keyPath, nil
+}
+
+func buildMihomoListenersYAML(st InboundsState) string {
+	var enabled []InboundItem
+	for _, it := range st.Items {
+		if it.Enabled && it.Port >= 1 && it.Port <= 65535 {
+			enabled = append(enabled, it)
+		}
+	}
+	dnsBindings := mosdnsSocksBindings(loadMosDNSConfig())
+	if len(enabled) == 0 && len(dnsBindings) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("listeners:\n")
+	for _, db := range dnsBindings {
+		b.WriteString(fmt.Sprintf("  - name: %s\n", db.Tag))
+		b.WriteString("    type: socks\n")
+		b.WriteString(fmt.Sprintf("    port: %d\n", db.Port))
+		b.WriteString("    listen: \"127.0.0.1\"\n")
+		b.WriteString(fmt.Sprintf("    proxy: %q\n", db.ProxyNode))
+		b.WriteString("    udp: true\n")
+	}
+	for _, it := range enabled {
+		listen := it.Listen
+		if listen == "" {
+			listen = "0.0.0.0"
+		}
+		name := sanitizeKey(it.ID)
+		if name == "" {
+			name = fmt.Sprintf("inb-%d", it.Port)
+		}
+		b.WriteString(fmt.Sprintf("  - name: %s\n", name))
+		if it.Protocol != "vless-ws" && it.Protocol != "vless-reality" {
+			b.WriteString(fmt.Sprintf("    type: %s\n", it.Protocol))
+		}
+		b.WriteString(fmt.Sprintf("    port: %d\n", it.Port))
+		b.WriteString(fmt.Sprintf("    listen: \"%s\"\n", listen))
+		switch it.Protocol {
+		case "shadowsocks":
+			cipher := it.Cipher
+			if cipher == "" {
+				cipher = "aes-256-gcm"
+			}
+			b.WriteString(fmt.Sprintf("    cipher: \"%s\"\n", cipher))
+			b.WriteString(fmt.Sprintf("    password: \"%s\"\n", it.Secret))
+			b.WriteString("    udp: true\n")
+		case "trojan":
+			b.WriteString("    users:\n")
+			b.WriteString(fmt.Sprintf("      - username: home\n        password: \"%s\"\n", it.Secret))
+			b.WriteString(fmt.Sprintf("    certificate: \"%s\"\n", it.CertPath))
+			b.WriteString(fmt.Sprintf("    private-key: \"%s\"\n", it.KeyPath))
+		case "vless":
+			b.WriteString("    users:\n")
+			b.WriteString(fmt.Sprintf("      - username: home\n        uuid: \"%s\"\n", it.Secret))
+			b.WriteString(fmt.Sprintf("    certificate: \"%s\"\n", it.CertPath))
+			b.WriteString(fmt.Sprintf("    private-key: \"%s\"\n", it.KeyPath))
+		case "vless-ws":
+			wsPath := it.WSPath
+			if wsPath == "" {
+				wsPath = "/ws"
+			}
+			b.WriteString("    type: vless\n")
+			b.WriteString(fmt.Sprintf("    ws-path: \"%s\"\n", wsPath))
+			b.WriteString("    users:\n")
+			b.WriteString(fmt.Sprintf("      - username: home\n        uuid: \"%s\"\n", it.Secret))
+			if it.TLS && it.CertPath != "" && it.KeyPath != "" {
+				b.WriteString(fmt.Sprintf("    certificate: \"%s\"\n", it.CertPath))
+				b.WriteString(fmt.Sprintf("    private-key: \"%s\"\n", it.KeyPath))
+			} else {
+				b.WriteString("    allow-insecure: true\n")
+			}
+		case "vless-reality":
+			sni := strings.TrimSpace(it.SNI)
+			if sni == "" {
+				sni = "www.apple.com"
+			}
+			hHost, hPort := parseRealityHandshake(sni, it.Dest)
+			flow := strings.TrimSpace(it.Flow)
+			if flow == "" {
+				flow = "xtls-rprx-vision"
+			}
+			b.WriteString("    type: vless\n")
+			b.WriteString("    users:\n")
+			b.WriteString(fmt.Sprintf("      - username: home\n        uuid: \"%s\"\n        flow: \"%s\"\n", it.Secret, flow))
+			b.WriteString("    reality-config:\n")
+			b.WriteString(fmt.Sprintf("      dest: \"%s:%d\"\n", hHost, hPort))
+			b.WriteString(fmt.Sprintf("      private-key: \"%s\"\n", it.PrivateKey))
+			b.WriteString("      short-id:\n")
+			b.WriteString(fmt.Sprintf("        - \"%s\"\n", it.ShortID))
+			b.WriteString("      server-names:\n")
+			b.WriteString(fmt.Sprintf("        - \"%s\"\n", sni))
+		case "mixed":
+			if it.Username != "" && it.Secret != "" {
+				b.WriteString("    users:\n")
+				b.WriteString(fmt.Sprintf("      - username: \"%s\"\n        password: \"%s\"\n", it.Username, it.Secret))
+			}
+		}
+	}
+	return b.String()
+}
+
+func replaceListenersSectionInConfig(cfgText string, st InboundsState) string {
+	const beginMark = "# LDM-LISTENERS-BEGIN"
+	const endMark = "# LDM-LISTENERS-END"
+
+	// Remove existing managed listeners block if present
+	if bIdx := strings.Index(cfgText, beginMark); bIdx >= 0 {
+		if eIdx := strings.Index(cfgText[bIdx:], endMark); eIdx >= 0 {
+			after := bIdx + eIdx + len(endMark)
+			if after < len(cfgText) && cfgText[after] == '\n' {
+				after++
+			}
+			cfgText = cfgText[:bIdx] + cfgText[after:]
+		}
+	}
+
+	block := buildMihomoListenersYAML(st)
+	if block == "" {
+		return cfgText
+	}
+	wrapped := beginMark + "\n" + block + endMark + "\n\n"
+	if idx := strings.Index(cfgText, "\nproxy-providers:"); idx >= 0 {
+		return cfgText[:idx+1] + wrapped + cfgText[idx+1:]
+	}
+	if idx := strings.Index(cfgText, "\nproxy-groups:"); idx >= 0 {
+		return cfgText[:idx+1] + wrapped + cfgText[idx+1:]
+	}
+	return cfgText + "\n" + wrapped
+}
+
+func syncMosDNSSocksListenersToProxy() {
+	raw, err := os.ReadFile(*mihomoCfgPath)
+	if err != nil {
+		return
+	}
+	st := loadInboundsState()
+	next := replaceListenersSectionInConfig(string(raw), st)
+	if next == string(raw) {
+		return
+	}
+	_ = applyConfigWithRollback(next)
+}
+
+func buildSingBoxCustomInbounds() []map[string]any {
+	st := loadInboundsState()
+	var out []map[string]any
+	for _, db := range mosdnsSocksBindings(loadMosDNSConfig()) {
+		out = append(out, map[string]any{
+			"type":        "socks",
+			"tag":         db.Tag,
+			"listen":      "127.0.0.1",
+			"listen_port": db.Port,
+		})
+	}
+	for _, it := range st.Items {
+		if !it.Enabled || it.Port <= 0 {
+			continue
+		}
+		listen := it.Listen
+		if listen == "" || listen == "0.0.0.0" {
+			listen = "0.0.0.0"
+		}
+		tag := "home-" + sanitizeKey(it.ID)
+		switch it.Protocol {
+		case "shadowsocks":
+			cipher := it.Cipher
+			if cipher == "" {
+				cipher = "aes-256-gcm"
+			}
+			out = append(out, map[string]any{
+				"type":        "shadowsocks",
+				"tag":         tag,
+				"listen":      listen,
+				"listen_port": it.Port,
+				"method":      cipher,
+				"password":    it.Secret,
+			})
+		case "trojan":
+			out = append(out, map[string]any{
+				"type":        "trojan",
+				"tag":         tag,
+				"listen":      listen,
+				"listen_port": it.Port,
+				"users":       []map[string]any{{"name": "home", "password": it.Secret}},
+				"tls": map[string]any{
+					"enabled":          true,
+					"server_name":      it.SNI,
+					"certificate_path": it.CertPath,
+					"key_path":         it.KeyPath,
+				},
+			})
+		case "vless":
+			out = append(out, map[string]any{
+				"type":        "vless",
+				"tag":         tag,
+				"listen":      listen,
+				"listen_port": it.Port,
+				"users":       []map[string]any{{"name": "home", "uuid": it.Secret}},
+				"tls": map[string]any{
+					"enabled":          true,
+					"server_name":      it.SNI,
+					"certificate_path": it.CertPath,
+					"key_path":         it.KeyPath,
+				},
+			})
+		case "vless-ws":
+			wsPath := it.WSPath
+			if wsPath == "" {
+				wsPath = "/ws"
+			}
+			inb := map[string]any{
+				"type":        "vless",
+				"tag":         tag,
+				"listen":      listen,
+				"listen_port": it.Port,
+				"users":       []map[string]any{{"name": "home", "uuid": it.Secret}},
+				"transport":   map[string]any{"type": "ws", "path": wsPath},
+			}
+			if it.TLS && it.CertPath != "" && it.KeyPath != "" {
+				inb["tls"] = map[string]any{
+					"enabled":          true,
+					"server_name":      it.SNI,
+					"certificate_path": it.CertPath,
+					"key_path":         it.KeyPath,
+				}
+			}
+			out = append(out, inb)
+		case "vless-reality":
+			sni := strings.TrimSpace(it.SNI)
+			if sni == "" {
+				sni = "www.apple.com"
+			}
+			hHost, hPort := parseRealityHandshake(sni, it.Dest)
+			flow := strings.TrimSpace(it.Flow)
+			if flow == "" {
+				flow = "xtls-rprx-vision"
+			}
+			out = append(out, map[string]any{
+				"type":        "vless",
+				"tag":         tag,
+				"listen":      listen,
+				"listen_port": it.Port,
+				"users":       []map[string]any{{"name": "home", "uuid": it.Secret, "flow": flow}},
+				"tls": map[string]any{
+					"enabled":     true,
+					"server_name": sni,
+					"reality": map[string]any{
+						"enabled":     true,
+						"handshake":   map[string]any{"server": hHost, "server_port": hPort},
+						"private_key": it.PrivateKey,
+						"short_id":    []string{it.ShortID},
+					},
+				},
+			})
+		case "mixed":
+			inb := map[string]any{
+				"type":        "mixed",
+				"tag":         tag,
+				"listen":      listen,
+				"listen_port": it.Port,
+			}
+			if it.Username != "" && it.Secret != "" {
+				inb["users"] = []map[string]any{{"username": it.Username, "password": it.Secret}}
+			}
+			out = append(out, inb)
+		}
+	}
+	return out
+}
+
+func maskSecret(s string) string {
+	if len(s) <= 6 {
+		if s == "" {
+			return ""
+		}
+		return "••••••"
+	}
+	return s[:3] + "••••••" + s[len(s)-3:]
+}
+
+func validateInboundPortConflict(st InboundsState, skipID string, port int) error {
+	reserved := map[int]string{53: "MosDNS", 80: "m@m 面板", 7874: "Fake-IP DNS", 7890: "Mixed 代理", 9090: "Clash API", 9099: "MosDNS API"}
+	if name, ok := reserved[port]; ok {
+		return fmt.Errorf("端口 %d 已被系统服务「%s」占用，请更换其他端口（如 10443 / 20880）", port, name)
+	}
+	if wgSt := loadWGState(); wgSt.Enabled && wgSt.Port == port {
+		return fmt.Errorf("端口 %d 已被 WireGuard 回家服务占用，请更换其他端口", port)
+	}
+	for _, it := range st.Items {
+		if it.ID != skipID && it.Port == port {
+			return fmt.Errorf("端口 %d 已被入站「%s」占用", port, it.Name)
+		}
+	}
+	return nil
+}
+
+func applyInboundsAndSave(st InboundsState) error {
+	raw, err := os.ReadFile(*mihomoCfgPath)
+	if err != nil {
+		return err
+	}
+	next := replaceListenersSectionInConfig(string(raw), st)
+	if err := saveInboundsStateFile(st); err != nil {
+		return err
+	}
+	if err := applyConfigWithRollback(next); err != nil {
+		return err
+	}
+	return nil
+}
+
+func handleInbounds(w http.ResponseWriter, r *http.Request) {
+	sub := strings.TrimPrefix(r.URL.Path, "/api/mam/inbounds")
+	sub = strings.TrimPrefix(sub, "/")
+
+	// GET /api/mam/inbounds/activity
+	if sub == "activity" && r.Method == http.MethodGet {
+		resp := collectInboundActivitySnapshot()
+		writeJSON(w, 200, resp)
+		return
+	}
+
+	// DELETE /api/mam/inbounds/activity (close all active non-TUN inbound connections only)
+	if sub == "activity" && r.Method == http.MethodDelete {
+		closed, failed := closeAllActiveInboundConns()
+		writeJSON(w, 200, map[string]any{"ok": true, "closed": closed, "failed": failed})
+		return
+	}
+
+	// GET /api/mam/inbounds
+	if sub == "" && r.Method == http.MethodGet {
+		st := loadInboundsState()
+		masked := make([]InboundItem, 0, len(st.Items))
+		for _, it := range st.Items {
+			cp := it
+			cp.Secret = maskSecret(it.Secret)
+			cp.PrivateKey = maskSecret(it.PrivateKey)
+			masked = append(masked, cp)
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok":    true,
+			"items": masked,
+			"native": []map[string]any{
+				{"name": "透明网关 TUN", "protocol": "tun", "listen": "utun", "port": 0, "desc": "接管 198.18.0.0/15 Fake-IP · MTU " + readUtunMTU()},
+				{"name": "MosDNS 服务", "protocol": "dns", "listen": "[::]", "port": 53, "desc": "全屋主 DNS 入口"},
+				{"name": "Mixed 混合代理", "protocol": "mixed", "listen": "*", "port": 7890, "desc": "局域网 HTTP / SOCKS5 代理端口"},
+			},
+		})
+		return
+	}
+
+	// POST /api/mam/inbounds (create)
+	if sub == "" && r.Method == http.MethodPost {
+		var body InboundItem
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		body.Name = strings.TrimSpace(body.Name)
+		body.Protocol = strings.ToLower(strings.TrimSpace(body.Protocol))
+		if body.Name == "" {
+			body.Name = "回家通道"
+		}
+		if body.Protocol != "shadowsocks" && body.Protocol != "trojan" && body.Protocol != "vless" && body.Protocol != "vless-ws" && body.Protocol != "vless-reality" && body.Protocol != "mixed" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "不支持的协议类型"})
+			return
+		}
+		if body.Port < 1 || body.Port > 65535 {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "端口需在 1–65535 之间"})
+			return
+		}
+		if body.Listen == "" {
+			body.Listen = "0.0.0.0"
+		}
+		st := loadInboundsState()
+		if err := validateInboundPortConflict(st, "", body.Port); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if body.ID == "" {
+			b := make([]byte, 4)
+			_, _ = rand.Read(b)
+			body.ID = "inb-" + hex.EncodeToString(b)
+		}
+		if body.Protocol == "shadowsocks" && body.Cipher == "" {
+			body.Cipher = "aes-256-gcm"
+		}
+		if body.Secret == "" && body.Protocol != "mixed" {
+			body.Secret = genRandomSecret(body.Protocol, body.Cipher)
+		}
+		if body.Protocol == "vless-ws" {
+			body.WSPath = strings.TrimSpace(body.WSPath)
+			if body.WSPath == "" {
+				body.WSPath = "/ws"
+			}
+			if !strings.HasPrefix(body.WSPath, "/") {
+				body.WSPath = "/" + body.WSPath
+			}
+		}
+		if body.Protocol == "vless-reality" {
+			body.SNI = strings.TrimSpace(body.SNI)
+			if body.SNI == "" {
+				body.SNI = "www.apple.com"
+			}
+			body.Flow = strings.TrimSpace(body.Flow)
+			if body.Flow == "" {
+				body.Flow = "xtls-rprx-vision"
+			}
+			hHost, hPort := parseRealityHandshake(body.SNI, body.Dest)
+			body.Dest = fmt.Sprintf("%s:%d", hHost, hPort)
+			if body.PrivateKey == "" || body.PublicKey == "" {
+				priv, pub, err := generateRealityKeyPair()
+				if err != nil {
+					writeJSON(w, 500, map[string]any{"ok": false, "error": "生成 REALITY X25519 密钥对失败: " + err.Error()})
+					return
+				}
+				body.PrivateKey, body.PublicKey = priv, pub
+			}
+			body.ShortID = strings.ToLower(strings.TrimSpace(body.ShortID))
+			if body.ShortID == "" {
+				body.ShortID = generateRealityShortID()
+			}
+		}
+		if body.Protocol == "trojan" || body.Protocol == "vless" || (body.Protocol == "vless-ws" && body.TLS) {
+			if body.CertPath == "" || body.KeyPath == "" {
+				c, k, err := ensureSelfSignedCert(body.ID, body.SNI)
+				if err != nil {
+					writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
+				body.CertPath, body.KeyPath = c, k
+			}
+		}
+		st.Items = append(st.Items, body)
+		if err := applyInboundsAndSave(st); err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		body.Secret = maskSecret(body.Secret)
+		body.PrivateKey = maskSecret(body.PrivateKey)
+		writeJSON(w, 200, map[string]any{"ok": true, "item": body})
+		return
+	}
+
+	// POST /api/mam/inbounds/{id}/export
+	if strings.HasSuffix(sub, "/export") && r.Method == http.MethodPost {
+		id := strings.TrimSuffix(sub, "/export")
+		var req struct {
+			Host     string `json:"host"`
+			ExtPort  int    `json:"ext_port"`
+			HomeCIDR string `json:"home_cidr"`
+			Mode     string `json:"mode"` // "home_only" | "home_proxy"
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		st := loadInboundsState()
+		var target *InboundItem
+		for i := range st.Items {
+			if st.Items[i].ID == id {
+				target = &st.Items[i]
+				break
+			}
+		}
+		if target == nil {
+			writeJSON(w, 404, map[string]any{"ok": false, "error": "入站不存在"})
+			return
+		}
+		host := strings.TrimSpace(req.Host)
+		if host == "" {
+			host = "your-ddns.example.com"
+		}
+		port := req.ExtPort
+		if port <= 0 || port > 65535 {
+			port = target.Port
+		}
+		cidr := strings.TrimSpace(req.HomeCIDR)
+		if cidr == "" {
+			cidr = "192.168.0.0/24"
+		}
+		mode := req.Mode
+		if mode != "home_proxy" {
+			mode = "home_only"
+		}
+		shareURI, clashYAML, singJSON := buildHomeExportConfigs(*target, host, port, cidr, mode)
+		v2RulesCompact, v2RulesPretty := buildV2RayNGRoutingRuleset(cidr, mode)
+		writeJSON(w, 200, map[string]any{
+			"ok":                   true,
+			"name":                 target.Name,
+			"protocol":             target.Protocol,
+			"share_uri":            shareURI,
+			"qr_svg":               renderLocalQRSVG(shareURI),
+			"v2rayng_rules_json":   v2RulesPretty,
+			"v2rayng_rules_qr_svg": renderLocalQRSVG(v2RulesCompact),
+			"clash_yaml":           clashYAML,
+			"sing_json":            singJSON,
+		})
+		return
+	}
+
+	// PUT /api/mam/inbounds/{id} (update / toggle)
+	if sub != "" && r.Method == http.MethodPut {
+		var body InboundItem
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		st := loadInboundsState()
+		idx := -1
+		for i := range st.Items {
+			if st.Items[i].ID == sub {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			writeJSON(w, 404, map[string]any{"ok": false, "error": "入站不存在"})
+			return
+		}
+		old := st.Items[idx]
+		if body.Name != "" {
+			old.Name = strings.TrimSpace(body.Name)
+		}
+		if body.Listen != "" {
+			old.Listen = body.Listen
+		}
+		if body.Port >= 1 && body.Port <= 65535 {
+			if err := validateInboundPortConflict(st, sub, body.Port); err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			old.Port = body.Port
+		}
+		if body.Cipher != "" {
+			old.Cipher = body.Cipher
+		}
+		if body.Username != "" {
+			old.Username = body.Username
+		}
+		if body.Secret != "" && !strings.Contains(body.Secret, "••") {
+			old.Secret = body.Secret
+		}
+		if body.SNI != "" {
+			old.SNI = body.SNI
+		}
+		if old.Protocol == "vless-ws" {
+			if strings.TrimSpace(body.WSPath) != "" {
+				p := strings.TrimSpace(body.WSPath)
+				if !strings.HasPrefix(p, "/") {
+					p = "/" + p
+				}
+				old.WSPath = p
+			}
+			old.TLS = body.TLS
+			if old.TLS && (old.CertPath == "" || old.KeyPath == "") {
+				if c, k, err := ensureSelfSignedCert(old.ID, old.SNI); err == nil {
+					old.CertPath, old.KeyPath = c, k
+				}
+			}
+		}
+		if old.Protocol == "vless-reality" {
+			if strings.TrimSpace(old.SNI) == "" {
+				old.SNI = "www.apple.com"
+			}
+			if strings.TrimSpace(body.Dest) != "" {
+				hHost, hPort := parseRealityHandshake(old.SNI, body.Dest)
+				old.Dest = fmt.Sprintf("%s:%d", hHost, hPort)
+			} else if strings.TrimSpace(body.SNI) != "" || old.Dest == "" {
+				old.Dest = old.SNI + ":443"
+			}
+			if strings.TrimSpace(body.ShortID) != "" {
+				old.ShortID = strings.ToLower(strings.TrimSpace(body.ShortID))
+			}
+			if strings.TrimSpace(body.Flow) != "" {
+				old.Flow = strings.TrimSpace(body.Flow)
+			} else if old.Flow == "" {
+				old.Flow = "xtls-rprx-vision"
+			}
+			if old.PrivateKey == "" || old.PublicKey == "" {
+				if priv, pub, err := generateRealityKeyPair(); err == nil {
+					old.PrivateKey, old.PublicKey = priv, pub
+				}
+			}
+			if old.ShortID == "" {
+				old.ShortID = generateRealityShortID()
+			}
+		}
+		old.Enabled = body.Enabled
+		st.Items[idx] = old
+		if err := applyInboundsAndSave(st); err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+
+	// DELETE /api/mam/inbounds/{id}
+	if sub != "" && r.Method == http.MethodDelete {
+		st := loadInboundsState()
+		next := make([]InboundItem, 0, len(st.Items))
+		found := false
+		for _, it := range st.Items {
+			if it.ID == sub {
+				found = true
+				continue
+			}
+			next = append(next, it)
+		}
+		if !found {
+			writeJSON(w, 404, map[string]any{"ok": false, "error": "入站不存在"})
+			return
+		}
+		st.Items = next
+		if err := applyInboundsAndSave(st); err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+
+	writeJSON(w, 405, map[string]any{"ok": false, "error": "method not allowed"})
+}
+
+func buildHomeExportConfigs(it InboundItem, host string, port int, homeCIDR, mode string) (shareURI, clashYAML, singJSON string) {
+	sni := it.SNI
+	if sni == "" {
+		sni = host
+	}
+	label := url.QueryEscape(it.Name)
+	var clashProxy string
+	var sbOut map[string]any
+
+	switch it.Protocol {
+	case "shadowsocks":
+		cipher := it.Cipher
+		if cipher == "" {
+			cipher = "aes-256-gcm"
+		}
+		cred := base64.StdEncoding.EncodeToString([]byte(cipher + ":" + it.Secret))
+		shareURI = fmt.Sprintf("ss://%s@%s:%d#%s", cred, host, port, label)
+		clashProxy = fmt.Sprintf(`  - name: "🏠 %s"
+    type: ss
+    server: %s
+    port: %d
+    cipher: %s
+    password: "%s"
+    udp: true`, it.Name, host, port, cipher, it.Secret)
+		sbOut = map[string]any{
+			"type": "shadowsocks", "tag": "home-gw", "server": host, "server_port": port, "method": cipher, "password": it.Secret,
+		}
+	case "trojan":
+		shareURI = fmt.Sprintf("trojan://%s@%s:%d?sni=%s&allowInsecure=1#%s", url.QueryEscape(it.Secret), host, port, url.QueryEscape(sni), label)
+		clashProxy = fmt.Sprintf(`  - name: "🏠 %s"
+    type: trojan
+    server: %s
+    port: %d
+    password: "%s"
+    sni: %s
+    skip-cert-verify: true
+    udp: true`, it.Name, host, port, it.Secret, sni)
+		sbOut = map[string]any{
+			"type": "trojan", "tag": "home-gw", "server": host, "server_port": port, "password": it.Secret,
+			"tls": map[string]any{"enabled": true, "server_name": sni, "insecure": true},
+		}
+	case "vless":
+		shareURI = fmt.Sprintf("vless://%s@%s:%d?encryption=none&security=tls&sni=%s&allowInsecure=1#%s", it.Secret, host, port, url.QueryEscape(sni), label)
+		clashProxy = fmt.Sprintf(`  - name: "🏠 %s"
+    type: vless
+    server: %s
+    port: %d
+    uuid: %s
+    tls: true
+    servername: %s
+    skip-cert-verify: true
+    udp: true`, it.Name, host, port, it.Secret, sni)
+		sbOut = map[string]any{
+			"type": "vless", "tag": "home-gw", "server": host, "server_port": port, "uuid": it.Secret,
+			"tls": map[string]any{"enabled": true, "server_name": sni, "insecure": true},
+		}
+	case "vless-ws":
+		wsPath := it.WSPath
+		if wsPath == "" {
+			wsPath = "/ws"
+		}
+		useTLS := it.TLS || port == 443
+		sec := "none"
+		tlsLine := "    tls: false\n"
+		if useTLS {
+			sec = "tls"
+			tlsLine = fmt.Sprintf("    tls: true\n    servername: %s\n    skip-cert-verify: true\n", sni)
+		}
+		shareURI = fmt.Sprintf("vless://%s@%s:%d?encryption=none&security=%s&type=ws&path=%s&host=%s%s#%s",
+			it.Secret, host, port, sec, url.QueryEscape(wsPath), url.QueryEscape(sni),
+			func() string {
+				if useTLS {
+					return "&sni=" + url.QueryEscape(sni) + "&allowInsecure=1"
+				}
+				return ""
+			}(), label)
+		clashProxy = fmt.Sprintf(`  - name: "🏠 %s"
+    type: vless
+    server: %s
+    port: %d
+    uuid: %s
+%s    network: ws
+    ws-opts:
+      path: %s
+      headers:
+        Host: %s
+    udp: true`, it.Name, host, port, it.Secret, tlsLine, wsPath, sni)
+		sbOut = map[string]any{
+			"type": "vless", "tag": "home-gw", "server": host, "server_port": port, "uuid": it.Secret,
+			"transport": map[string]any{"type": "ws", "path": wsPath, "headers": map[string]string{"Host": sni}},
+		}
+		if useTLS {
+			sbOut["tls"] = map[string]any{"enabled": true, "server_name": sni, "insecure": true}
+		}
+	case "vless-reality":
+		rSNI := strings.TrimSpace(it.SNI)
+		if rSNI == "" {
+			rSNI = "www.apple.com"
+		}
+		flow := strings.TrimSpace(it.Flow)
+		if flow == "" {
+			flow = "xtls-rprx-vision"
+		}
+		shareURI = fmt.Sprintf("vless://%s@%s:%d?encryption=none&flow=%s&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp#%s",
+			it.Secret, host, port, url.QueryEscape(flow), url.QueryEscape(rSNI), url.QueryEscape(it.PublicKey), url.QueryEscape(it.ShortID), label)
+		clashProxy = fmt.Sprintf(`  - name: "🏠 %s"
+    type: vless
+    server: %s
+    port: %d
+    uuid: %s
+    network: tcp
+    tls: true
+    udp: true
+    flow: %s
+    servername: %s
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: %s
+      short-id: %s`, it.Name, host, port, it.Secret, flow, rSNI, it.PublicKey, it.ShortID)
+		sbOut = map[string]any{
+			"type":        "vless",
+			"tag":         "home-gw",
+			"server":      host,
+			"server_port": port,
+			"uuid":        it.Secret,
+			"flow":        flow,
+			"tls": map[string]any{
+				"enabled":     true,
+				"server_name": rSNI,
+				"utls":        map[string]any{"enabled": true, "fingerprint": "chrome"},
+				"reality": map[string]any{
+					"enabled":    true,
+					"public_key": it.PublicKey,
+					"short_id":   it.ShortID,
+				},
+			},
+		}
+	default: // mixed
+		authPart := ""
+		if it.Username != "" {
+			authPart = url.QueryEscape(it.Username) + ":" + url.QueryEscape(it.Secret) + "@"
+		}
+		shareURI = fmt.Sprintf("socks5://%s%s:%d#%s", authPart, host, port, label)
+		clashProxy = fmt.Sprintf(`  - name: "🏠 %s"
+    type: socks5
+    server: %s
+    port: %d
+    username: "%s"
+    password: "%s"
+    udp: true`, it.Name, host, port, it.Username, it.Secret)
+		sbOut = map[string]any{
+			"type": "socks", "tag": "home-gw", "server": host, "server_port": port, "username": it.Username, "password": it.Secret,
+		}
+	}
+
+	finalRule := "DIRECT"
+	if mode == "home_proxy" {
+		finalRule = fmt.Sprintf("🏠 %s", it.Name)
+	}
+	clashYAML = fmt.Sprintf(`# m@m 回家客户端配置（模式：%s）
+proxies:
+%s
+
+rules:
+  - IP-CIDR,%s,🏠 %s,no-resolve
+  - MATCH,%s
+`, mode, clashProxy, homeCIDR, it.Name, finalRule)
+
+	sbFinal := "direct"
+	if mode == "home_proxy" {
+		sbFinal = "home-gw"
+	}
+	sbDoc := map[string]any{
+		"outbounds": []any{sbOut, map[string]any{"type": "direct", "tag": "direct"}},
+		"route": map[string]any{
+			"rules": []map[string]any{{"ip_cidr": []string{homeCIDR}, "outbound": "home-gw"}},
+			"final": sbFinal,
+		},
+	}
+	sbB, _ := json.MarshalIndent(sbDoc, "", "  ")
+	singJSON = string(sbB)
+	return
+}
+
+func buildV2RayNGRoutingRuleset(homeCIDR, mode string) (compactJSON, prettyJSON string) {
+	cidr := strings.TrimSpace(homeCIDR)
+	if cidr == "" {
+		cidr = "192.168.0.0/24"
+	}
+	var rules []map[string]any
+	if mode == "home_proxy" {
+		rules = []map[string]any{
+			{"remarks": "m@m 家里内网走回家", "outboundTag": "proxy", "ip": []string{cidr}, "enabled": true},
+			{"remarks": "其余私有网段直连", "outboundTag": "direct", "ip": []string{"geoip:private"}, "enabled": true},
+			{"remarks": "国内域名直连", "outboundTag": "direct", "domain": []string{"geosite:cn"}, "enabled": true},
+			{"remarks": "国内 IP 直连", "outboundTag": "direct", "ip": []string{"geoip:cn"}, "enabled": true},
+			{"remarks": "其余海外走家里网关", "outboundTag": "proxy", "ip": []string{"0.0.0.0/0", "::/0"}, "enabled": true},
+		}
+	} else {
+		rules = []map[string]any{
+			{"remarks": "m@m 家里内网走回家", "outboundTag": "proxy", "ip": []string{cidr}, "enabled": true},
+			{"remarks": "其余全部直连", "outboundTag": "direct", "ip": []string{"geoip:private", "0.0.0.0/0", "::/0"}, "enabled": true},
+		}
+	}
+	cB, _ := json.Marshal(rules)
+	pB, _ := json.MarshalIndent(rules, "", "  ")
+	return string(cB), string(pB)
+}
+
+type InboundConnRecord struct {
+	ID           string `json:"id"`
+	InboundID    string `json:"inbound_id"`
+	InboundName  string `json:"inbound_name"`
+	InboundPort  string `json:"inbound_port"`
+	InboundType  string `json:"inbound_type"`
+	InboundUser  string `json:"inbound_user,omitempty"`
+	SourceIP     string `json:"source_ip"`
+	SourcePort   string `json:"source_port"`
+	Target       string `json:"target"`
+	Network      string `json:"network"`
+	Outbound     string `json:"outbound"`
+	Rule         string `json:"rule,omitempty"`
+	Upload       int64  `json:"upload"`
+	Download     int64  `json:"download"`
+	Start        string `json:"start"`
+	LastSeen     int64  `json:"last_seen"`
+	Active       bool   `json:"active"`
+}
+
+type inboundSummaryStat struct {
+	ActiveCount int   `json:"active_count"`
+	RecentCount int   `json:"recent_count"`
+	Upload      int64 `json:"upload"`
+	Download    int64 `json:"download"`
+}
+
+var (
+	inbActMu      sync.Mutex
+	inbActHistory = map[string]InboundConnRecord{}
+)
+
+func startInboundActivitySampler() {
+	go func() {
+		ticker := time.NewTicker(4 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			_ = collectInboundActivitySnapshot()
+		}
+	}()
+}
+
+func resolveInboundDisplayName(inbName, inbPort, inbType string, customByID map[string]InboundItem, customByPort map[string]InboundItem) (id, display string) {
+	if it, ok := customByID[inbName]; ok {
+		return it.ID, it.Name
+	}
+	if it, ok := customByPort[inbPort]; ok {
+		return it.ID, it.Name
+	}
+	if inbPort == "7890" || strings.Contains(strings.ToLower(inbName), "mixed") {
+		return "native-mixed", "Mixed 混合代理"
+	}
+	if inbName != "" {
+		return inbName, inbName
+	}
+	if inbType != "" {
+		return strings.ToLower(inbType), inbType
+	}
+	return "inbound", "未知入站"
+}
+
+func parseMihomoInboundConns(raw []byte, st InboundsState, nowUnix int64) []InboundConnRecord {
+	var payload struct {
+		Connections []struct {
+			ID       string   `json:"id"`
+			Upload   int64    `json:"upload"`
+			Download int64    `json:"download"`
+			Start    string   `json:"start"`
+			Chains   []string `json:"chains"`
+			Rule     string   `json:"rule"`
+			RulePay  string   `json:"rulePayload"`
+			Metadata struct {
+				Network         string `json:"network"`
+				Type            string `json:"type"`
+				SourceIP        string `json:"sourceIP"`
+				SourcePort      string `json:"sourcePort"`
+				DestinationIP   string `json:"destinationIP"`
+				DestinationPort string `json:"destinationPort"`
+				Host            string `json:"host"`
+				InboundPort     string `json:"inboundPort"`
+				InboundName     string `json:"inboundName"`
+				InboundUser     string `json:"inboundUser"`
+			} `json:"metadata"`
+		} `json:"connections"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil
+	}
+
+	customByID := map[string]InboundItem{}
+	customByPort := map[string]InboundItem{}
+	for _, it := range st.Items {
+		k := sanitizeKey(it.ID)
+		if k != "" {
+			customByID[k] = it
+		}
+		customByID[it.ID] = it
+		if it.Port > 0 {
+			customByPort[strconv.Itoa(it.Port)] = it
+		}
+	}
+
+	out := make([]InboundConnRecord, 0, 16)
+	for _, c := range payload.Connections {
+		tLower := strings.ToLower(strings.TrimSpace(c.Metadata.Type))
+		nUpper := strings.ToUpper(strings.TrimSpace(c.Metadata.InboundName))
+		// Skip transparent gateway TUN and native mixed(:7890) background traffic; focus on custom home inbounds
+		if tLower == "tun" || nUpper == "DEFAULT-TUN" || tLower == "redir" || tLower == "tproxy" {
+			continue
+		}
+		if _, okID := customByID[c.Metadata.InboundName]; !okID {
+			if _, okPort := customByPort[c.Metadata.InboundPort]; !okPort {
+				continue
+			}
+		}
+		inbID, inbDisplay := resolveInboundDisplayName(c.Metadata.InboundName, c.Metadata.InboundPort, c.Metadata.Type, customByID, customByPort)
+		targetHost := strings.TrimSpace(c.Metadata.Host)
+		if targetHost == "" {
+			targetHost = strings.TrimSpace(c.Metadata.DestinationIP)
+		}
+		target := targetHost
+		if c.Metadata.DestinationPort != "" {
+			if strings.Contains(targetHost, ":") {
+				target = "[" + targetHost + "]:" + c.Metadata.DestinationPort
+			} else {
+				target = targetHost + ":" + c.Metadata.DestinationPort
+			}
+		}
+		outbound := ""
+		if len(c.Chains) > 0 {
+			outbound = c.Chains[0]
+		}
+		ruleStr := c.Rule
+		if c.RulePay != "" {
+			ruleStr = c.Rule + "(" + c.RulePay + ")"
+		}
+		out = append(out, InboundConnRecord{
+			ID:          c.ID,
+			InboundID:   inbID,
+			InboundName: inbDisplay,
+			InboundPort: c.Metadata.InboundPort,
+			InboundType: c.Metadata.Type,
+			InboundUser: c.Metadata.InboundUser,
+			SourceIP:    c.Metadata.SourceIP,
+			SourcePort:  c.Metadata.SourcePort,
+			Target:      target,
+			Network:     strings.ToUpper(c.Metadata.Network),
+			Outbound:    outbound,
+			Rule:        ruleStr,
+			Upload:      c.Upload,
+			Download:    c.Download,
+			Start:       c.Start,
+			LastSeen:    nowUnix,
+			Active:      true,
+		})
+	}
+	return out
+}
+
+func collectInboundActivitySnapshot() map[string]any {
+	st := loadInboundsState()
+	nowUnix := time.Now().Unix()
+	var active []InboundConnRecord
+	if raw, code, err := mihomoReq("GET", "/connections", nil); err == nil && code == 200 {
+		active = parseMihomoInboundConns(raw, st, nowUnix)
+	}
+
+	inbActMu.Lock()
+	activeSet := make(map[string]bool, len(active))
+	for _, rec := range active {
+		activeSet[rec.ID] = true
+		inbActHistory[rec.ID] = rec
+	}
+	for id, rec := range inbActHistory {
+		if !activeSet[id] {
+			rec.Active = false
+			inbActHistory[id] = rec
+		}
+	}
+	all := make([]InboundConnRecord, 0, len(inbActHistory))
+	for _, rec := range inbActHistory {
+		all = append(all, rec)
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].Active != all[j].Active {
+			return all[i].Active
+		}
+		if all[i].LastSeen != all[j].LastSeen {
+			return all[i].LastSeen > all[j].LastSeen
+		}
+		return all[i].Start > all[j].Start
+	})
+	const maxHistory = 80
+	if len(all) > maxHistory {
+		for _, drop := range all[maxHistory:] {
+			delete(inbActHistory, drop.ID)
+		}
+		all = all[:maxHistory]
+	}
+	inbActMu.Unlock()
+
+	byInbound := map[string]*inboundSummaryStat{}
+	uniqIPs := map[string]bool{}
+	for _, rec := range all {
+		if rec.SourceIP != "" {
+			uniqIPs[rec.SourceIP] = true
+		}
+		bs, ok := byInbound[rec.InboundID]
+		if !ok {
+			bs = &inboundSummaryStat{}
+			byInbound[rec.InboundID] = bs
+		}
+		bs.RecentCount++
+		bs.Upload += rec.Upload
+		bs.Download += rec.Download
+		if rec.Active {
+			bs.ActiveCount++
+		}
+	}
+	if active == nil {
+		active = []InboundConnRecord{}
+	}
+	return map[string]any{
+		"ok":             true,
+		"active_count":   len(active),
+		"recent_count":   len(all),
+		"unique_clients": len(uniqIPs),
+		"active":         active,
+		"recent":         all,
+		"by_inbound":     byInbound,
+		"updated_at":     nowUnix,
+	}
+}
+
+func closeAllActiveInboundConns() (closed, failed int) {
+	st := loadInboundsState()
+	raw, code, err := mihomoReq("GET", "/connections", nil)
+	if err != nil || code != 200 {
+		return 0, 0
+	}
+	active := parseMihomoInboundConns(raw, st, time.Now().Unix())
+	for _, rec := range active {
+		if rec.ID == "" {
+			continue
+		}
+		if _, c, e := mihomoReq("DELETE", "/connections/"+url.PathEscape(rec.ID), nil); e == nil && c >= 200 && c < 300 {
+			closed++
+		} else {
+			failed++
+		}
+	}
+	return closed, failed
+}
