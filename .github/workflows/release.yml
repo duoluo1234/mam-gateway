@@ -1,0 +1,109 @@
+name: Release m@m Gateway
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-packages:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download official cores (MosDNS v5 + Mihomo + sing-box)
+        env:
+          ARCH: ${{ matrix.arch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "cores/linux-${ARCH}" /tmp/dl
+
+          # 1. MosDNS v5
+          MOS_URL=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" https://api.github.com/repos/IrineSistiana/mosdns/releases/latest \
+            | jq -r ".assets[] | select(.name | test(\"mosdns-linux-${ARCH}\\\\.zip$\")) | .browser_download_url" | head -n 1)
+          curl -fsSL -o /tmp/dl/mosdns.zip "$MOS_URL"
+          unzip -o /tmp/dl/mosdns.zip mosdns -d "cores/linux-${ARCH}/"
+          chmod +x "cores/linux-${ARCH}/mosdns"
+
+          # 2. Mihomo (Meta)
+          if [ "$ARCH" = "amd64" ]; then
+            MH_PAT="mihomo-linux-amd64-compatible-v.*\\.gz$"
+          else
+            MH_PAT="mihomo-linux-arm64-v.*\\.gz$"
+          fi
+          MH_URL=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" https://api.github.com/repos/MetaCubeX/mihomo/releases/latest \
+            | jq -r ".assets[] | select(.name | test(\"${MH_PAT}\")) | .browser_download_url" | head -n 1)
+          curl -fsSL -o /tmp/dl/mihomo.gz "$MH_URL"
+          gunzip -c /tmp/dl/mihomo.gz > "cores/linux-${ARCH}/mihomo"
+          chmod +x "cores/linux-${ARCH}/mihomo"
+
+          # 3. sing-box
+          SB_URL=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" https://api.github.com/repos/SagerNet/sing-box/releases/latest \
+            | jq -r ".assets[] | select(.name | test(\"sing-box-.*-linux-${ARCH}\\\\.tar\\\\.gz$\")) | .browser_download_url" | head -n 1)
+          curl -fsSL -o /tmp/dl/sing-box.tar.gz "$SB_URL"
+          tar -xzf /tmp/dl/sing-box.tar.gz -C /tmp/dl/
+          cp /tmp/dl/sing-box-*/sing-box "cores/linux-${ARCH}/sing-box"
+          chmod +x "cores/linux-${ARCH}/sing-box"
+
+      - name: Build & Package offline tarball
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          VER="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          fi
+          ARCH="$ARCH" VER="$VER" bash package.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mam-gateway-${{ matrix.arch }}
+          path: dist/mam-gateway-*.tar.gz
+
+  publish-release:
+    needs: build-packages
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd release-assets
+          sha256sum mam-gateway-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*
