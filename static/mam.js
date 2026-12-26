@@ -6635,7 +6635,7 @@
           var site = RADAR_SITES[i];
           if (!rt || !site) return;
           var anom = '';
-          if (site.expectDirect && it.is_fakeip) anom = '⚠️ 误走代理';
+          if (site.expectDirect && (it.is_fakeip || (it.leaf_node && it.leaf_node !== 'DIRECT'))) anom = '⚠️ 误走代理';
           else if (!site.expectDirect && !it.is_fakeip && it.leaf_node === 'DIRECT') anom = '⚠️ 漏分流';
           if (anom) {
             rt.className = 'wis-pill bad';

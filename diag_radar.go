@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -1057,6 +1058,61 @@ func handleDiagUnlock(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "items": out, "checked_at": time.Now().Format("15:04:05")})
 }
 
+// geoIPCNMatch loads /etc/mosdns/rules/geoip_cn.txt (cached by mtime) to classify Real-IP addresses.
+var (
+	geoIPCNMu    sync.RWMutex
+	geoIPCNMtime time.Time
+	geoIPCNNets  []*net.IPNet
+)
+
+func isChinaOrPrivateIP(ipStr string) bool {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return false
+	}
+	if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+		return true
+	}
+	v4 := ip.To4()
+	if v4 == nil {
+		return false
+	}
+	const geoFile = "/etc/mosdns/rules/geoip_cn.txt"
+	fi, err := os.Stat(geoFile)
+	if err == nil {
+		geoIPCNMu.RLock()
+		needReload := len(geoIPCNNets) == 0 || !fi.ModTime().Equal(geoIPCNMtime)
+		geoIPCNMu.RUnlock()
+		if needReload {
+			if data, rerr := os.ReadFile(geoFile); rerr == nil {
+				var nets []*net.IPNet
+				for _, line := range strings.Split(string(data), "\n") {
+					s := strings.TrimSpace(line)
+					if s == "" || strings.HasPrefix(s, "#") {
+						continue
+					}
+					if _, n, perr := net.ParseCIDR(s); perr == nil {
+						nets = append(nets, n)
+					}
+				}
+				geoIPCNMu.Lock()
+				geoIPCNNets = nets
+				geoIPCNMtime = fi.ModTime()
+				geoIPCNMu.Unlock()
+			}
+		}
+	}
+	geoIPCNMu.RLock()
+	nets := geoIPCNNets
+	geoIPCNMu.RUnlock()
+	for _, n := range nets {
+		if n.Contains(v4) {
+			return true
+		}
+	}
+	return false
+}
+
 func handleDiagInspect(w http.ResponseWriter, r *http.Request) {
 	raw := strings.TrimSpace(r.URL.Query().Get("domains"))
 	if raw == "" {
@@ -1068,12 +1124,20 @@ func handleDiagInspect(w http.ResponseWriter, r *http.Request) {
 		parts = parts[:40]
 	}
 
-	// Snapshot active Mihomo connections once
-	connMap := map[string]struct {
+	mosCfg := loadMosDNSConfig()
+	isRealIPMode := mosCfg.Mode != "" && mosCfg.Mode != "fakeip"
+
+	// Resolve default proxy leaf node once for fallback display
+	_, defaultLeaf, _ := resolveMihomoOutboundChain("🚀 默认代理")
+
+	// Snapshot active Mihomo connections once (support both Host and SniffHost for Real-IP)
+	type connHit struct {
 		rule  string
 		leaf  string
 		chain []string
-	}{}
+	}
+	connMap := map[string]connHit{}
+	ipConnMap := map[string]connHit{}
 	if b, code, err := mihomoReq("GET", "/connections", nil); err == nil && code == 200 {
 		var cResp struct {
 			Connections []struct {
@@ -1081,19 +1145,14 @@ func handleDiagInspect(w http.ResponseWriter, r *http.Request) {
 				RulePayload string   `json:"rulePayload"`
 				Chains      []string `json:"chains"`
 				Metadata    struct {
-					Host string `json:"host"`
+					Host          string `json:"host"`
+					SniffHost     string `json:"sniffHost"`
+					DestinationIP string `json:"destinationIP"`
 				} `json:"metadata"`
 			} `json:"connections"`
 		}
 		if json.Unmarshal(b, &cResp) == nil {
 			for _, c := range cResp.Connections {
-				h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(c.Metadata.Host), "."))
-				if h == "" {
-					continue
-				}
-				if _, exists := connMap[h]; exists {
-					continue
-				}
 				rName := c.RulePayload
 				if rName == "" {
 					rName = c.Rule
@@ -1102,11 +1161,20 @@ func handleDiagInspect(w http.ResponseWriter, r *http.Request) {
 				if len(c.Chains) > 0 {
 					leaf = c.Chains[0]
 				}
-				connMap[h] = struct {
-					rule  string
-					leaf  string
-					chain []string
-				}{rule: rName, leaf: leaf, chain: c.Chains}
+				hit := connHit{rule: rName, leaf: leaf, chain: c.Chains}
+				for _, cand := range []string{c.Metadata.Host, c.Metadata.SniffHost} {
+					h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cand), "."))
+					if h != "" {
+						if _, exists := connMap[h]; !exists {
+							connMap[h] = hit
+						}
+					}
+				}
+				if dip := strings.TrimSpace(c.Metadata.DestinationIP); dip != "" {
+					if _, exists := ipConnMap[dip]; !exists {
+						ipConnMap[dip] = hit
+					}
+				}
 			}
 		}
 	}
@@ -1136,16 +1204,52 @@ func handleDiagInspect(w http.ResponseWriter, r *http.Request) {
 				IsFakeIP:   dl.IsFakeIP,
 				DNSVerdict: dl.Verdict,
 			}
-			if !dl.IsFakeIP && len(dl.IPs) > 0 {
-				it.Rule = "MosDNS 直连"
-				it.LeafNode = "DIRECT"
-			} else if cm, ok := connMap[dom]; ok {
+			// 1. Prefer live connection match (most accurate in both Fake-IP and Real-IP modes)
+			if cm, ok := connMap[dom]; ok {
 				it.Rule = cm.rule
 				it.LeafNode = cm.leaf
-			} else {
+				if isRealIPMode && !dl.IsFakeIP && len(dl.IPs) > 0 && cm.leaf != "DIRECT" {
+					it.DNSVerdict = "Real-IP 境外解析 (" + dl.IPs[0] + ")"
+				}
+			} else if dl.IsFakeIP {
+				// 2. Fake-IP mode proxy route
 				it.Rule = "Fake-IP 代理"
-				_, leaf, _ := resolveMihomoOutboundChain("🚀 默认代理")
-				it.LeafNode = leaf
+				it.LeafNode = defaultLeaf
+			} else if isRealIPMode && len(dl.IPs) > 0 {
+				// 3. Real-IP mode: classify by destination IP connection match or GeoIP CN
+				var ipHit connHit
+				var hasIPHit bool
+				for _, ip := range dl.IPs {
+					if h, ok := ipConnMap[ip]; ok {
+						ipHit = h
+						hasIPHit = true
+						break
+					}
+				}
+				if hasIPHit {
+					it.Rule = ipHit.rule
+					it.LeafNode = ipHit.leaf
+					if ipHit.leaf == "DIRECT" {
+						it.DNSVerdict = "Real-IP 国内直连 (" + dl.IPs[0] + ")"
+					} else {
+						it.DNSVerdict = "Real-IP 境外解析 (" + dl.IPs[0] + ")"
+					}
+				} else if isChinaOrPrivateIP(dl.IPs[0]) {
+					it.DNSVerdict = "Real-IP 国内直连 (" + dl.IPs[0] + ")"
+					it.Rule = "国内直连 (GeoIP CN)"
+					it.LeafNode = "DIRECT"
+				} else {
+					it.DNSVerdict = "Real-IP 境外解析 (" + dl.IPs[0] + ")"
+					it.Rule = "Real-IP 代理分流"
+					it.LeafNode = defaultLeaf
+				}
+			} else if len(dl.IPs) > 0 {
+				// 4. Fake-IP mode returned real IP => direct
+				it.Rule = "MosDNS 直连"
+				it.LeafNode = "DIRECT"
+			} else {
+				it.Rule = "待解析"
+				it.LeafNode = defaultLeaf
 			}
 			out[i] = it
 		}()
