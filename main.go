@@ -1350,6 +1350,17 @@ func main() {
 	mux.HandleFunc("/api/mam/ecmp", handleECMP)
 	mux.HandleFunc("/api/mam/ecmp/", handleECMP)
 	mux.HandleFunc("/api/mam/system/timezone", handleSystemTimezone)
+
+	// 5 大进化模块：多主路由自动对接器 · 设备分组与定时管控 · Hosts/CF 优选 · 外网入口四合一 · 90天长期趋势
+	mux.HandleFunc("/api/mam/router-adapter/", handleRouterAdapterAPI)
+	mux.HandleFunc("/api/mam/device-groups", handleDeviceGroupsAPI)
+	mux.HandleFunc("/api/mam/device-groups/", handleDeviceGroupsAPI)
+	mux.HandleFunc("/api/mam/dns/hosts-opt", handleDNSHostsOptAPI)
+	mux.HandleFunc("/api/mam/dns/hosts-opt/probe", handleDNSHostsOptAPI)
+	mux.HandleFunc("/api/mam/dns/cfopt/run", handleDNSHostsOptAPI)
+	mux.HandleFunc("/api/mam/external/", handleExternalAccessAPI)
+	mux.HandleFunc("/api/mam/analytics/", handleAnalyticsAPI)
+
 	startTrafficBarSampler()
 
 	htmlAsset := makePrecompressedAsset("static/index.html", "text/html; charset=utf-8")
@@ -1369,6 +1380,9 @@ func main() {
 	initECMPManager()
 	startNetOptAutoHealLoop()
 	startMosDNSAutoLearnLoop()
+	startDeviceGroupWatcherLoop()
+	startDNSHostsOptScheduler()
+	startExternalAccessManager()
 	log.Printf("m@m Panel listening on %s (MosDNS=%s, ProxyAPI=%s)", *listenAddr, *mosdnsAPI, *mihomoAPI)
 	if err := http.ListenAndServe(*listenAddr, authMiddleware(mux)); err != nil {
 		log.Fatal(err)

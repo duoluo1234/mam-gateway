@@ -52,6 +52,19 @@
 - **全平台硬件/网络自愈引擎**：自动画像 LXC / KVM / Docker / 物理机，一键落地 BBRv1 + fq、网卡 GRO 调优、单臂旁路由 v4/v6 `MASQUERADE`、`rp_filter=0`、`accept_ra=2`、systemd `Nice` / `GOMEMLIMIT` 防 OOM 配额与 5 分钟周期自愈守护。
 - **RFC 9636 Slim TZif 时区引擎**：零外部依赖解析 Slim TZif v1–v4 与 POSIX TZ Footer，精准推算夏令时区冬夏偏移。
 
+### 4. 分流雷达 2.0 与单节点零打扰沙盒验货台
+- **Network X-Ray 综合体检总评**：综合出口纯净度、流媒体/AI 真解锁率、IPv4/IPv6 双栈连通性与活跃出口均值延迟，输出 `A+ ~ F` 评级与跨维度异常告警。
+- **EgressLens 出口照妖镜 & IPv6 双栈核验**：并发探测国内物理口单栈（`SO_BINDTODEVICE` 绕过 TUN）与 12 路海外业务 `/cdn-cgi/trace`，按真实出口 IP 自动聚合卡片并实时检测 IPv6 绕过泄漏。
+- **免 Key 多源出口 IP 纯净度评分**：并发查询 RDAP 官方注册国（原生 IP vs 广播 IP）、`ipwho.is` ASN、Shodan InternetDB 开放端口与风险标签及公共 DNSBL 黑名单，输出 `0–100` 评分与扣分明细，支持任意 IP 手动体检。
+- **单节点全项沙盒验货台（零打扰现网）**：拉起独立瞬时沙盒进程直出物理网卡，不修改现网配置、不中断在线连接；支持选择网关已有节点或粘贴新节点链接（`vless://`、`trojan://`、`ss://`、`vmess://`、`hysteria2://`、`tuic://`、`socks5://`、Clash YAML）先验货（29 项 AI/流媒体真解锁 + IP 纯净度）并一键将已解锁服务分流至该节点。
+
+### 5. 多主路由自动对接、设备分组、CF 优选与外网入口套件（v1.1.0 新增）
+- **多主路由自动对接器（Router Adapters）**：统一适配 **RouterOS v7 (REST API)**、**OpenWrt / ImmortalWrt (ubus RPC / UCI)**、**爱快 iKuai v3/v4 (HTTP API)**、**OPNsense** 与 **VyOS**；支持一键同步主路由 DHCP 租约与设备备注名，并提供 **极简 FastTrack 无损硬件加速牵引模式**（仅路由 `198.18.0.0/15` + Telegram/Netflix/WhatsApp 纯 IP 段）。
+- **按 MAC 设备分组管控与儿童定时策略**：预置默认智能分流组、纯直连免代理组、全局代理组、儿童与定时管控组（支持自定义新增）；以 MAC 地址为主键绑定，后台每 30 秒跟踪 ARP 与租约自动跟随设备换 IP，支持跨午夜时段（如 `22:30-07:00`）自动断网或切换策略。
+- **Cloudflare 边缘优选 & Hosts 多 IP 测速排序**：内置 Cloudflare 官方 15 个 IPv4 + 7 个 IPv6 网段直出物理口并发测速排序，支持给任意域名配置多候选 IP 或绑定 CF 最优 IP，自动重排无损写入 MosDNS `hosts.txt`。
+- **外网入口四合一套件**：内置双栈 **DDNS 动态域名**（Cloudflare / DNSPod / Webhook）、**TLS 证书中心**（Let's Encrypt DNS-01 自动签发、自有 PEM 导入、ECDSA 自签泛域名）、**多域名 SNI & 路径反向代理**（WebSocket 透传 + CIDR 白名单）及 **跟随 MAC 实时流量统计端口映射**。
+- **90 天 / 全年长期趋势与水位自清理**：小时级与按日双层紧凑时间序列聚合，存储达到预算 `85%` 自动分级清理早期小时明细回落至 `75%`，永久保留按日核心流量与 DNS 趋势。
+
 ---
 
 ## 环境要求

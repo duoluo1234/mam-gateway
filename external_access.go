@@ -1,0 +1,1271 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// ============================================================================
+// 外网入口四合一套件 (External Access Suite)
+//   1. DDNS 动态域名 (Cloudflare API v4 / DNSPod / 自定义 Webhook + IPv4/IPv6 双栈探测)
+//   2. TLS 证书管理 (PEM 导入 / ECDSA 一键自签泛域名 / acme.sh 自动签发与到期续期)
+//   3. 多域名 SNI & 路径反向代理 (双栈监听 / WebSocket / CIDR 访问控制 / 零重启换证)
+//   4. 跟随 MAC 端口映射 (TCP/UDP 双栈转发 + 设备 DHCP 换 IP 自动跟随 + 实时流量统计)
+//   路由:
+//     GET/PUT  /api/mam/external/state
+//     POST     /api/mam/external/ddns/run
+//     POST     /api/mam/external/certs/import
+//     POST     /api/mam/external/certs/selfsign
+//     POST     /api/mam/external/certs/acme
+//     DELETE   /api/mam/external/certs/
+// ============================================================================
+
+const (
+	externalAccessStateFile = "/etc/mam/external-access.json"
+	externalCertsDir        = "/etc/mam/certs"
+)
+
+var externalAccessMu sync.RWMutex
+
+type DDNSTask struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Enabled     bool     `json:"enabled"`
+	Provider    string   `json:"provider"`     // "cloudflare" | "dnspod" | "webhook"
+	Domain      string   `json:"domain"`       // e.g. home.example.com
+	ZoneID      string   `json:"zone_id"`      // Cloudflare Zone ID (可选，空则自动按域名查找)
+	Token       string   `json:"token"`        // API Token / ID,Token / Webhook URL (GET 时掩码)
+	IPStack     string   `json:"ip_stack"`     // "ipv4" | "ipv6"
+	LastIP      string   `json:"last_ip"`
+	LastSyncAt  string   `json:"last_sync_at"`
+	LastStatus  string   `json:"last_status"`
+	History     []string `json:"history,omitempty"`
+}
+
+type ManagedCertificate struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Source      string   `json:"source"` // "imported" | "selfsigned" | "acme"
+	Domains     []string `json:"domains"`
+	Issuer      string   `json:"issuer"`
+	NotAfter    string   `json:"not_after"`
+	DaysLeft    int      `json:"days_left"`
+	CertFile    string   `json:"cert_file"`
+	KeyFile     string   `json:"key_file"`
+	CFToken     string   `json:"cf_token,omitempty"`
+	AutoRenew   bool     `json:"auto_renew"`
+	CreatedAt   string   `json:"created_at"`
+}
+
+type ReverseProxyListenerCfg struct {
+	Enabled      bool `json:"enabled"`
+	HTTPPort     int  `json:"http_port"`      // 默认 8080 (0 关闭)
+	HTTPSPort    int  `json:"https_port"`     // 默认 8443 (0 关闭)
+	RedirectHTTP bool `json:"redirect_http"`  // HTTP 自动 301 跳转 HTTPS
+}
+
+type ReverseProxyRule struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Enabled        bool     `json:"enabled"`
+	Domain         string   `json:"domain"`          // e.g. nas.example.com 或 *.example.com
+	PathPrefix     string   `json:"path_prefix"`     // 默认 "/"
+	TargetURL      string   `json:"target_url"`      // e.g. http://192.168.0.211:8006
+	SkipBackendTLS bool     `json:"skip_backend_tls"`
+	AllowedCIDRs   []string `json:"allowed_cidrs"`   // 空代表允许全部，可填 ["192.168.0.0/16", "10.0.0.0/8"]
+}
+
+type PortForwardRule struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Enabled    bool   `json:"enabled"`
+	Protocol   string `json:"protocol"`    // "tcp" | "udp" | "both"
+	ListenPort int    `json:"listen_port"` // 外部监听端口
+	TargetMAC  string `json:"target_mac"`  // 绑定设备 MAC（换 IP 自动跟随）
+	TargetIP   string `json:"target_ip"`   // 当前生效局域网目标 IP
+	TargetPort int    `json:"target_port"` // 目标设备端口
+	LastFollow string `json:"last_follow,omitempty"`
+}
+
+type ExternalAccessState struct {
+	DDNS          []DDNSTask              `json:"ddns"`
+	Certificates  []ManagedCertificate    `json:"certificates"`
+	ProxyListener ReverseProxyListenerCfg `json:"proxy_listener"`
+	ReverseRules  []ReverseProxyRule      `json:"reverse_rules"`
+	PortForwards  []PortForwardRule       `json:"port_forwards"`
+}
+
+func defaultExternalAccessState() ExternalAccessState {
+	return ExternalAccessState{
+		DDNS:         []DDNSTask{},
+		Certificates: []ManagedCertificate{},
+		ProxyListener: ReverseProxyListenerCfg{
+			Enabled:      false,
+			HTTPPort:     8080,
+			HTTPSPort:    8443,
+			RedirectHTTP: false,
+		},
+		ReverseRules: []ReverseProxyRule{},
+		PortForwards: []PortForwardRule{},
+	}
+}
+
+func loadExternalAccessState() ExternalAccessState {
+	st := defaultExternalAccessState()
+	raw, err := os.ReadFile(externalAccessStateFile)
+	if err != nil {
+		return st
+	}
+	_ = json.Unmarshal(raw, &st)
+	if st.DDNS == nil {
+		st.DDNS = []DDNSTask{}
+	}
+	if st.Certificates == nil {
+		st.Certificates = []ManagedCertificate{}
+	}
+	if st.ReverseRules == nil {
+		st.ReverseRules = []ReverseProxyRule{}
+	}
+	if st.PortForwards == nil {
+		st.PortForwards = []PortForwardRule{}
+	}
+	if st.ProxyListener.HTTPPort == 0 && st.ProxyListener.HTTPSPort == 0 {
+		st.ProxyListener.HTTPPort = 8080
+		st.ProxyListener.HTTPSPort = 8443
+	}
+	// Refresh certificate days_left dynamically
+	now := time.Now()
+	for i := range st.Certificates {
+		if t, err := time.Parse("2006-01-02", st.Certificates[i].NotAfter); err == nil {
+			st.Certificates[i].DaysLeft = int(t.Sub(now).Hours() / 24)
+		}
+	}
+	return st
+}
+
+func saveExternalAccessState(st ExternalAccessState) error {
+	if err := os.MkdirAll(filepath.Dir(externalAccessStateFile), 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(externalAccessStateFile, append(b, '\n'), 0o600)
+}
+
+// --- 1. DDNS Engine ---
+
+func detectPublicWANIP(stack string) (string, error) {
+	if stack == "ipv6" {
+		cli := newStackHTTPClient("tcp6", false, 5*time.Second)
+		for _, u := range []string{"https://ipv6.ddnspod.com", "https://v6.ip.zxinc.org/getip"} {
+			if ip, _, err := probePlainIP(cli, u); err == nil && ip != "" {
+				return ip, nil
+			}
+		}
+		return "", fmt.Errorf("未探测到公网 IPv6 地址")
+	}
+	cli := newStackHTTPClient("tcp4", false, 5*time.Second)
+	code, _, body, _, err := fetchWithUA(cli, "https://myip.ipip.net/json")
+	if err == nil && code == 200 {
+		var j struct {
+			Data struct {
+				IP string `json:"ip"`
+			} `json:"data"`
+		}
+		if json.Unmarshal([]byte(body), &j) == nil && net.ParseIP(strings.TrimSpace(j.Data.IP)) != nil {
+			return strings.TrimSpace(j.Data.IP), nil
+		}
+	}
+	for _, u := range []string{"https://ipv4.ddnspod.com", "https://api-ipv4.ip.sb/ip"} {
+		if ip, _, err2 := probePlainIP(cli, u); err2 == nil && ip != "" {
+			return ip, nil
+		}
+	}
+	return "", fmt.Errorf("未探测到公网 IPv4 地址")
+}
+
+func updateCloudflareDDNS(task DDNSTask, newIP string) error {
+	recType := "A"
+	if task.IPStack == "ipv6" {
+		recType = "AAAA"
+	}
+	cli := &http.Client{Timeout: 8 * time.Second}
+	cfReq := func(method, ep string, payload any) ([]byte, error) {
+		var rdr io.Reader
+		if payload != nil {
+			b, _ := json.Marshal(payload)
+			rdr = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, "https://api.cloudflare.com/client/v4"+ep, rdr)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(task.Token))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := cli.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		if resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("CF API HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		}
+		return b, nil
+	}
+
+	zoneID := strings.TrimSpace(task.ZoneID)
+	if zoneID == "" {
+		parts := strings.Split(strings.TrimSpace(task.Domain), ".")
+		if len(parts) < 2 {
+			return fmt.Errorf("域名格式无效: %s", task.Domain)
+		}
+		rootZone := parts[len(parts)-2] + "." + parts[len(parts)-1]
+		zb, err := cfReq("GET", "/zones?name="+url.QueryEscape(rootZone), nil)
+		if err != nil {
+			return err
+		}
+		var zResp struct {
+			Result []struct {
+				ID string `json:"id"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(zb, &zResp) != nil || len(zResp.Result) == 0 {
+			return fmt.Errorf("未找到 Cloudflare Zone (%s)，请手动填写 Zone ID", rootZone)
+		}
+		zoneID = zResp.Result[0].ID
+	}
+
+	rb, err := cfReq("GET", fmt.Sprintf("/zones/%s/dns_records?type=%s&name=%s", zoneID, recType, url.QueryEscape(task.Domain)), nil)
+	if err != nil {
+		return err
+	}
+	var rResp struct {
+		Result []struct {
+			ID      string `json:"id"`
+			Proxied bool   `json:"proxied"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(rb, &rResp)
+	body := map[string]any{
+		"type":    recType,
+		"name":    task.Domain,
+		"content": newIP,
+		"ttl":     60,
+		"proxied": false,
+	}
+	if len(rResp.Result) > 0 {
+		body["proxied"] = rResp.Result[0].Proxied
+		_, err = cfReq("PUT", fmt.Sprintf("/zones/%s/dns_records/%s", zoneID, rResp.Result[0].ID), body)
+		return err
+	}
+	_, err = cfReq("POST", fmt.Sprintf("/zones/%s/dns_records", zoneID), body)
+	return err
+}
+
+func updateDNSPodDDNS(task DDNSTask, newIP string) error {
+	parts := strings.Split(strings.TrimSpace(task.Domain), ".")
+	if len(parts) < 2 {
+		return fmt.Errorf("域名无效")
+	}
+	rootDomain := parts[len(parts)-2] + "." + parts[len(parts)-1]
+	subDomain := "@"
+	if len(parts) > 2 {
+		subDomain = strings.Join(parts[:len(parts)-2], ".")
+	}
+	recType := "A"
+	if task.IPStack == "ipv6" {
+		recType = "AAAA"
+	}
+	cli := &http.Client{Timeout: 8 * time.Second}
+	postForm := func(ep string, vals url.Values) ([]byte, error) {
+		vals.Set("login_token", strings.TrimSpace(task.Token))
+		vals.Set("format", "json")
+		resp, err := cli.PostForm("https://dnsapi.cn/"+ep, vals)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		return io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	}
+	lb, err := postForm("Record.List", url.Values{
+		"domain":      {rootDomain},
+		"sub_domain":  {subDomain},
+		"record_type": {recType},
+	})
+	if err != nil {
+		return err
+	}
+	var lResp struct {
+		Records []struct {
+			ID string `json:"id"`
+		} `json:"records"`
+	}
+	_ = json.Unmarshal(lb, &lResp)
+	if len(lResp.Records) > 0 {
+		mb, err := postForm("Record.Modify", url.Values{
+			"domain":      {rootDomain},
+			"record_id":   {lResp.Records[0].ID},
+			"sub_domain":  {subDomain},
+			"record_type": {recType},
+			"record_line": {"默认"},
+			"value":       {newIP},
+		})
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(string(mb), `"code":"1"`) {
+			return fmt.Errorf("DNSPod 更新失败: %s", string(mb))
+		}
+		return nil
+	}
+	cb, err := postForm("Record.Create", url.Values{
+		"domain":      {rootDomain},
+		"sub_domain":  {subDomain},
+		"record_type": {recType},
+		"record_line": {"默认"},
+		"value":       {newIP},
+	})
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(string(cb), `"code":"1"`) {
+		return fmt.Errorf("DNSPod 创建失败: %s", string(cb))
+	}
+	return nil
+}
+
+func runAllDDNSTasks(force bool) []DDNSTask {
+	externalAccessMu.Lock()
+	st := loadExternalAccessState()
+	tasks := make([]DDNSTask, len(st.DDNS))
+	copy(tasks, st.DDNS)
+	externalAccessMu.Unlock()
+
+	changed := false
+	for i := range tasks {
+		tk := &tasks[i]
+		if !tk.Enabled && !force {
+			continue
+		}
+		ip, err := detectPublicWANIP(tk.IPStack)
+		nowStr := time.Now().Format("2006-01-02 15:04:05")
+		if err != nil {
+			tk.LastStatus = "探测失败: " + err.Error()
+			tk.LastSyncAt = nowStr
+			changed = true
+			continue
+		}
+		if !force && ip == tk.LastIP {
+			tk.LastStatus = "IP 未变化 (" + ip + ")"
+			tk.LastSyncAt = nowStr
+			changed = true
+			continue
+		}
+		var uerr error
+		switch tk.Provider {
+		case "cloudflare":
+			uerr = updateCloudflareDDNS(*tk, ip)
+		case "dnspod":
+			uerr = updateDNSPodDDNS(*tk, ip)
+		case "webhook":
+			u := strings.ReplaceAll(strings.TrimSpace(tk.Token), "{ip}", url.QueryEscape(ip))
+			u = strings.ReplaceAll(u, "{domain}", url.QueryEscape(tk.Domain))
+			resp, herr := (&http.Client{Timeout: 8 * time.Second}).Get(u)
+			if herr != nil {
+				uerr = herr
+			} else {
+				_ = resp.Body.Close()
+				if resp.StatusCode >= 400 {
+					uerr = fmt.Errorf("Webhook HTTP %d", resp.StatusCode)
+				}
+			}
+		default:
+			uerr = fmt.Errorf("未知 DDNS 服务商: %s", tk.Provider)
+		}
+		tk.LastSyncAt = nowStr
+		if uerr != nil {
+			tk.LastStatus = "更新失败: " + uerr.Error()
+		} else {
+			old := tk.LastIP
+			tk.LastIP = ip
+			tk.LastStatus = "✅ 已同步 (" + ip + ")"
+			if old != ip {
+				entry := fmt.Sprintf("%s · %s → %s", nowStr, old, ip)
+				if old == "" {
+					entry = fmt.Sprintf("%s · 首次绑定 %s", nowStr, ip)
+				}
+				tk.History = append([]string{entry}, tk.History...)
+				if len(tk.History) > 15 {
+					tk.History = tk.History[:15]
+				}
+			}
+		}
+		changed = true
+	}
+
+	if changed {
+		externalAccessMu.Lock()
+		cur := loadExternalAccessState()
+		cur.DDNS = tasks
+		_ = saveExternalAccessState(cur)
+		externalAccessMu.Unlock()
+	}
+	return tasks
+}
+
+// --- 2. TLS Certificate Management ---
+
+func parseCertMetadata(certPEM, keyPEM []byte) (domains []string, issuer string, notAfter time.Time, err error) {
+	if _, terr := tls.X509KeyPair(certPEM, keyPEM); terr != nil {
+		return nil, "", time.Time{}, fmt.Errorf("证书与私钥不匹配或格式错误: %v", terr)
+	}
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return nil, "", time.Time{}, fmt.Errorf("无法解析 PEM 证书")
+	}
+	xc, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, "", time.Time{}, err
+	}
+	seen := map[string]bool{}
+	for _, d := range xc.DNSNames {
+		if d != "" && !seen[d] {
+			seen[d] = true
+			domains = append(domains, d)
+		}
+	}
+	if xc.Subject.CommonName != "" && !seen[xc.Subject.CommonName] {
+		domains = append(domains, xc.Subject.CommonName)
+	}
+	issuer = xc.Issuer.CommonName
+	if issuer == "" && len(xc.Issuer.Organization) > 0 {
+		issuer = xc.Issuer.Organization[0]
+	}
+	return domains, issuer, xc.NotAfter, nil
+}
+
+func generateSelfSignedCertPEM(domains []string, days int) (certPEM, keyPEM []byte, err error) {
+	if len(domains) == 0 {
+		return nil, nil, fmt.Errorf("至少填写一个域名")
+	}
+	if days <= 0 {
+		days = 3650
+	}
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	tmpl := x509.Certificate{
+		SerialNumber: serial,
+		Subject: pkix.Name{
+			CommonName:   domains[0],
+			Organization: []string{"m@m Gateway Self-Signed"},
+		},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Duration(days) * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              domains,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		return nil, nil, err
+	}
+	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyBytes, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyBytes})
+	return certPEM, keyPEM, nil
+}
+
+func storeCertificateMaterial(id, name, source string, certPEM, keyPEM []byte, cfToken string, autoRenew bool) (ManagedCertificate, error) {
+	domains, issuer, notAfter, err := parseCertMetadata(certPEM, keyPEM)
+	if err != nil {
+		return ManagedCertificate{}, err
+	}
+	if err := os.MkdirAll(externalCertsDir, 0o700); err != nil {
+		return ManagedCertificate{}, err
+	}
+	if id == "" {
+		id = fmt.Sprintf("cert-%d", time.Now().UnixMilli())
+	}
+	certFile := filepath.Join(externalCertsDir, id+".crt")
+	keyFile := filepath.Join(externalCertsDir, id+".key")
+	if err := os.WriteFile(certFile, certPEM, 0o644); err != nil {
+		return ManagedCertificate{}, err
+	}
+	if err := os.WriteFile(keyFile, keyPEM, 0o600); err != nil {
+		return ManagedCertificate{}, err
+	}
+	if name == "" && len(domains) > 0 {
+		name = domains[0]
+	}
+	mc := ManagedCertificate{
+		ID:        id,
+		Name:      name,
+		Source:    source,
+		Domains:   domains,
+		Issuer:    issuer,
+		NotAfter:  notAfter.Format("2006-01-02"),
+		DaysLeft:  int(time.Until(notAfter).Hours() / 24),
+		CertFile:  certFile,
+		KeyFile:   keyFile,
+		CFToken:   cfToken,
+		AutoRenew: autoRenew,
+		CreatedAt: time.Now().Format("2006-01-02 15:04:05"),
+	}
+	reloadSNICertCache()
+	return mc, nil
+}
+
+// --- 3. Multi-Domain SNI & Path Reverse Proxy Runtime ---
+
+var (
+	revProxySrvMu    sync.Mutex
+	revHTTPServer    *http.Server
+	revHTTPSServer   *http.Server
+	revCertCacheMu   sync.RWMutex
+	revLoadedCerts   []struct {
+		domains []string
+		pair    tls.Certificate
+	}
+	revFallbackCert *tls.Certificate
+)
+
+func reloadSNICertCache() {
+	st := loadExternalAccessState()
+	var list []struct {
+		domains []string
+		pair    tls.Certificate
+	}
+	for _, mc := range st.Certificates {
+		pair, err := tls.LoadX509KeyPair(mc.CertFile, mc.KeyFile)
+		if err == nil {
+			list = append(list, struct {
+				domains []string
+				pair    tls.Certificate
+			}{domains: mc.Domains, pair: pair})
+		}
+	}
+	revCertCacheMu.Lock()
+	revLoadedCerts = list
+	if revFallbackCert == nil {
+		if cp, kp, err := generateSelfSignedCertPEM([]string{"localhost", "*.lan"}, 3650); err == nil {
+			if pair, perr := tls.X509KeyPair(cp, kp); perr == nil {
+				revFallbackCert = &pair
+			}
+		}
+	}
+	revCertCacheMu.Unlock()
+}
+
+func matchHostPattern(pattern, host string) bool {
+	p := strings.ToLower(strings.TrimSpace(pattern))
+	h := strings.ToLower(strings.TrimSpace(host))
+	if idx := strings.IndexByte(h, ':'); idx >= 0 {
+		h = h[:idx]
+	}
+	if p == "" || p == "*" || p == h {
+		return true
+	}
+	if strings.HasPrefix(p, "*.") {
+		suffix := p[1:] // ".example.com"
+		return strings.HasSuffix(h, suffix) && len(h) > len(suffix)
+	}
+	return false
+}
+
+func selectSNICertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	sni := strings.ToLower(strings.TrimSpace(hello.ServerName))
+	revCertCacheMu.RLock()
+	defer revCertCacheMu.RUnlock()
+	// Exact match first
+	for i := range revLoadedCerts {
+		for _, d := range revLoadedCerts[i].domains {
+			if strings.ToLower(d) == sni {
+				return &revLoadedCerts[i].pair, nil
+			}
+		}
+	}
+	// Wildcard match second
+	for i := range revLoadedCerts {
+		for _, d := range revLoadedCerts[i].domains {
+			if matchHostPattern(d, sni) {
+				return &revLoadedCerts[i].pair, nil
+			}
+		}
+	}
+	if len(revLoadedCerts) > 0 {
+		return &revLoadedCerts[0].pair, nil
+	}
+	return revFallbackCert, nil
+}
+
+func serveDynamicReverseProxy(w http.ResponseWriter, r *http.Request) {
+	externalAccessMu.RLock()
+	st := loadExternalAccessState()
+	rules := st.ReverseRules
+	externalAccessMu.RUnlock()
+
+	host := r.Host
+	var matched *ReverseProxyRule
+	bestPrefixLen := -1
+	for i := range rules {
+		rl := &rules[i]
+		if !rl.Enabled {
+			continue
+		}
+		if !matchHostPattern(rl.Domain, host) {
+			continue
+		}
+		pfx := strings.TrimSpace(rl.PathPrefix)
+		if pfx == "" {
+			pfx = "/"
+		}
+		if strings.HasPrefix(r.URL.Path, pfx) && len(pfx) > bestPrefixLen {
+			matched = rl
+			bestPrefixLen = len(pfx)
+		}
+	}
+	if matched == nil {
+		http.Error(w, "m@m Reverse Proxy: No matching domain/path rule", http.StatusNotFound)
+		return
+	}
+
+	// Optional CIDR access control
+	if len(matched.AllowedCIDRs) > 0 {
+		clientIPStr, _, _ := net.SplitHostPort(r.RemoteAddr)
+		clientIP := net.ParseIP(clientIPStr)
+		allowed := false
+		for _, cidr := range matched.AllowedCIDRs {
+			c := strings.TrimSpace(cidr)
+			if c == "" {
+				continue
+			}
+			if _, ipNet, err := net.ParseCIDR(c); err == nil && clientIP != nil && ipNet.Contains(clientIP) {
+				allowed = true
+				break
+			}
+			if net.ParseIP(c) != nil && net.ParseIP(c).Equal(clientIP) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			http.Error(w, "403 Forbidden by m@m Access Control", http.StatusForbidden)
+			return
+		}
+	}
+
+	u, err := url.Parse(strings.TrimSpace(matched.TargetURL))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		http.Error(w, "Invalid upstream target URL", http.StatusBadGateway)
+		return
+	}
+	rp := httputil.NewSingleHostReverseProxy(u)
+	rp.Transport = &http.Transport{
+		TLSClientConfig:     &tls.Config{InsecureSkipVerify: matched.SkipBackendTLS},
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     60 * time.Second,
+	}
+	origDirector := rp.Director
+	rp.Director = func(req *http.Request) {
+		origHost := req.Host
+		origDirector(req)
+		req.Header.Set("X-Forwarded-Host", origHost)
+		if req.TLS != nil {
+			req.Header.Set("X-Forwarded-Proto", "https")
+		} else {
+			req.Header.Set("X-Forwarded-Proto", "http")
+		}
+	}
+	rp.ServeHTTP(w, r)
+}
+
+func reconcileReverseProxyServers() {
+	revProxySrvMu.Lock()
+	defer revProxySrvMu.Unlock()
+
+	if revHTTPServer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = revHTTPServer.Shutdown(ctx)
+		cancel()
+		revHTTPServer = nil
+	}
+	if revHTTPSServer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = revHTTPSServer.Shutdown(ctx)
+		cancel()
+		revHTTPSServer = nil
+	}
+
+	st := loadExternalAccessState()
+	if !st.ProxyListener.Enabled {
+		return
+	}
+	reloadSNICertCache()
+
+	if st.ProxyListener.HTTPPort > 0 {
+		httpPort := st.ProxyListener.HTTPPort
+		httpsPort := st.ProxyListener.HTTPSPort
+		redir := st.ProxyListener.RedirectHTTP && httpsPort > 0
+		srv := &http.Server{
+			Addr: fmt.Sprintf(":%d", httpPort),
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if redir {
+					h := r.Host
+					if idx := strings.IndexByte(h, ':'); idx >= 0 {
+						h = h[:idx]
+					}
+					target := fmt.Sprintf("https://%s:%d%s", h, httpsPort, r.URL.RequestURI())
+					if httpsPort == 443 {
+						target = fmt.Sprintf("https://%s%s", h, r.URL.RequestURI())
+					}
+					http.Redirect(w, r, target, http.StatusMovedPermanently)
+					return
+				}
+				serveDynamicReverseProxy(w, r)
+			}),
+		}
+		revHTTPServer = srv
+		go func() { _ = srv.ListenAndServe() }()
+	}
+
+	if st.ProxyListener.HTTPSPort > 0 {
+		srv := &http.Server{
+			Addr:    fmt.Sprintf(":%d", st.ProxyListener.HTTPSPort),
+			Handler: http.HandlerFunc(serveDynamicReverseProxy),
+			TLSConfig: &tls.Config{
+				GetCertificate: selectSNICertificate,
+				MinVersion:     tls.VersionTLS12,
+			},
+		}
+		revHTTPSServer = srv
+		go func() {
+			ln, err := net.Listen("tcp", srv.Addr)
+			if err != nil {
+				return
+			}
+			tlsLn := tls.NewListener(ln, srv.TLSConfig)
+			_ = srv.Serve(tlsLn)
+		}()
+	}
+}
+
+// --- 4. MAC-Following Port Forward Engine (Userspace Dual-Stack TCP/UDP + Live Byte Counters) ---
+
+type portForwardRunner struct {
+	ruleID      string
+	proto       string
+	listenPort  int
+	targetPort  int
+	targetIPVal atomic.Value // string
+	rxBytes     atomic.Uint64
+	txBytes     atomic.Uint64
+	activeConns atomic.Int64
+	tcpLn       net.Listener
+	udpConn     *net.UDPConn
+	stopCh      chan struct{}
+}
+
+var (
+	pfRunnersMu sync.Mutex
+	pfRunners   = map[string]*portForwardRunner{}
+)
+
+func (pf *portForwardRunner) currentTargetAddr() string {
+	ip, _ := pf.targetIPVal.Load().(string)
+	if ip == "" {
+		return ""
+	}
+	return net.JoinHostPort(ip, fmt.Sprintf("%d", pf.targetPort))
+}
+
+func (pf *portForwardRunner) stop() {
+	select {
+	case <-pf.stopCh:
+		return
+	default:
+		close(pf.stopCh)
+	}
+	if pf.tcpLn != nil {
+		_ = pf.tcpLn.Close()
+	}
+	if pf.udpConn != nil {
+		_ = pf.udpConn.Close()
+	}
+}
+
+type countingWriter struct {
+	w   io.Writer
+	cnt *atomic.Uint64
+}
+
+func (cw countingWriter) Write(p []byte) (int, error) {
+	n, err := cw.w.Write(p)
+	if n > 0 {
+		cw.cnt.Add(uint64(n))
+	}
+	return n, err
+}
+
+func startPortForwardRunner(rl PortForwardRule) *portForwardRunner {
+	pf := &portForwardRunner{
+		ruleID:     rl.ID,
+		proto:      rl.Protocol,
+		listenPort: rl.ListenPort,
+		targetPort: rl.TargetPort,
+		stopCh:     make(chan struct{}),
+	}
+	pf.targetIPVal.Store(strings.TrimSpace(rl.TargetIP))
+
+	if rl.Protocol == "tcp" || rl.Protocol == "both" || rl.Protocol == "" {
+		if ln, err := net.Listen("tcp", fmt.Sprintf(":%d", rl.ListenPort)); err == nil {
+			pf.tcpLn = ln
+			go func() {
+				for {
+					inConn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					dst := pf.currentTargetAddr()
+					if dst == "" {
+						_ = inConn.Close()
+						continue
+					}
+					go func(src net.Conn, target string) {
+						pf.activeConns.Add(1)
+						defer func() {
+							pf.activeConns.Add(-1)
+							_ = src.Close()
+						}()
+						upConn, derr := net.DialTimeout("tcp", target, 4*time.Second)
+						if derr != nil {
+							return
+						}
+						defer upConn.Close()
+						done := make(chan struct{}, 2)
+						go func() {
+							_, _ = io.Copy(countingWriter{w: upConn, cnt: &pf.rxBytes}, src)
+							done <- struct{}{}
+						}()
+						go func() {
+							_, _ = io.Copy(countingWriter{w: src, cnt: &pf.txBytes}, upConn)
+							done <- struct{}{}
+						}()
+						<-done
+					}(inConn, dst)
+				}
+			}()
+		}
+	}
+
+	if rl.Protocol == "udp" || rl.Protocol == "both" {
+		if uaddr, err := net.ResolveUDPAddr("udp", fmt.Sprintf(":%d", rl.ListenPort)); err == nil {
+			if uc, lerr := net.ListenUDP("udp", uaddr); lerr == nil {
+				pf.udpConn = uc
+				go func() {
+					type udpSess struct {
+						conn     *net.UDPConn
+						lastSeen time.Time
+					}
+					var smu sync.Mutex
+					sessions := map[string]*udpSess{}
+					buf := make([]byte, 65535)
+					for {
+						n, clientAddr, rerr := uc.ReadFromUDP(buf)
+						if rerr != nil {
+							return
+						}
+						dstStr := pf.currentTargetAddr()
+						if dstStr == "" {
+							continue
+						}
+						pf.rxBytes.Add(uint64(n))
+						key := clientAddr.String() + "->" + dstStr
+						smu.Lock()
+						sess, exists := sessions[key]
+						if !exists {
+							raddr, aerr := net.ResolveUDPAddr("udp", dstStr)
+							if aerr != nil {
+								smu.Unlock()
+								continue
+							}
+							 bConn, derr := net.DialUDP("udp", nil, raddr)
+							if derr != nil {
+								smu.Unlock()
+								continue
+							}
+							sess = &udpSess{conn: bConn, lastSeen: time.Now()}
+							sessions[key] = sess
+							cAddrCopy := *clientAddr
+							go func(k string, bc *net.UDPConn, ca net.UDPAddr) {
+								rbuf := make([]byte, 65535)
+								for {
+									_ = bc.SetReadDeadline(time.Now().Add(65 * time.Second))
+									rn, err2 := bc.Read(rbuf)
+									if err2 != nil {
+										_ = bc.Close()
+										smu.Lock()
+										delete(sessions, k)
+										smu.Unlock()
+										return
+									}
+									pf.txBytes.Add(uint64(rn))
+									_, _ = uc.WriteToUDP(rbuf[:rn], &ca)
+								}
+							}(key, bConn, cAddrCopy)
+						}
+						sess.lastSeen = time.Now()
+						smu.Unlock()
+						_, _ = sess.conn.Write(buf[:n])
+					}
+				}()
+			}
+		}
+	}
+
+	return pf
+}
+
+func reconcilePortForwardRunners() {
+	st := loadExternalAccessState()
+	pfRunnersMu.Lock()
+	defer pfRunnersMu.Unlock()
+
+	want := map[string]PortForwardRule{}
+	for _, r := range st.PortForwards {
+		if r.Enabled && r.ListenPort > 0 && r.TargetPort > 0 {
+			want[r.ID] = r
+		}
+	}
+	for id, runner := range pfRunners {
+		rl, keep := want[id]
+		if !keep || runner.listenPort != rl.ListenPort || runner.proto != rl.Protocol || runner.targetPort != rl.TargetPort {
+			runner.stop()
+			delete(pfRunners, id)
+		} else {
+			runner.targetIPVal.Store(strings.TrimSpace(rl.TargetIP))
+		}
+	}
+	for id, rl := range want {
+		if _, exists := pfRunners[id]; !exists {
+			pfRunners[id] = startPortForwardRunner(rl)
+		}
+	}
+}
+
+func reconcileMACPortForwardsWithMap(macIPs map[string]string) {
+	externalAccessMu.Lock()
+	st := loadExternalAccessState()
+	changed := false
+	for i := range st.PortForwards {
+		mac := normalizeMAC(st.PortForwards[i].TargetMAC)
+		if mac == "" {
+			continue
+		}
+		if liveIP := macIPs[mac]; liveIP != "" && liveIP != st.PortForwards[i].TargetIP {
+			oldIP := st.PortForwards[i].TargetIP
+			st.PortForwards[i].TargetIP = liveIP
+			st.PortForwards[i].LastFollow = fmt.Sprintf("%s (%s → %s)", time.Now().Format("01-02 15:04"), oldIP, liveIP)
+			changed = true
+		}
+	}
+	if changed {
+		_ = saveExternalAccessState(st)
+	}
+	externalAccessMu.Unlock()
+
+	if changed {
+		pfRunnersMu.Lock()
+		for _, rl := range st.PortForwards {
+			if runner, ok := pfRunners[rl.ID]; ok {
+				runner.targetIPVal.Store(strings.TrimSpace(rl.TargetIP))
+			}
+		}
+		pfRunnersMu.Unlock()
+	}
+}
+
+func startExternalAccessManager() {
+	reconcileReverseProxyServers()
+	reconcilePortForwardRunners()
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			runAllDDNSTasks(false)
+		}
+	}()
+}
+
+// --- HTTP Handlers ---
+
+func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
+	sub := strings.TrimPrefix(r.URL.Path, "/api/mam/external/")
+	switch {
+	case sub == "state" && r.Method == http.MethodGet:
+		externalAccessMu.RLock()
+		st := loadExternalAccessState()
+		externalAccessMu.RUnlock()
+		for i := range st.DDNS {
+			if st.DDNS[i].Token != "" {
+				st.DDNS[i].Token = "********"
+			}
+		}
+		for i := range st.Certificates {
+			if st.Certificates[i].CFToken != "" {
+				st.Certificates[i].CFToken = "********"
+			}
+		}
+		type pfStat struct {
+			RxBytes     uint64 `json:"rx_bytes"`
+			TxBytes     uint64 `json:"tx_bytes"`
+			ActiveConns int64  `json:"active_conns"`
+		}
+		stats := map[string]pfStat{}
+		pfRunnersMu.Lock()
+		for id, rn := range pfRunners {
+			stats[id] = pfStat{
+				RxBytes:     rn.rxBytes.Load(),
+				TxBytes:     rn.txBytes.Load(),
+				ActiveConns: rn.activeConns.Load(),
+			}
+		}
+		pfRunnersMu.Unlock()
+		writeJSON(w, 200, map[string]any{"ok": true, "state": st, "pf_stats": stats})
+
+	case sub == "state" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
+		var incoming ExternalAccessState
+		if err := json.NewDecoder(io.LimitReader(r.Body, 512*1024)).Decode(&incoming); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "JSON 格式错误"})
+			return
+		}
+		externalAccessMu.Lock()
+		prev := loadExternalAccessState()
+		// Preserve masked DDNS tokens & existing certificates list
+		prevTokens := map[string]string{}
+		for _, d := range prev.DDNS {
+			prevTokens[d.ID] = d.Token
+		}
+		for i := range incoming.DDNS {
+			if incoming.DDNS[i].ID == "" {
+				incoming.DDNS[i].ID = fmt.Sprintf("ddns-%d-%d", time.Now().UnixMilli(), i)
+			}
+			if incoming.DDNS[i].Token == "" || incoming.DDNS[i].Token == "********" {
+				incoming.DDNS[i].Token = prevTokens[incoming.DDNS[i].ID]
+			}
+		}
+		incoming.Certificates = prev.Certificates
+		macIPs := collectLiveMACToIPMap()
+		for i := range incoming.PortForwards {
+			if incoming.PortForwards[i].ID == "" {
+				incoming.PortForwards[i].ID = fmt.Sprintf("pf-%d-%d", time.Now().UnixMilli(), i)
+			}
+			incoming.PortForwards[i].TargetMAC = normalizeMAC(incoming.PortForwards[i].TargetMAC)
+			if incoming.PortForwards[i].TargetIP == "" && incoming.PortForwards[i].TargetMAC != "" {
+				incoming.PortForwards[i].TargetIP = macIPs[incoming.PortForwards[i].TargetMAC]
+			}
+		}
+		err := saveExternalAccessState(incoming)
+		externalAccessMu.Unlock()
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		reconcileReverseProxyServers()
+		reconcilePortForwardRunners()
+		writeJSON(w, 200, map[string]any{"ok": true})
+
+	case sub == "ddns/run" && r.Method == http.MethodPost:
+		tasks := runAllDDNSTasks(true)
+		for i := range tasks {
+			if tasks[i].Token != "" {
+				tasks[i].Token = "********"
+			}
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "ddns": tasks})
+
+	case sub == "certs/import" && r.Method == http.MethodPost:
+		var req struct {
+			Name    string `json:"name"`
+			CertPEM string `json:"cert_pem"`
+			KeyPEM  string `json:"key_pem"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 512*1024)).Decode(&req); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "JSON 错误"})
+			return
+		}
+		mc, err := storeCertificateMaterial("", req.Name, "imported", []byte(req.CertPEM), []byte(req.KeyPEM), "", false)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		externalAccessMu.Lock()
+		st := loadExternalAccessState()
+		st.Certificates = append(st.Certificates, mc)
+		_ = saveExternalAccessState(st)
+		externalAccessMu.Unlock()
+		reloadSNICertCache()
+		writeJSON(w, 200, map[string]any{"ok": true, "cert": mc})
+
+	case sub == "certs/selfsign" && r.Method == http.MethodPost:
+		var req struct {
+			Name    string   `json:"name"`
+			Domains []string `json:"domains"`
+			Days    int      `json:"days"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "JSON 错误"})
+			return
+		}
+		var doms []string
+		for _, d := range req.Domains {
+			if s := strings.TrimSpace(d); s != "" {
+				doms = append(doms, s)
+			}
+		}
+		cp, kp, err := generateSelfSignedCertPEM(doms, req.Days)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		mc, err := storeCertificateMaterial("", req.Name, "selfsigned", cp, kp, "", false)
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		externalAccessMu.Lock()
+		st := loadExternalAccessState()
+		st.Certificates = append(st.Certificates, mc)
+		_ = saveExternalAccessState(st)
+		externalAccessMu.Unlock()
+		reloadSNICertCache()
+		writeJSON(w, 200, map[string]any{"ok": true, "cert": mc})
+
+	case sub == "certs/acme" && r.Method == http.MethodPost:
+		var req struct {
+			Domain  string `json:"domain"`
+			CFToken string `json:"cf_token"`
+			Email   string `json:"email"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "JSON 错误"})
+			return
+		}
+		dom := strings.TrimSpace(req.Domain)
+		tok := strings.TrimSpace(req.CFToken)
+		if dom == "" || tok == "" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "请填写域名与 Cloudflare DNS API Token"})
+			return
+		}
+		homeDir, _ := os.UserHomeDir()
+		acmeBin := filepath.Join(homeDir, ".acme.sh", "acme.sh")
+		if _, serr := os.Stat(acmeBin); serr != nil {
+			// Auto-bootstrap official acme.sh if not installed yet
+			email := strings.TrimSpace(req.Email)
+			if email == "" {
+				email = "admin@" + strings.TrimPrefix(dom, "*.")
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+			out, ierr := exec.CommandContext(ctx, "sh", "-c", "curl -fsSL https://get.acme.sh | sh -s email="+email).CombinedOutput()
+			cancel()
+			if ierr != nil {
+				writeJSON(w, 200, map[string]any{"ok": false, "error": "自动安装 acme.sh 失败: " + strings.TrimSpace(string(out))})
+				return
+			}
+		}
+		tmpCertDir, err := os.MkdirTemp("", "mam-acme-*")
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		defer os.RemoveAll(tmpCertDir)
+		certOut := filepath.Join(tmpCertDir, "fullchain.pem")
+		keyOut := filepath.Join(tmpCertDir, "privkey.pem")
+
+		args := []string{"--issue", "--dns", "dns_cf", "-d", dom, "--server", "letsencrypt", "--keylength", "ec-256", "--fullchain-file", certOut, "--key-file", keyOut}
+		if strings.HasPrefix(dom, "*.") {
+			rootDom := strings.TrimPrefix(dom, "*.")
+			args = []string{"--issue", "--dns", "dns_cf", "-d", rootDom, "-d", dom, "--server", "letsencrypt", "--keylength", "ec-256", "--fullchain-file", certOut, "--key-file", keyOut}
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+		cmd := exec.CommandContext(ctx, acmeBin, args...)
+		cmd.Env = append(os.Environ(), "CF_Token="+tok)
+		out, cerr := cmd.CombinedOutput()
+		cancel()
+		if cerr != nil {
+			msg := strings.TrimSpace(string(out))
+			if len(msg) > 400 {
+				msg = msg[len(msg)-400:]
+			}
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "ACME 签发失败: " + msg})
+			return
+		}
+		cp, _ := os.ReadFile(certOut)
+		kp, _ := os.ReadFile(keyOut)
+		mc, err := storeCertificateMaterial("", dom, "acme", cp, kp, tok, true)
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		externalAccessMu.Lock()
+		st := loadExternalAccessState()
+		st.Certificates = append(st.Certificates, mc)
+		_ = saveExternalAccessState(st)
+		externalAccessMu.Unlock()
+		mc.CFToken = "********"
+		writeJSON(w, 200, map[string]any{"ok": true, "cert": mc})
+
+	case strings.HasPrefix(sub, "certs/") && r.Method == http.MethodDelete:
+		id := strings.TrimPrefix(sub, "certs/")
+		externalAccessMu.Lock()
+		st := loadExternalAccessState()
+		var next []ManagedCertificate
+		for _, c := range st.Certificates {
+			if c.ID == id {
+				_ = os.Remove(c.CertFile)
+				_ = os.Remove(c.KeyFile)
+				continue
+			}
+			next = append(next, c)
+		}
+		st.Certificates = next
+		_ = saveExternalAccessState(st)
+		externalAccessMu.Unlock()
+		reloadSNICertCache()
+		writeJSON(w, 200, map[string]any{"ok": true})
+
+	default:
+		writeJSON(w, 404, map[string]any{"ok": false, "error": "unknown external endpoint"})
+	}
+}

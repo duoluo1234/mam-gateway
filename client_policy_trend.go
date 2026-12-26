@@ -79,6 +79,7 @@ func recordTrafficTrendPoint(snap TrafficBarSnapshot) {
 		trafficTrendState.points = trafficTrendState.points[len(trafficTrendState.points)-trafficTrendMaxPoints:]
 	}
 	trafficTrendState.mu.Unlock()
+	recordLongTermAnalyticsSample(snap)
 }
 
 func handleTrafficTrend(w http.ResponseWriter, r *http.Request) {

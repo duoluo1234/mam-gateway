@@ -1,0 +1,870 @@
+package main
+
+import (
+	"bytes"
+	"crypto/md5"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ============================================================================
+// 多主路由自动对接器 (Router Adapters)
+//   支持: RouterOS v7 (REST API) · OpenWrt / ImmortalWrt (ubus RPC) · 爱快 iKuai v4 (HTTP API) · OPNsense · VyOS
+//   路由:
+//     GET/PUT /api/mam/router-adapter/config
+//     POST    /api/mam/router-adapter/test
+//     POST    /api/mam/router-adapter/sync-leases
+//     POST    /api/mam/router-adapter/preview
+//     POST    /api/mam/router-adapter/apply
+// ============================================================================
+
+const routerAdapterCfgFile = "/etc/mam/router-adapter.json"
+
+var routerAdapterMu sync.Mutex
+
+type RouterAdapterConfig struct {
+	Type           string   `json:"type"`             // "routeros" | "openwrt" | "ikuai" | "opnsense" | "vyos"
+	Name           string   `json:"name"`             // 自定义名称
+	BaseURL        string   `json:"base_url"`         // e.g. http://192.168.0.1 or https://192.168.0.1
+	Username       string   `json:"username"`         // 管理员账号
+	Password       string   `json:"password"`         // 落盘保存，GET 返回掩码 "********"
+	SkipTLSVerify  bool     `json:"skip_tls_verify"`  // 忽略自签证书
+	GatewayIP      string   `json:"gateway_ip"`       // m@m 网关 IP（为空时自动探测本机主 IPv4）
+	SplitMode      string   `json:"split_mode"`       // "fasttrack_minimal" | "full_split"
+	ExtraCIDRApps  []string `json:"extra_cidr_apps"`  // ["telegram", "netflix", "whatsapp"]
+	SetDHCPDNS     bool     `json:"set_dhcp_dns"`     // 是否同步将 DHCP DNS 指向 m@m
+	AutoSyncLeases bool     `json:"auto_sync_leases"` // 定时自动同步 DHCP 租约与设备备注
+	LANInterface   string   `json:"lan_interface"`    // e.g. "bridge-lan" / "br-lan" / "lan1"
+	LastStatus     string   `json:"last_status,omitempty"`
+	LastCheckAt    string   `json:"last_check_at,omitempty"`
+	LastSyncCount  int      `json:"last_sync_count,omitempty"`
+}
+
+type RouterLeaseEntry struct {
+	MAC      string `json:"mac"`
+	IP       string `json:"ip"`
+	Hostname string `json:"hostname"`
+	Comment  string `json:"comment"`
+	Source   string `json:"source"`
+}
+
+var (
+	routerLeaseCacheMu sync.RWMutex
+	routerLeaseByMAC   = map[string]RouterLeaseEntry{}
+)
+
+var presetAppCIDRGroups = map[string]struct {
+	Label string   `json:"label"`
+	CIDRs []string `json:"cidrs"`
+}{
+	"fakeip": {
+		Label: "Fake-IP 核心牵引段",
+		CIDRs: []string{"198.18.0.0/15"},
+	},
+	"telegram": {
+		Label: "Telegram 纯 IP 直连通讯段",
+		CIDRs: []string{
+			"91.108.4.0/22", "91.108.8.0/22", "91.108.12.0/22", "91.108.16.0/22",
+			"91.108.20.0/22", "91.108.56.0/22", "91.105.192.0/23", "149.154.160.0/20", "185.76.151.0/24",
+		},
+	},
+	"netflix": {
+		Label: "Netflix 流媒体边缘段",
+		CIDRs: []string{
+			"23.246.0.0/18", "37.77.184.0/21", "45.57.0.0/17", "64.120.128.0/17",
+			"66.197.128.0/17", "108.175.32.0/20", "192.173.64.0/18", "198.38.96.0/19", "198.45.48.0/20",
+		},
+	},
+	"whatsapp": {
+		Label: "WhatsApp 语音消息段",
+		CIDRs: []string{
+			"31.13.64.0/18", "157.240.0.0/16", "179.60.192.0/22", "185.60.216.0/22", "102.132.96.0/20",
+		},
+	},
+}
+
+func defaultRouterAdapterConfig() RouterAdapterConfig {
+	gw := detectPrimaryIPv4()
+	if gw == "" {
+		gw = "192.168.0.251"
+	}
+	return RouterAdapterConfig{
+		Type:           "routeros",
+		Name:           "主路由",
+		BaseURL:        "http://192.168.0.1",
+		Username:       "admin",
+		SkipTLSVerify:  true,
+		GatewayIP:      gw,
+		SplitMode:      "fasttrack_minimal",
+		ExtraCIDRApps:  []string{"telegram"},
+		SetDHCPDNS:     true,
+		AutoSyncLeases: false,
+		LANInterface:   "bridge-lan",
+	}
+}
+
+func loadRouterAdapterConfig() RouterAdapterConfig {
+	cfg := defaultRouterAdapterConfig()
+	raw, err := os.ReadFile(routerAdapterCfgFile)
+	if err != nil {
+		return cfg
+	}
+	_ = json.Unmarshal(raw, &cfg)
+	if cfg.Type == "" {
+		cfg.Type = "routeros"
+	}
+	if cfg.SplitMode == "" {
+		cfg.SplitMode = "fasttrack_minimal"
+	}
+	if cfg.GatewayIP == "" {
+		if gw := detectPrimaryIPv4(); gw != "" {
+			cfg.GatewayIP = gw
+		}
+	}
+	return cfg
+}
+
+func saveRouterAdapterConfig(cfg RouterAdapterConfig) error {
+	if err := os.MkdirAll(filepath.Dir(routerAdapterCfgFile), 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(routerAdapterCfgFile, append(b, '\n'), 0o600)
+}
+
+func newAdapterHTTPClient(skipVerify bool, timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: skipVerify},
+			DisableKeepAlives: true,
+		},
+	}
+}
+
+func normalizeBaseURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
+		s = "http://" + s
+	}
+	return strings.TrimRight(s, "/")
+}
+
+func collectSelectedProxyCIDRs(cfg RouterAdapterConfig) []string {
+	var out []string
+	seen := map[string]bool{}
+	addGroup := func(k string) {
+		g, ok := presetAppCIDRGroups[k]
+		if !ok {
+			return
+		}
+		for _, c := range g.CIDRs {
+			if !seen[c] {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+	}
+	addGroup("fakeip")
+	for _, k := range cfg.ExtraCIDRApps {
+		addGroup(strings.ToLower(strings.TrimSpace(k)))
+	}
+	return out
+}
+
+// --- 1. RouterOS v7 REST Adapter ---
+
+func rosAdapterReq(cfg RouterAdapterConfig, method, path string, payload any) ([]byte, error) {
+	base := normalizeBaseURL(cfg.BaseURL)
+	if base == "" {
+		return nil, fmt.Errorf("请填写 RouterOS 地址")
+	}
+	var bodyReader io.Reader
+	if payload != nil {
+		b, _ := json.Marshal(payload)
+		bodyReader = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, base+path, bodyReader)
+	if err != nil {
+		return nil, err
+	}
+	auth := base64.StdEncoding.EncodeToString([]byte(cfg.Username + ":" + cfg.Password))
+	req.Header.Set("Authorization", "Basic "+auth)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	cli := newAdapterHTTPClient(cfg.SkipTLSVerify, 6*time.Second)
+	resp, err := cli.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("RouterOS REST HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	return data, nil
+}
+
+func testRouterOSConnection(cfg RouterAdapterConfig) (string, error) {
+	b, err := rosAdapterReq(cfg, "GET", "/rest/system/resource", nil)
+	if err != nil {
+		return "", err
+	}
+	var res map[string]any
+	if json.Unmarshal(b, &res) != nil {
+		return "RouterOS REST 连通正常", nil
+	}
+	board, _ := res["board-name"].(string)
+	ver, _ := res["version"].(string)
+	up, _ := res["uptime"].(string)
+	cpu, _ := res["cpu-load"].(string)
+	return fmt.Sprintf("RouterOS %s · %s · 运行 %s · CPU %s%%", ver, board, up, cpu), nil
+}
+
+func fetchRouterOSLeases(cfg RouterAdapterConfig) ([]RouterLeaseEntry, error) {
+	b, err := rosAdapterReq(cfg, "GET", "/rest/ip/dhcp-server/lease", nil)
+	if err != nil {
+		return nil, err
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(b, &rows); err != nil {
+		return nil, err
+	}
+	var out []RouterLeaseEntry
+	for _, r := range rows {
+		ip, _ := r["address"].(string)
+		mac, _ := r["mac-address"].(string)
+		hn, _ := r["host-name"].(string)
+		cmt, _ := r["comment"].(string)
+		if ip == "" && mac == "" {
+			continue
+		}
+		out = append(out, RouterLeaseEntry{
+			MAC:      strings.ToUpper(strings.TrimSpace(mac)),
+			IP:       strings.TrimSpace(ip),
+			Hostname: strings.TrimSpace(hn),
+			Comment:  strings.TrimSpace(cmt),
+			Source:   "routeros",
+		})
+	}
+	return out, nil
+}
+
+// --- 2. OpenWrt / ImmortalWrt ubus RPC Adapter ---
+
+func openwrtUbusCall(cfg RouterAdapterConfig, token, obj, method string, params map[string]any) (json.RawMessage, error) {
+	base := normalizeBaseURL(cfg.BaseURL)
+	if base == "" {
+		return nil, fmt.Errorf("请填写 OpenWrt 地址")
+	}
+	if params == nil {
+		params = map[string]any{}
+	}
+	reqBody := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "call",
+		"params":  []any{token, obj, method, params},
+	}
+	b, _ := json.Marshal(reqBody)
+	cli := newAdapterHTTPClient(cfg.SkipTLSVerify, 6*time.Second)
+	resp, err := cli.Post(base+"/ubus", "application/json", bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("OpenWrt ubus HTTP %d（请确认已安装 uhttpd-mod-ubus）", resp.StatusCode)
+	}
+	var rpcResp struct {
+		Result []json.RawMessage `json:"result"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(data, &rpcResp); err != nil {
+		return nil, err
+	}
+	if rpcResp.Error != nil {
+		return nil, fmt.Errorf("ubus 错误(%d): %s", rpcResp.Error.Code, rpcResp.Error.Message)
+	}
+	if len(rpcResp.Result) < 2 {
+		var code int
+		if len(rpcResp.Result) == 1 {
+			_ = json.Unmarshal(rpcResp.Result[0], &code)
+		}
+		return nil, fmt.Errorf("ubus 调用返回状态码 %d（权限不足或密码错误）", code)
+	}
+	return rpcResp.Result[1], nil
+}
+
+func openwrtLogin(cfg RouterAdapterConfig) (string, error) {
+	res, err := openwrtUbusCall(cfg, "00000000000000000000000000000000", "session", "login", map[string]any{
+		"username": cfg.Username,
+		"password": cfg.Password,
+	})
+	if err != nil {
+		return "", err
+	}
+	var sess struct {
+		UbusRPCSession string `json:"ubus_rpc_session"`
+	}
+	if err := json.Unmarshal(res, &sess); err != nil || sess.UbusRPCSession == "" {
+		return "", fmt.Errorf("OpenWrt 登录失败：未获取到会话 Token")
+	}
+	return sess.UbusRPCSession, nil
+}
+
+func testOpenWrtConnection(cfg RouterAdapterConfig) (string, error) {
+	tok, err := openwrtLogin(cfg)
+	if err != nil {
+		return "", err
+	}
+	res, err := openwrtUbusCall(cfg, tok, "system", "board", nil)
+	if err != nil {
+		return "OpenWrt ubus 登录成功", nil
+	}
+	var board struct {
+		Model   string `json:"model"`
+		Kernel  string `json:"kernel"`
+		Release struct {
+			Distribution string `json:"distribution"`
+			Version      string `json:"version"`
+		} `json:"release"`
+	}
+	if json.Unmarshal(res, &board) == nil {
+		return fmt.Sprintf("%s %s · %s (Kernel %s)", board.Release.Distribution, board.Release.Version, board.Model, board.Kernel), nil
+	}
+	return "OpenWrt ubus 连通正常", nil
+}
+
+func fetchOpenWrtLeases(cfg RouterAdapterConfig) ([]RouterLeaseEntry, error) {
+	tok, err := openwrtLogin(cfg)
+	if err != nil {
+		return nil, err
+	}
+	res, err := openwrtUbusCall(cfg, tok, "luci-rpc", "getDHCPLeases", nil)
+	if err != nil {
+		return nil, err
+	}
+	var data struct {
+		DHCPLeases []struct {
+			IPAddr   string `json:"ipaddr"`
+			MACAddr  string `json:"macaddr"`
+			Hostname string `json:"hostname"`
+		} `json:"dhcp_leases"`
+	}
+	if err := json.Unmarshal(res, &data); err != nil {
+		return nil, err
+	}
+	var out []RouterLeaseEntry
+	for _, l := range data.DHCPLeases {
+		out = append(out, RouterLeaseEntry{
+			MAC:      strings.ToUpper(strings.TrimSpace(l.MACAddr)),
+			IP:       strings.TrimSpace(l.IPAddr),
+			Hostname: strings.TrimSpace(l.Hostname),
+			Source:   "openwrt",
+		})
+	}
+	return out, nil
+}
+
+// --- 3. 爱快 iKuai v3/v4 HTTP API Adapter ---
+
+func ikuaiLogin(cfg RouterAdapterConfig) (*http.Client, string, error) {
+	base := normalizeBaseURL(cfg.BaseURL)
+	if base == "" {
+		return nil, "", fmt.Errorf("请填写爱快路由器地址")
+	}
+	sum := md5.Sum([]byte(cfg.Password))
+	md5Pass := hex.EncodeToString(sum[:])
+	passSalt := base64.StdEncoding.EncodeToString([]byte("salt_11" + cfg.Password))
+	payload := map[string]any{
+		"username":        cfg.Username,
+		"passwd":          md5Pass,
+		"pass":            passSalt,
+		"remember_password": "",
+	}
+	b, _ := json.Marshal(payload)
+	cli := newAdapterHTTPClient(cfg.SkipTLSVerify, 6*time.Second)
+	resp, err := cli.Post(base+"/Action/login", "application/json", bytes.NewReader(b))
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	var j struct {
+		Result int    `json:"Result"`
+		ErrMsg string `json:"ErrMsg"`
+	}
+	if json.Unmarshal(raw, &j) == nil && j.Result != 10000 {
+		return nil, "", fmt.Errorf("爱快登录失败(%d): %s", j.Result, j.ErrMsg)
+	}
+	var cookies []string
+	for _, ck := range resp.Cookies() {
+		cookies = append(cookies, ck.Name+"="+ck.Value)
+	}
+	if len(cookies) == 0 {
+		return nil, "", fmt.Errorf("爱快登录未返回会话 Cookie")
+	}
+	return cli, strings.Join(cookies, "; "), nil
+}
+
+func ikuaiCall(cfg RouterAdapterConfig, cli *http.Client, cookieHeader, funcName, action string, param map[string]any) ([]byte, error) {
+	base := normalizeBaseURL(cfg.BaseURL)
+	if param == nil {
+		param = map[string]any{}
+	}
+	payload := map[string]any{
+		"func_name": funcName,
+		"action":    action,
+		"param":     param,
+	}
+	b, _ := json.Marshal(payload)
+	req, err := http.NewRequest("POST", base+"/Action/call", bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Cookie", cookieHeader)
+	resp, err := cli.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+}
+
+func testIKuaiConnection(cfg RouterAdapterConfig) (string, error) {
+	cli, ck, err := ikuaiLogin(cfg)
+	if err != nil {
+		return "", err
+	}
+	raw, err := ikuaiCall(cfg, cli, ck, "sysstat", "show", map[string]any{"TYPE": "verinfo"})
+	if err == nil {
+		var j struct {
+			Data struct {
+				VerInfo struct {
+					VerString string `json:"verstring"`
+					Arch      string `json:"arch"`
+				} `json:"verinfo"`
+			} `json:"Data"`
+		}
+		if json.Unmarshal(raw, &j) == nil && j.Data.VerInfo.VerString != "" {
+			return fmt.Sprintf("爱快 iKuai %s (%s) · API 会话正常", j.Data.VerInfo.VerString, j.Data.VerInfo.Arch), nil
+		}
+	}
+	return "爱快 iKuai 登录与 API 会话验证通过", nil
+}
+
+func fetchIKuaiLeases(cfg RouterAdapterConfig) ([]RouterLeaseEntry, error) {
+	cli, ck, err := ikuaiLogin(cfg)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := ikuaiCall(cfg, cli, ck, "dhcp_lease", "show", map[string]any{"TYPE": "data", "limit": "0,500"})
+	if err != nil {
+		return nil, err
+	}
+	var j struct {
+		Data struct {
+			Data []struct {
+				IPAddr   string `json:"ip_addr"`
+				MAC      string `json:"mac"`
+				Hostname string `json:"hostname"`
+				Comment  string `json:"comment"`
+			} `json:"data"`
+		} `json:"Data"`
+	}
+	if err := json.Unmarshal(raw, &j); err != nil {
+		return nil, err
+	}
+	var out []RouterLeaseEntry
+	for _, d := range j.Data.Data {
+		out = append(out, RouterLeaseEntry{
+			MAC:      strings.ToUpper(strings.TrimSpace(d.MAC)),
+			IP:       strings.TrimSpace(d.IPAddr),
+			Hostname: strings.TrimSpace(d.Hostname),
+			Comment:  strings.TrimSpace(d.Comment),
+			Source:   "ikuai",
+		})
+	}
+	return out, nil
+}
+
+// --- 4. Configuration Generator & Safe Auto-Apply ---
+
+func generateRouterIntegrationScript(cfg RouterAdapterConfig) (title string, script string) {
+	gw := strings.TrimSpace(cfg.GatewayIP)
+	if gw == "" {
+		gw = "192.168.0.251"
+	}
+	lanIf := strings.TrimSpace(cfg.LANInterface)
+	if lanIf == "" {
+		lanIf = "bridge-lan"
+	}
+	cidrs := collectSelectedProxyCIDRs(cfg)
+
+	switch cfg.Type {
+	case "routeros":
+		var sb strings.Builder
+		if cfg.SplitMode == "fasttrack_minimal" {
+			title = "RouterOS v7 极简 FastTrack 无损硬件加速模式（带中文注释）"
+			sb.WriteString("# ============================================================\n")
+			sb.WriteString("# m@m Gateway × RouterOS v7 极简无损牵引配置\n")
+			sb.WriteString("# 原理：仅将 Fake-IP (198.18.0.0/15) 与纯 IP 通讯段静态路由指向 m@m，\n")
+			sb.WriteString("#       国内直连与普通流量 100% 保持 RouterOS FastTrack 满速硬件转发！\n")
+			sb.WriteString("# ============================================================\n\n")
+			if cfg.SetDHCPDNS {
+				fmt.Fprintf(&sb, "/ip dhcp-server network set [find] dns-server=%s comment=\"【m@m自动对接】局域网主 DNS 指向 m@m 网关\"\n\n", gw)
+			}
+			for _, cidr := range cidrs {
+				fmt.Fprintf(&sb, "/ip route add dst-address=%s gateway=%s distance=1 comment=\"【m@m自动对接】极简分流牵引 (%s)\"\n", cidr, gw, cidr)
+			}
+		} else {
+			title = "RouterOS v7 全量非 CN 智能牵引模式（支持 Real-IP 零泄漏 + 防回环）"
+			sb.WriteString("# ============================================================\n")
+			sb.WriteString("# m@m Gateway × RouterOS v7 全量非 CN 智能牵引配置（带防回环豁免）\n")
+			sb.WriteString("# ============================================================\n\n")
+			sb.WriteString("/routing table add name=to-mam fib comment=\"【m@m自动对接】旁路由牵引路由表\"\n")
+			fmt.Fprintf(&sb, "/ip route add dst-address=0.0.0.0/0 gateway=%s routing-table=to-mam comment=\"【m@m自动对接】默认牵引下一跳\"\n", gw)
+			fmt.Fprintf(&sb, "/ip firewall address-list add list=mam-exempt address=%s comment=\"【m@m自动对接】豁免 m@m 网关自身防回环\"\n", gw)
+			sb.WriteString("/ip firewall address-list add list=mam-exempt address=192.168.0.0/16 comment=\"【m@m自动对接】豁免内网直连\"\n")
+			fmt.Fprintf(&sb, "/ip firewall mangle add chain=prerouting in-interface=%s src-address-list=!mam-exempt dst-address-list=!CN action=mark-routing new-routing-mark=to-mam passthrough=no comment=\"【m@m自动对接】非中国大陆 IP 牵引至 m@m\"\n", lanIf)
+			if cfg.SetDHCPDNS {
+				fmt.Fprintf(&sb, "/ip dhcp-server network set [find] dns-server=%s comment=\"【m@m自动对接】DHCP DNS 指向 m@m\"\n", gw)
+			}
+		}
+		return title, sb.String()
+
+	case "openwrt":
+		var sb strings.Builder
+		title = "OpenWrt / ImmortalWrt 极简加速无损对接 UCI 脚本（SSH 一键粘贴即生效）"
+		sb.WriteString("#!/bin/sh\n# m@m Gateway × OpenWrt / ImmortalWrt 无损分流对接脚本（保留 Shortcut-FE / Flow Offloading）\nset -e\n\n")
+		if cfg.SetDHCPDNS {
+			fmt.Fprintf(&sb, "# 1. 下发 DHCP Option 6 将客户端 DNS 指向 m@m (%s)\n", gw)
+			sb.WriteString("uci -q del dhcp.lan.dhcp_option || true\n")
+			fmt.Fprintf(&sb, "uci add_list dhcp.lan.dhcp_option='6,%s'\nuci commit dhcp\n/etc/init.d/dnsmasq reload\n\n", gw)
+		}
+		sb.WriteString("# 2. 清理旧 m@m 静态路由并写入 Fake-IP + 选定纯 IP 段牵引路由\n")
+		sb.WriteString("while uci -q delete network.@route[-1]; do :; done 2>/dev/null || true\n")
+		for i, cidr := range cidrs {
+			fmt.Fprintf(&sb, "uci set network.mam_rt_%d=route\nuci set network.mam_rt_%d.interface='lan'\nuci set network.mam_rt_%d.target='%s'\nuci set network.mam_rt_%d.gateway='%s'\n",
+				i, i, i, cidr, i, gw)
+		}
+		sb.WriteString("uci commit network\n/etc/init.d/network reload\necho 'm@m Gateway 对接完成！'\n")
+		return title, sb.String()
+
+	case "ikuai":
+		var sb strings.Builder
+		title = "爱快 iKuai v4 极简静态路由无损对接清单（保留爱快硬件多线分流）"
+		sb.WriteString("# 爱快 iKuai 极简无损对接（可通过本页「一键自动写入主路由」直接经 API 下发）：\n")
+		if cfg.SetDHCPDNS {
+			fmt.Fprintf(&sb, "# [步骤 1] 网络设置 → DHCP 服务端 → 首选 DNS 填入：%s\n\n", gw)
+		}
+		sb.WriteString("# [步骤 2] 网络设置 → 静态路由 → 批量写入以下目标网段指向 m@m：\n")
+		for _, cidr := range cidrs {
+			ip, ipNet, err := net.ParseCIDR(cidr)
+			maskStr := "255.254.0.0"
+			if err == nil && ipNet != nil {
+				m := net.IP(ipNet.Mask).To4()
+				if m != nil {
+					maskStr = m.String()
+				}
+				fmt.Fprintf(&sb, "线路: lan1 | 目的地址: %s | 子网掩码: %s | 网关: %s | 备注: m@m自动对接-%s\n", ip.String(), maskStr, gw, cidr)
+			}
+		}
+		return title, sb.String()
+
+	default:
+		var sb strings.Builder
+		title = strings.ToUpper(cfg.Type) + " 标准旁路由极简牵引配置指南"
+		fmt.Fprintf(&sb, "# 1. 将局域网 DHCP DNS 设为 m@m 网关：%s\n", gw)
+		fmt.Fprintf(&sb, "# 2. 将以下网段静态路由下一跳指向 %s（保留主路由本地 NAT / 硬件卸载）：\n", gw)
+		for _, cidr := range cidrs {
+			fmt.Fprintf(&sb, "route %s -> next-hop %s\n", cidr, gw)
+		}
+		return title, sb.String()
+	}
+}
+
+func syncRouterLeasesInternal(cfg RouterAdapterConfig) (int, []RouterLeaseEntry, error) {
+	var leases []RouterLeaseEntry
+	var err error
+	switch cfg.Type {
+	case "routeros":
+		leases, err = fetchRouterOSLeases(cfg)
+	case "openwrt":
+		leases, err = fetchOpenWrtLeases(cfg)
+	case "ikuai":
+		leases, err = fetchIKuaiLeases(cfg)
+	default:
+		return 0, nil, fmt.Errorf("当前主路由类型 (%s) 暂不支持自动拉取租约，请使用 ARP 自动发现", cfg.Type)
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+
+	aliases := loadClientAliases()
+	aliasChanged := false
+
+	routerLeaseCacheMu.Lock()
+	for _, l := range leases {
+		if l.MAC != "" {
+			routerLeaseByMAC[l.MAC] = l
+		}
+		bestName := l.Comment
+		if bestName == "" {
+			bestName = l.Hostname
+		}
+		if l.IP != "" && bestName != "" && aliases[l.IP] == "" {
+			aliases[l.IP] = bestName
+			aliasChanged = true
+		}
+	}
+	routerLeaseCacheMu.Unlock()
+
+	if aliasChanged {
+		_ = os.MkdirAll(mamStateRoot, 0o755)
+		if b, merr := json.MarshalIndent(aliases, "", "  "); merr == nil {
+			_ = os.WriteFile(filepath.Join(mamStateRoot, "client-aliases.json"), append(b, '\n'), 0o644)
+		}
+	}
+	// Also sync MAC->IP updates into device groups & MAC port-forwards
+	reconcileDeviceGroupsAndForwards()
+	return len(leases), leases, nil
+}
+
+// --- HTTP Handlers ---
+
+func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
+	sub := strings.TrimPrefix(r.URL.Path, "/api/mam/router-adapter/")
+	switch {
+	case sub == "config" && r.Method == http.MethodGet:
+		cfg := loadRouterAdapterConfig()
+		hasPass := cfg.Password != ""
+		if hasPass {
+			cfg.Password = "********"
+		}
+		title, script := generateRouterIntegrationScript(cfg)
+		writeJSON(w, 200, map[string]any{
+			"ok":            true,
+			"config":        cfg,
+			"has_password":  hasPass,
+			"preview_title": title,
+			"preview":       script,
+			"cidr_groups":   presetAppCIDRGroups,
+		})
+
+	case sub == "config" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
+		var incoming RouterAdapterConfig
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&incoming); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "JSON 格式错误"})
+			return
+		}
+		routerAdapterMu.Lock()
+		prev := loadRouterAdapterConfig()
+		if incoming.Password == "" || incoming.Password == "********" {
+			incoming.Password = prev.Password
+		}
+		incoming.BaseURL = normalizeBaseURL(incoming.BaseURL)
+		if incoming.GatewayIP == "" {
+			incoming.GatewayIP = prev.GatewayIP
+		}
+		incoming.LastStatus = prev.LastStatus
+		incoming.LastCheckAt = prev.LastCheckAt
+		incoming.LastSyncCount = prev.LastSyncCount
+		err := saveRouterAdapterConfig(incoming)
+		routerAdapterMu.Unlock()
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		title, script := generateRouterIntegrationScript(incoming)
+		incoming.Password = "********"
+		writeJSON(w, 200, map[string]any{"ok": true, "config": incoming, "preview_title": title, "preview": script})
+
+	case sub == "test" && r.Method == http.MethodPost:
+		cfg := loadRouterAdapterConfig()
+		var body RouterAdapterConfig
+		if json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&body) == nil && body.BaseURL != "" {
+			if body.Password == "" || body.Password == "********" {
+				body.Password = cfg.Password
+			}
+			cfg = body
+		}
+		var summary string
+		var err error
+		switch cfg.Type {
+		case "routeros":
+			summary, err = testRouterOSConnection(cfg)
+		case "openwrt":
+			summary, err = testOpenWrtConnection(cfg)
+		case "ikuai":
+			summary, err = testIKuaiConnection(cfg)
+		default:
+			// TCP/HTTP reachability probe for OPNsense / VyOS
+			cli := newAdapterHTTPClient(true, 5*time.Second)
+			resp, herr := cli.Get(normalizeBaseURL(cfg.BaseURL))
+			if herr != nil {
+				err = herr
+			} else {
+				_ = resp.Body.Close()
+				summary = fmt.Sprintf("%s 管理端口可达 (HTTP %d)", strings.ToUpper(cfg.Type), resp.StatusCode)
+			}
+		}
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		routerAdapterMu.Lock()
+		saved := loadRouterAdapterConfig()
+		saved.LastStatus = summary
+		saved.LastCheckAt = time.Now().Format("2006-01-02 15:04:05")
+		_ = saveRouterAdapterConfig(saved)
+		routerAdapterMu.Unlock()
+		writeJSON(w, 200, map[string]any{"ok": true, "summary": summary, "checked_at": saved.LastCheckAt})
+
+	case sub == "sync-leases" && r.Method == http.MethodPost:
+		cfg := loadRouterAdapterConfig()
+		cnt, leases, err := syncRouterLeasesInternal(cfg)
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		routerAdapterMu.Lock()
+		saved := loadRouterAdapterConfig()
+		saved.LastSyncCount = cnt
+		saved.LastCheckAt = time.Now().Format("2006-01-02 15:04:05")
+		_ = saveRouterAdapterConfig(saved)
+		routerAdapterMu.Unlock()
+		writeJSON(w, 200, map[string]any{"ok": true, "count": cnt, "leases": leases})
+
+	case sub == "apply" && r.Method == http.MethodPost:
+		cfg := loadRouterAdapterConfig()
+		gw := strings.TrimSpace(cfg.GatewayIP)
+		if net.ParseIP(gw) == nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "无效的 m@m 网关 IP"})
+			return
+		}
+		cidrs := collectSelectedProxyCIDRs(cfg)
+		switch cfg.Type {
+		case "routeros":
+			if cfg.SplitMode != "fasttrack_minimal" {
+				_, script := generateRouterIntegrationScript(cfg)
+				writeJSON(w, 200, map[string]any{
+					"ok":      true,
+					"manual":  true,
+					"message": "全量 Mangle 模式涉及现有防火墙顺序，为安全起见请检查下方生成脚本并在 RouterOS 终端粘贴执行",
+					"script":  script,
+				})
+				return
+			}
+			// Idempotent write of minimal FastTrack routes with clear Chinese comments
+			existingRaw, err := rosAdapterReq(cfg, "GET", "/rest/ip/route", nil)
+			if err != nil {
+				writeJSON(w, 200, map[string]any{"ok": false, "error": "读取 RouterOS 路由表失败: " + err.Error()})
+				return
+			}
+			var existing []map[string]any
+			_ = json.Unmarshal(existingRaw, &existing)
+			existDst := map[string]bool{}
+			for _, r0 := range existing {
+				if dst, _ := r0["dst-address"].(string); dst != "" {
+					existDst[dst] = true
+				}
+			}
+			added := 0
+			for _, cidr := range cidrs {
+				if existDst[cidr] {
+					continue
+				}
+				_, perr := rosAdapterReq(cfg, "PUT", "/rest/ip/route", map[string]any{
+					"dst-address": cidr,
+					"gateway":     gw,
+					"distance":    "1",
+					"comment":     fmt.Sprintf("【m@m自动对接】极简分流牵引 (%s)", cidr),
+				})
+				if perr == nil {
+					added++
+				}
+			}
+			writeJSON(w, 200, map[string]any{
+				"ok":      true,
+				"added":   added,
+				"message": fmt.Sprintf("已成功向 RouterOS 幂等写入 %d 条极简分流静态路由（均附带中文注释，保留 FastTrack 硬件加速）", added),
+			})
+
+		case "ikuai":
+			cli, ck, err := ikuaiLogin(cfg)
+			if err != nil {
+				writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			added := 0
+			iface := cfg.LANInterface
+			if iface == "" || iface == "bridge-lan" {
+				iface = "lan1"
+			}
+			for _, cidr := range cidrs {
+				ip, ipNet, perr := net.ParseCIDR(cidr)
+				if perr != nil || ipNet == nil {
+					continue
+				}
+				mask := net.IP(ipNet.Mask).To4()
+				if mask == nil {
+					continue
+				}
+				_, cerr := ikuaiCall(cfg, cli, ck, "static_rt", "add", map[string]any{
+					"enabled":   "yes",
+					"interface": iface,
+					"dst_addr":  ip.String(),
+					"netmask":   mask.String(),
+					"gateway":   gw,
+					"prio":      1,
+					"comment":   "m@m自动对接-" + cidr,
+				})
+				if cerr == nil {
+					added++
+				}
+			}
+			writeJSON(w, 200, map[string]any{
+				"ok":      true,
+				"added":   added,
+				"message": fmt.Sprintf("已向爱快 iKuai 自动下发 %d 条极简分流静态路由", added),
+			})
+
+		default:
+			_, script := generateRouterIntegrationScript(cfg)
+			writeJSON(w, 200, map[string]any{
+				"ok":      true,
+				"manual":  true,
+				"message": "已生成无损对接脚本，请复制到主路由 SSH 终端一键粘贴执行",
+				"script":  script,
+			})
+		}
+
+	default:
+		writeJSON(w, 404, map[string]any{"ok": false, "error": "unknown router-adapter endpoint"})
+	}
+}
