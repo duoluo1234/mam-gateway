@@ -6590,7 +6590,7 @@
             var t0v6 = performance.now();
             var ctrl6 = typeof AbortController !== 'undefined' ? new AbortController() : null;
             var tm6 = setTimeout(function () { if (ctrl6) ctrl6.abort(); }, 3500);
-            var rv6 = await fetch('https://6.ipw.cn', { cache: 'no-store', signal: ctrl6 ? ctrl6.signal : undefined });
+            var rv6 = await fetch('https://ipv6.ddnspod.com', { cache: 'no-store', signal: ctrl6 ? ctrl6.signal : undefined });
             clearTimeout(tm6);
             if (rv6 && rv6.ok) {
               var ip6 = (await rv6.text()).trim();

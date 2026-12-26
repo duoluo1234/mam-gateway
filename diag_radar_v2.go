@@ -216,7 +216,7 @@ func handleDiagEgressLens(w http.ResponseWriter, r *http.Request) {
 						return it
 					}
 				}
-				for _, u := range []string{"https://4.ipw.cn", "https://api-ipv4.ip.sb/ip"} {
+				for _, u := range []string{"https://ipv4.ddnspod.com", "https://api-ipv4.ip.sb/ip"} {
 					ip, ms2, err2 := probePlainIP(directV4Cli, u)
 					if ms2 > 0 {
 						it.LatencyMs = ms2
@@ -238,7 +238,7 @@ func handleDiagEgressLens(w http.ResponseWriter, r *http.Request) {
 			id: "ds_cn_v6", name: "国内直连 IPv6", category: "dualstack", stack: "v6",
 			run: func() lensProbeItem {
 				it := lensProbeItem{ID: "ds_cn_v6", Name: "国内直连 IPv6", Category: "dualstack", Stack: "v6", Loc: "CN"}
-				for _, u := range []string{"https://6.ipw.cn", "https://speed.neu6.edu.cn/getIP.php"} {
+				for _, u := range []string{"https://ipv6.ddnspod.com", "https://v6.ip.zxinc.org/getip"} {
 					ip, ms, err := probePlainIP(directV6Cli, u)
 					it.LatencyMs = ms
 					if err == nil && ip != "" {
