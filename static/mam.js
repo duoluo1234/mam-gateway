@@ -6388,7 +6388,7 @@
           '<div class="wis-card-hd" style="margin-bottom:2px">' +
             '<div style="display:flex;align-items:center;gap:10px">' +
               '<span class="rd-pulse"></span>' +
-              '<div><div class="wis-card-t" style="font-size:15px">📡 分流雷达 2.0 · 全链路出口、纯净度与解锁 X 光体检</div><div class="wis-muted" style="font-size:11.5px">Network X-Ray 综合评级 · EgressLens 出口照妖镜 · IPv4/IPv6 双栈核验 · 免 Key IP 纯净度 · 端到端上帝视角</div></div>' +
+              '<div><div class="wis-card-t" style="font-size:15px">📡 分流雷达 2.0 · 全链路出口、纯净度与解锁 X 光体检</div><div class="wis-muted" style="font-size:11.5px">Network X-Ray 综合评级 · 单节点沙盒验货 · EgressLens 出口照妖镜 · IPv4/IPv6 双栈核验 · 免 Key IP 纯净度</div></div>' +
             '</div>' +
             '<button type="button" class="wis-btn sm pri" id="radar-run-all">⚡ 一键全量体检</button>' +
           '</div>' +
@@ -6399,7 +6399,7 @@
                 '<div class="rd-xray-kpi"><div class="rd-xray-kpi-l">IP 纯净度均分</div><div class="rd-xray-kpi-v wis-mono" id="rd-xk-ipq">--</div></div>' +
                 '<div class="rd-xray-kpi"><div class="rd-xray-kpi-l">AI / 流媒体解锁</div><div class="rd-xray-kpi-v wis-mono" id="rd-xk-unlock">--</div></div>' +
                 '<div class="rd-xray-kpi"><div class="rd-xray-kpi-l">IPv4/IPv6 双栈</div><div class="rd-xray-kpi-v wis-mono" id="rd-xk-ds">--</div></div>' +
-                '<div class="rd-xray-kpi"><div class="rd-xray-kpi-l">分流精准 / 延迟</div><div class="rd-xray-kpi-v wis-mono" id="rd-xk-route">--</div></div>' +
+                '<div class="rd-xray-kpi"><div class="rd-xray-kpi-l">活跃出口 / 均值</div><div class="rd-xray-kpi-v wis-mono" id="rd-xk-route">--</div></div>' +
               '</div>' +
               '<div class="rd-xray-findings" id="rd-xray-findings"><span class="rd-xray-chip">正在并发采集全链路体检指标…</span></div>' +
             '</div>' +
@@ -6443,16 +6443,9 @@
           '</div>' +
           '<div id="radar-unlock"><div class="wis-muted" style="font-size:12px">检测中…</div></div>' +
         '</div>' +
-        '<div class="wis-card">' +
-          '<div class="wis-card-hd" style="margin-bottom:8px">' +
-            '<div class="wis-card-t">🌐 端到端延迟雷达 + m@m 上帝视角路由</div>' +
-            '<button type="button" class="wis-btn sm" id="radar-ping-btn">↻ 重测延迟</button>' +
-          '</div>' +
-          '<div id="radar-matrix" class="rd-mx-cols"></div>' +
-        '</div>' +
       '</div>';
 
-    var xrayState = { ipqAvg: null, unlockOk: null, unlockTotal: null, dsScore: null, ipv6Leak: false, leakCnt: 0, misrouteCnt: 0, avgLatency: null, findings: [] };
+    var xrayState = { ipqAvg: null, unlockOk: null, unlockTotal: null, dsScore: null, ipv6Leak: false, exitCnt: null, avgLatency: null, findings: [] };
 
     function updateXRay() {
       var gradeEl = document.getElementById('rd-xray-grade');
@@ -6474,7 +6467,7 @@
       }
       if (xrayState.unlockTotal > 0) {
         var uPct = Math.round((xrayState.unlockOk / xrayState.unlockTotal) * 100);
-        parts.push({ w: 25, v: uPct });
+        parts.push({ w: 30, v: uPct });
         if (kUn) {
           kUn.textContent = xrayState.unlockOk + ' / ' + xrayState.unlockTotal + ' (' + uPct + '%)';
           kUn.style.color = uPct >= 75 ? '#34d399' : (uPct >= 50 ? '#fbbf24' : '#f87171');
@@ -6489,12 +6482,11 @@
         }
       }
       if (xrayState.avgLatency !== null) {
-        var rtScore = Math.max(0, 100 - xrayState.leakCnt * 20 - xrayState.misrouteCnt * 15 - (xrayState.avgLatency > 220 ? 20 : (xrayState.avgLatency > 140 ? 8 : 0)));
-        parts.push({ w: 25, v: rtScore });
+        var rtScore = Math.max(40, 100 - (xrayState.avgLatency > 450 ? 25 : (xrayState.avgLatency > 250 ? 10 : 0)));
+        parts.push({ w: 20, v: rtScore });
         if (kRt) {
-          var anomTot = xrayState.leakCnt + xrayState.misrouteCnt;
-          kRt.textContent = (anomTot === 0 ? '0 异常 · ' : ('⚠️' + anomTot + ' 异常 · ')) + xrayState.avgLatency + 'ms';
-          kRt.style.color = anomTot === 0 ? '#34d399' : '#f87171';
+          kRt.textContent = (xrayState.exitCnt || 0) + ' 条出口 · ' + xrayState.avgLatency + 'ms';
+          kRt.style.color = xrayState.avgLatency < 260 ? '#34d399' : '#fbbf24';
         }
       }
 
@@ -6509,11 +6501,6 @@
       }
 
       var chips = xrayState.findings.slice();
-      if (xrayState.avgLatency !== null && xrayState.leakCnt === 0 && xrayState.misrouteCnt === 0) {
-        chips.push('✅ 端到端分流 0 漏分流 · 0 误走代理');
-      } else if (xrayState.leakCnt > 0 || xrayState.misrouteCnt > 0) {
-        chips.push('⚠️ 检测到 ' + xrayState.leakCnt + ' 处漏分流 / ' + xrayState.misrouteCnt + ' 处误走代理');
-      }
       if (fBox && chips.length) {
         fBox.innerHTML = chips.slice(0, 4).map(function (c) {
           var isWarn = c.indexOf('⚠️') >= 0;
@@ -6636,6 +6623,14 @@
         }
 
         var groups = (r && r.groups) || [];
+        if (groups.length) {
+          xrayState.exitCnt = groups.length;
+          var validMs = groups.map(function (g) { return Number(g.avg_ms || 0); }).filter(function (n) { return n > 0; });
+          if (validMs.length) {
+            xrayState.avgLatency = Math.round(validMs.reduce(function (a, b) { return a + b; }, 0) / validMs.length);
+          }
+          updateXRay();
+        }
         if (!groups.length) {
           box.innerHTML = '<div class="wis-muted" style="font-size:12px">未探测到有效出口</div>';
         } else {
@@ -6665,21 +6660,6 @@
         box.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">出口照妖镜探测失败：' + esc(e.message) + '</div>';
       }
     }
-
-    var RADAR_SITES = [
-      { cat: '国内直连', name: '百度', domain: 'www.baidu.com', url: 'https://www.baidu.com/favicon.ico', expectDirect: true },
-      { cat: '国内直连', name: '淘宝', domain: 'www.taobao.com', url: 'https://www.taobao.com/favicon.ico', expectDirect: true },
-      { cat: '国内直连', name: 'B站', domain: 'www.bilibili.com', url: 'https://www.bilibili.com/favicon.ico', expectDirect: true },
-      { cat: '国内直连', name: '微信', domain: 'wx.qq.com', url: 'https://wx.qq.com/favicon.ico', expectDirect: true },
-      { cat: 'AI 与核心', name: 'ChatGPT', domain: 'chatgpt.com', url: 'https://chatgpt.com/favicon.ico', expectDirect: false },
-      { cat: 'AI 与核心', name: 'Claude', domain: 'claude.ai', url: 'https://claude.ai/favicon.ico', expectDirect: false },
-      { cat: 'AI 与核心', name: 'Gemini', domain: 'gemini.google.com', url: 'https://gemini.google.com/favicon.ico', expectDirect: false },
-      { cat: 'AI 与核心', name: 'Google', domain: 'www.google.com', url: 'https://www.google.com/generate_204', expectDirect: false },
-      { cat: '流媒体与开发', name: 'YouTube', domain: 'www.youtube.com', url: 'https://www.youtube.com/generate_204', expectDirect: false },
-      { cat: '流媒体与开发', name: 'Netflix', domain: 'www.netflix.com', url: 'https://www.netflix.com/favicon.ico', expectDirect: false },
-      { cat: '流媒体与开发', name: 'GitHub', domain: 'github.com', url: 'https://github.com/favicon.ico', expectDirect: false },
-      { cat: '流媒体与开发', name: 'Cloudflare', domain: 'www.cloudflare.com', url: 'https://www.cloudflare.com/favicon.ico', expectDirect: false }
-    ];
 
     async function runEgress() {
       var box = document.getElementById('radar-egress');
@@ -6855,124 +6835,16 @@
       } catch (e) { toast('读取规则失败：' + e.message, true); }
     }
 
-    async function runMatrix() {
-      var box = document.getElementById('radar-matrix');
-      if (!box) return;
-      var cats = ['国内直连', 'AI 与核心', '流媒体与开发'];
-      var catSamples = { '国内直连': [], 'AI 与核心': [], '流媒体与开发': [] };
-      box.innerHTML = cats.map(function (c, ci) {
-        var rows = [];
-        RADAR_SITES.forEach(function (s, i) { if (s.cat === c) rows.push({ s: s, i: i }); });
-        return '<div class="rd-mx-col">' +
-          '<div class="rd-mx-col-hd"><span class="rd-mx-col-t">' + esc(c) + '</span><span class="rd-mx-col-avg wis-mono" id="radar-cavg-' + ci + '">预热测速中…</span></div>' +
-          rows.map(function (r) {
-            return '<div class="rd-mx-row" id="radar-row-' + r.i + '" title="' + esc(r.s.domain) + '">' +
-              '<span class="rd-mx-name">' + esc(r.s.name) + '</span>' +
-              '<div class="rd-track"><div class="rd-track-fill" id="radar-fill-' + r.i + '"></div><div class="rd-track-dot" id="radar-dot-' + r.i + '"></div></div>' +
-              '<span class="rd-mx-ms wis-mono" id="radar-ms-' + r.i + '" style="color:var(--w-muted)">预热</span>' +
-              '<span class="wis-pill wis-mono rd-mx-rt" id="radar-rt-' + r.i + '">…</span>' +
-            '</div>';
-          }).join('') +
-        '</div>';
-      }).join('');
-
-      function probeOnce(url, timeoutMs) {
-        return new Promise(function (resolve, reject) {
-          var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-          var timer = setTimeout(function () { if (ctrl) ctrl.abort(); reject(new Error('timeout')); }, timeoutMs || 4500);
-          var t0 = performance.now();
-          fetch(url + (url.indexOf('?') >= 0 ? '&' : '?') + '_t=' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), {
-            mode: 'no-cors', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined
-          }).then(function () {
-            clearTimeout(timer);
-            resolve(Math.round(performance.now() - t0));
-          }).catch(function (err) {
-            clearTimeout(timer);
-            reject(err);
-          });
-        });
-      }
-
-      // Two-stage probe: 1 warm-up (TLS/DNS handshake, excluded) + 2 steady RTT probes (take min)
-      RADAR_SITES.forEach(function (s, i) {
-        (async function () {
-          var el = document.getElementById('radar-ms-' + i);
-          var fill = document.getElementById('radar-fill-' + i);
-          var dot = document.getElementById('radar-dot-' + i);
-          var rowEl = document.getElementById('radar-row-' + i);
-          try {
-            var coldMs = await probeOnce(s.url, 4500);
-            if (el) el.textContent = '测速…';
-            await new Promise(function (res) { setTimeout(res, 60); });
-            var m1 = await probeOnce(s.url, 4000);
-            var m2 = m1;
-            try { m2 = await probeOnce(s.url, 4000); } catch (e) {}
-            var ms = Math.min(m1, m2);
-            var col = ms < 100 ? '#34d399' : (ms < 240 ? '#fbbf24' : '#f87171');
-            var pct = Math.max(6, Math.min(100, Math.round((ms / 320) * 100)));
-            if (el) { el.textContent = ms + 'ms'; el.style.color = col; }
-            if (fill) { fill.style.width = pct + '%'; fill.style.background = col; }
-            if (dot) { dot.style.left = pct + '%'; dot.style.background = col; dot.style.boxShadow = '0 0 8px ' + col; dot.style.opacity = '1'; }
-            if (rowEl) rowEl.title = s.domain + ' · 稳态 RTT ' + ms + 'ms（冷建连 ' + coldMs + 'ms）';
-            catSamples[s.cat].push(ms);
-            var ci = cats.indexOf(s.cat);
-            var avgEl = document.getElementById('radar-cavg-' + ci);
-            if (avgEl && catSamples[s.cat].length) {
-              var sum = catSamples[s.cat].reduce(function (a, b) { return a + b; }, 0);
-              var avg = Math.round(sum / catSamples[s.cat].length);
-              avgEl.textContent = '均值 ' + avg + 'ms';
-              avgEl.style.color = avg < 100 ? '#34d399' : (avg < 240 ? '#fbbf24' : '#f87171');
-            }
-            var allSamples = [].concat(catSamples['国内直连'], catSamples['AI 与核心'], catSamples['流媒体与开发']);
-            if (allSamples.length) {
-              xrayState.avgLatency = Math.round(allSamples.reduce(function (a, b) { return a + b; }, 0) / allSamples.length);
-              updateXRay();
-            }
-          } catch (e) {
-            if (el) { el.textContent = '超时'; el.style.color = '#f87171'; }
-          }
-        })();
-      });
-
-      try {
-        var doms = RADAR_SITES.map(function (s) { return s.domain; }).join(',');
-        var r = await api('/diag/inspect?domains=' + encodeURIComponent(doms));
-        var leakCnt = 0, misCnt = 0;
-        ((r && r.items) || []).forEach(function (it, i) {
-          var rt = document.getElementById('radar-rt-' + i);
-          var site = RADAR_SITES[i];
-          if (!rt || !site) return;
-          var anom = '';
-          if (site.expectDirect && (it.is_fakeip || (it.leaf_node && it.leaf_node !== 'DIRECT'))) { anom = '⚠️ 误走代理'; misCnt++; }
-          else if (!site.expectDirect && !it.is_fakeip && it.leaf_node === 'DIRECT') { anom = '⚠️ 漏分流'; leakCnt++; }
-          if (anom) {
-            rt.className = 'wis-pill bad';
-            rt.textContent = anom;
-          } else {
-            rt.className = it.leaf_node === 'DIRECT' ? 'wis-pill ok wis-mono' : 'wis-pill acc wis-mono';
-            rt.textContent = it.leaf_node || it.rule || '--';
-          }
-          rt.title = 'DNS: ' + (it.dns_verdict || '') + ' | 规则: ' + (it.rule || '');
-        });
-        xrayState.leakCnt = leakCnt;
-        xrayState.misrouteCnt = misCnt;
-        updateXRay();
-      } catch (e) {}
-    }
-
     function runAll() {
-      xrayState = { ipqAvg: null, unlockOk: null, unlockTotal: null, dsScore: null, ipv6Leak: false, leakCnt: 0, misrouteCnt: 0, avgLatency: null, findings: [] };
+      xrayState = { ipqAvg: null, unlockOk: null, unlockTotal: null, dsScore: null, ipv6Leak: false, exitCnt: null, avgLatency: null, findings: [] };
       runEgress();
       runEgressLens();
       runUnlock();
-      runMatrix();
     }
     var btnAll = document.getElementById('radar-run-all');
     if (btnAll) btnAll.onclick = runAll;
     var btnLens = document.getElementById('radar-lens-btn');
     if (btnLens) btnLens.onclick = runEgressLens;
-    var btnPing = document.getElementById('radar-ping-btn');
-    if (btnPing) btnPing.onclick = runMatrix;
     var btnIpq = document.getElementById('radar-ipq-btn');
     var inpIpq = document.getElementById('radar-ipq-input');
     function triggerManualIPQ() {
