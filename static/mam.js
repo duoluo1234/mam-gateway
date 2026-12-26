@@ -145,9 +145,8 @@
       tabs: [
         { id: 'connections', label: '实时连接', kind: 'custom' },
         { id: 'clients', label: '内网客户端', kind: 'custom' },
-        { id: 'device-groups', label: '👨‍👩‍👧‍👦 设备分组管控', kind: 'custom' },
-        { id: 'analytics', label: '📊 长期趋势', kind: 'custom' },
-        { id: 'dns-logs', label: 'DNS 日志与拨测', kind: 'custom' },
+        { id: 'device-groups', label: '设备分组管控', kind: 'custom' },
+        { id: 'analytics', label: '长期趋势', kind: 'custom' },
         { id: 'service-logs', label: '服务日志', kind: 'custom' }
       ]
     },
@@ -155,24 +154,18 @@
       id: 'outbound', label: '出口', icon: ICONS.outbound, defaultTab: 'groups',
       tabs: [
         { id: 'groups', label: '节点组', kind: 'custom' },
+        { id: 'rules', label: '分流规则', kind: 'custom' },
         { id: 'nodes', label: '节点与订阅', kind: 'custom' },
-        { id: 'ecmp', label: '⚡ ECMP 快路', kind: 'custom' }
+        { id: 'radar', label: '分流雷达', kind: 'custom' },
+        { id: 'ecmp', label: 'ECMP 快路', kind: 'custom' }
       ]
     },
     {
-      id: 'inbounds', label: '入站', icon: ICONS.inbounds, defaultTab: 'wg',
+      id: 'inbounds', label: '入站', icon: ICONS.inbounds, defaultTab: 'proxy',
       tabs: [
-        { id: 'wg', label: 'WireGuard 回家', kind: 'custom' },
         { id: 'proxy', label: '代理入站', kind: 'custom' },
-        { id: 'external', label: '🌐 外网入口与反代', kind: 'custom' }
-      ]
-    },
-    {
-      id: 'rules', label: '规则', icon: ICONS.rules, defaultTab: 'proxy',
-      tabs: [
-        { id: 'proxy', label: '分流规则', kind: 'custom' },
-        { id: 'radar', label: '📡 分流雷达', kind: 'custom' },
-        { id: 'dns', label: 'DNS 规则与名单', kind: 'custom' }
+        { id: 'wg', label: 'WireGuard 回家', kind: 'custom' },
+        { id: 'external', label: '外网入口与反代', kind: 'custom' }
       ]
     },
     {
@@ -180,19 +173,21 @@
       tabs: [
         { id: 'upstreams', label: '上游与状态', kind: 'custom' },
         { id: 'upstreams-health', label: '上游健康看板', kind: 'custom' },
+        { id: 'rules', label: 'DNS 规则与名单', kind: 'custom' },
         { id: 'cache', label: '缓存与开关', kind: 'custom' },
-        { id: 'cfopt', label: '🚀 Hosts 与 CF 优选', kind: 'custom' }
+        { id: 'cfopt', label: 'Hosts 与 CF 优选', kind: 'custom' },
+        { id: 'logs', label: 'DNS 日志与拨测', kind: 'custom' }
       ]
     },
     {
       id: 'settings', label: '设置', icon: ICONS.settings, defaultTab: 'proxy',
       tabs: [
         { id: 'proxy', label: '代理与内核', kind: 'custom' },
-        { id: 'router-adapter', label: '🔌 主路由自动对接', kind: 'custom' },
+        { id: 'router-adapter', label: '主路由自动对接', kind: 'custom' },
         { id: 'network', label: '网络优化', kind: 'custom' },
         { id: 'snapshots', label: '配置快照', kind: 'custom' },
-        { id: 'upgrade', label: '面板更新', kind: 'custom' },
         { id: 'panel', label: '面板与外观', kind: 'custom' },
+        { id: 'upgrade', label: '面板更新', kind: 'custom' },
         { id: 'mcp', label: 'MCP 接入', kind: 'custom' },
         { id: 'guide', label: '接入指南', kind: 'custom' }
       ]
@@ -320,6 +315,14 @@
 
   function navigate(sectionId, tabId, extra) {
     stopTimers();
+    // Backward-compatible redirects for reorganized modules
+    if (sectionId === 'rules') {
+      if (tabId === 'dns') { sectionId = 'dns'; tabId = 'rules'; }
+      else if (tabId === 'radar') { sectionId = 'outbound'; tabId = 'radar'; }
+      else { sectionId = 'outbound'; tabId = 'rules'; }
+    } else if (sectionId === 'monitor' && tabId === 'dns-logs') {
+      sectionId = 'dns'; tabId = 'logs';
+    }
     var sec = findSection(sectionId);
     curSection = sec.id;
     curTab = tabId || sec.defaultTab;
@@ -361,7 +364,7 @@
     });
     document.querySelectorAll('[data-wis-mnav]').forEach(function (b) {
       var id = b.dataset.wisMnav;
-      var isMore = id === 'more' && (curSection === 'inbounds' || curSection === 'dns' || curSection === 'settings');
+      var isMore = id === 'more' && (curSection === 'inbounds' || curSection === 'settings');
       b.classList.toggle('on', id === curSection || isMore);
     });
 
@@ -496,11 +499,13 @@
               '<span class="wis-dot" id="wis-dns-dot"></span>' +
               '<span id="wis-dns-st">DNS</span>' +
               '<span class="wis-health-meta" id="wis-dns-meta">mosdns</span>' +
+              '<span class="wis-up-badge" id="wis-dns-up" style="display:none"></span>' +
             '</button>' +
             '<button type="button" class="wis-health-pill" id="wis-health-pill" title="查看网关运行摘要与快捷重载">' +
               '<span class="wis-dot" id="wis-top-dot"></span>' +
               '<span id="wis-top-st">运行中</span>' +
               '<span class="wis-health-meta" id="wis-top-meta"></span>' +
+              '<span class="wis-up-badge" id="wis-core-up" style="display:none"></span>' +
             '</button>' +
             '<button type="button" class="wis-priv-btn" id="wis-privacy-btn" title="一键截图脱敏：模糊 IP、域名、订阅链接、密钥、MAC 与二维码"><span class="wis-priv-ico">👁</span><span class="wis-priv-txt">脱敏</span></button>' +
             '<button type="button" class="wis-ico-btn" id="wis-dark-btn" title="切换深浅色">' + ICONS.moon + '</button>' +
@@ -515,7 +520,7 @@
     // Move MosDNS native #page-content inside .wis-inner so native views inherit layout seamlessly
     document.getElementById('wis-inner').appendChild(pageContent);
 
-    // 3. Mobile Bottom TabBar (5 items: 概览 / 监控 / 出口 / 规则 / 更多)
+    // 3. Mobile Bottom TabBar (5 items: 概览 / 监控 / 出口 / DNS / 更多)
     var mbar = document.createElement('nav');
     mbar.className = 'wis-mbar';
     mbar.id = 'wis-mbar';
@@ -524,7 +529,7 @@
       '<button type="button" class="wis-mbar-btn" data-wis-mnav="overview">' + ICONS.overview + '<span>概览</span></button>' +
       '<button type="button" class="wis-mbar-btn" data-wis-mnav="monitor">' + ICONS.monitor + '<span>监控</span></button>' +
       '<button type="button" class="wis-mbar-btn" data-wis-mnav="outbound">' + ICONS.outbound + '<span>出口</span></button>' +
-      '<button type="button" class="wis-mbar-btn" data-wis-mnav="rules">' + ICONS.rules + '<span>规则</span></button>' +
+      '<button type="button" class="wis-mbar-btn" data-wis-mnav="dns">' + ICONS.dns + '<span>DNS</span></button>' +
       '<button type="button" class="wis-mbar-btn" data-wis-mnav="more">' + ICONS.more + '<span>更多</span></button>';
     document.body.appendChild(mbar);
 
@@ -654,6 +659,10 @@
     document.getElementById('wis-cmd-btn').onclick = openCommandPalette;
     document.getElementById('wis-dns-pill').onclick = function () { navigate('dns'); };
     document.getElementById('wis-health-pill').onclick = openHealthSummaryModal;
+    var dnsUpEl = document.getElementById('wis-dns-up');
+    if (dnsUpEl) dnsUpEl.onclick = function (e) { e.stopPropagation(); navigate('settings', 'proxy'); };
+    var coreUpEl = document.getElementById('wis-core-up');
+    if (coreUpEl) coreUpEl.onclick = function (e) { e.stopPropagation(); navigate('settings', 'proxy'); };
     document.getElementById('wis-side-foot').onclick = function () {
       if (drawerOpen) setDrawerOpen(false);
       openHealthSummaryModal();
@@ -764,6 +773,31 @@
       if (dnsDot) dnsDot.className = okD ? 'wis-dot' : 'wis-dot bad';
       if (dnsSt) dnsSt.textContent = okD ? 'DNS' : 'DNS 异常';
       if (dnsMeta) dnsMeta.textContent = 'mosdns' + (ldnsVer ? (' ' + ldnsVer) : '') + ldnsMemTxt;
+
+      // 顶栏三核版本更新提示徽标（MosDNS & 当前代理内核 Mihomo / sing-box）
+      var upd = d.updates || {};
+      var mosUp = upd.mosdns || {};
+      var coreUp = activeCore === 'sing-box' ? (upd.singbox || {}) : (upd.mihomo || {});
+      var dnsUpBadge = document.getElementById('wis-dns-up');
+      if (dnsUpBadge) {
+        if (mosUp.has_update && mosUp.latest) {
+          dnsUpBadge.style.display = 'inline-flex';
+          dnsUpBadge.textContent = '↑ ' + mosUp.latest;
+          dnsUpBadge.title = '发现 MosDNS 新版本 ' + mosUp.latest + '（当前 ' + (mosUp.current || ldnsVer) + '），点击前往升级';
+        } else {
+          dnsUpBadge.style.display = 'none';
+        }
+      }
+      var coreUpBadge = document.getElementById('wis-core-up');
+      if (coreUpBadge) {
+        if (coreUp.has_update && coreUp.latest) {
+          coreUpBadge.style.display = 'inline-flex';
+          coreUpBadge.textContent = '↑ ' + coreUp.latest;
+          coreUpBadge.title = '发现 ' + activeCore + ' 新版本 ' + coreUp.latest + '（当前 ' + (coreUp.current || ver) + '），点击前往升级';
+        } else {
+          coreUpBadge.style.display = 'none';
+        }
+      }
 
       // 多色分段进度条（CPU & 内存）+ 每核心明细
       var cpuBar = document.getElementById('wis-side-cpu-bar');
@@ -998,10 +1032,10 @@
     var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     var html =
       '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:14px">' +
-        '<button type="button" class="wis-tile" style="text-align:left;cursor:pointer" data-mm-go="inbounds/wg"><div style="font-weight:700">入站与回家</div><div class="wis-muted">WireGuard 与加密代理入站</div></button>' +
-        '<button type="button" class="wis-tile" style="text-align:left;cursor:pointer" data-mm-go="dns/upstreams"><div style="font-weight:700">DNS 管理</div><div class="wis-muted">上游、ECS 与缓存</div></button>' +
-        '<button type="button" class="wis-tile" style="text-align:left;cursor:pointer" data-mm-go="settings/proxy"><div style="font-weight:700">系统与内核</div><div class="wis-muted">Mihomo / sing-box 升级</div></button>' +
-        '<button type="button" class="wis-tile" style="text-align:left;cursor:pointer" data-mm-go="monitor/dns-logs"><div style="font-weight:700">DNS 日志</div><div class="wis-muted">MosDNS 查询审计</div></button>' +
+        '<button type="button" class="wis-tile" style="text-align:left;cursor:pointer" data-mm-go="inbounds/proxy"><div style="font-weight:700">入站与回家</div><div class="wis-muted">代理入站、WireGuard 与外网反代</div></button>' +
+        '<button type="button" class="wis-tile" style="text-align:left;cursor:pointer" data-mm-go="outbound/rules"><div style="font-weight:700">分流规则与雷达</div><div class="wis-muted">规则策略表与分流解锁雷达</div></button>' +
+        '<button type="button" class="wis-tile" style="text-align:left;cursor:pointer" data-mm-go="settings/proxy"><div style="font-weight:700">系统与内核</div><div class="wis-muted">MosDNS / Mihomo / sing-box 升级</div></button>' +
+        '<button type="button" class="wis-tile" style="text-align:left;cursor:pointer" data-mm-go="dns/logs"><div style="font-weight:700">DNS 日志与拨测</div><div class="wis-muted">MosDNS 实时抓包与拨测</div></button>' +
       '</div>' +
       '<div class="wis-row">' +
         '<button type="button" class="wis-btn" id="mm-dark">' + (isDark ? '切至浅色' : '切至深色') + '</button>' +
@@ -1065,21 +1099,26 @@
     var cmds = [
       { group: '页面', label: '概览总控台', sub: 'KPI · 流量全景 · DNS 排行与上游', kw: 'overview 概览 首页 星云', run: function () { navigate('overview', 'main'); } },
       { group: '页面', label: '实时连接', sub: '监控 · 活跃连接、速率与连接详情', kw: 'connections 实时连接 监控 流量', run: function () { navigate('monitor', 'connections'); } },
-      { group: '页面', label: '内网客户端', sub: '监控 · 局域网设备名、实时流量与管控', kw: 'clients devices 内网 客户端 设备', run: function () { navigate('monitor', 'clients'); } },
-      { group: '页面', label: 'DNS 查询日志', sub: '监控 · MosDNS 原生查询审计日志', kw: 'dns logs 日志 查询 审计', run: function () { navigate('monitor', 'dns-logs'); } },
-      { group: '页面', label: '服务运行日志', sub: '监控 · Mihomo / MosDNS / m@m Panel 日志', kw: 'service logs journalctl 服务日志', run: function () { navigate('monitor', 'service-logs'); } },
+      { group: '页面', label: '内网客户端', sub: '监控 · 局域网设备名、累计代理流量与 DNS 查询统计', kw: 'clients devices 内网 客户端 设备 dns', run: function () { navigate('monitor', 'clients'); } },
+      { group: '页面', label: '设备分组管控', sub: '监控 · 按 MAC 分组策略与儿童定时断网', kw: 'device groups 分组 儿童 mac', run: function () { navigate('monitor', 'device-groups'); } },
+      { group: '页面', label: '长期流量趋势', sub: '监控 · 7天/30天/90天/全年流量与 DNS 聚合趋势', kw: 'analytics history 长期 趋势 历史', run: function () { navigate('monitor', 'analytics'); } },
+      { group: '页面', label: '服务运行日志', sub: '监控 · Mihomo / sing-box / MosDNS / m@m Panel 日志', kw: 'service logs journalctl 服务日志', run: function () { navigate('monitor', 'service-logs'); } },
       { group: '页面', label: '出口节点组', sub: '出口 · 地区与业务组、P1/P2/P3 竞速测速', kw: 'groups 节点组 策略组 出口 测速', run: function () { navigate('outbound', 'groups'); } },
+      { group: '页面', label: '分流规则与 Dry-Run', sub: '出口 · 域名路由探测、MRS 规则集与自定义分流', kw: 'rules dryrun 分流 规则 探测', run: function () { navigate('outbound', 'rules'); } },
       { group: '页面', label: '节点与订阅管理', sub: '出口 · 订阅刷新、挂载与全量节点延迟', kw: 'nodes providers 节点 订阅', run: function () { navigate('outbound', 'nodes'); } },
-      { group: '页面', label: 'ECMP 多路快路竞速', sub: '出口 · 探测快慢路、一键生成 4 路并发 ECMP 加速节点', kw: 'ecmp fast path 选路 探测 快路 9929', run: function () { navigate('outbound', 'ecmp'); } },
+      { group: '页面', label: '分流雷达（检测台）', sub: '出口 · 多出口识别、IP 纯净度、单节点沙盒与 AI/流媒体解锁', kw: 'radar unlock 雷达 检测 解锁 流媒体 沙盒', run: function () { navigate('outbound', 'radar'); } },
+      { group: '页面', label: 'ECMP 多路快路竞速', sub: '出口 · 探测快慢路、一键生成并发 ECMP 加速节点', kw: 'ecmp fast path 选路 探测 快路 9929', run: function () { navigate('outbound', 'ecmp'); } },
+      { group: '页面', label: '加密代理入站', sub: '入站 · VLESS+REALITY / Trojan / SS 回家与扫码导出', kw: 'inbounds home proxy 回家 入站 ss trojan vless ws reality', run: function () { navigate('inbounds', 'proxy'); } },
       { group: '页面', label: 'WireGuard 回家通道', sub: '入站 · 内核态 L3 VPN，官方 App 扫码直连家里与分流', kw: 'wireguard wg vpn 回家 入站 扫码', run: function () { navigate('inbounds', 'wg'); } },
-      { group: '页面', label: '加密代理入站', sub: '入站 · SS / Trojan / VLESS / WS 双内核同步入站', kw: 'inbounds home proxy 回家 入站 ss trojan vless ws reality', run: function () { navigate('inbounds', 'proxy'); } },
-      { group: '页面', label: '分流规则与 Dry-Run', sub: '规则 · 域名路由探测、MRS 规则集与自定义域名', kw: 'rules dryrun 分流 规则 探测', run: function () { navigate('rules', 'proxy'); } },
-      { group: '页面', label: '分流雷达（检测台）', sub: '规则 · 多出口识别、防泄露体检与流媒体/AI 解锁检测', kw: 'radar unlock 雷达 检测 解锁 流媒体', run: function () { navigate('rules', 'radar'); } },
-      { group: '页面', label: 'DNS 规则与名单', sub: '规则 · MosDNS 名单、AdGuard 与自定义分流', kw: 'dns rules adguard 名单 拦截', run: function () { navigate('rules', 'dns'); } },
-      { group: '页面', label: 'DNS 上游服务器', sub: 'DNS · 国内外上游配置、ECS 与采纳统计', kw: 'dns upstream 上游 doh dot', run: function () { navigate('dns', 'upstreams'); } },
-      { group: '页面', label: 'DNS 上游健康看板', sub: 'DNS · 上游可用率、响应延迟与故障状态', kw: 'dns health 健康 看板', run: function () { navigate('dns', 'upstreams-health'); } },
-      { group: '页面', label: 'DNS 缓存与功能开关', sub: 'DNS · 缓存清理、限额与学习统计', kw: 'dns cache 缓存 开关', run: function () { navigate('dns', 'cache'); } },
-      { group: '页面', label: '代理内核升级与管理', sub: '设置 · Mihomo / sing-box 双内核切换与升级', kw: 'kernel mihomo singbox 内核 升级 回滚', run: function () { navigate('settings', 'proxy'); } },
+      { group: '页面', label: '外网入口与反向代理', sub: '入站 · DDNS 动态域名、TLS 证书、SNI 反代与跟随 MAC 端口映射', kw: 'external ddns acme reverse proxy port forward 外网 反代 证书 映射', run: function () { navigate('inbounds', 'external'); } },
+      { group: '页面', label: 'DNS 上游与状态', sub: 'DNS · 国内外上游配置、Fake-IP/Real-IP 模式与 ECS', kw: 'dns upstream 上游 doh dot', run: function () { navigate('dns', 'upstreams'); } },
+      { group: '页面', label: 'DNS 上游健康看板', sub: 'DNS · 上游延迟拨测与海外 DoH 独立代理出口', kw: 'dns health 健康 看板', run: function () { navigate('dns', 'upstreams-health'); } },
+      { group: '页面', label: 'DNS 规则与名单', sub: 'DNS · MosDNS 直连/代理/拦截名单、自学习库与规则源', kw: 'dns rules adguard 名单 拦截 自学习', run: function () { navigate('dns', 'rules'); } },
+      { group: '页面', label: 'DNS 缓存与功能开关', sub: 'DNS · 缓存命中率、清理与 HTTPS/SVCB/IPv6 开关', kw: 'dns cache 缓存 开关', run: function () { navigate('dns', 'cache'); } },
+      { group: '页面', label: 'Hosts 与 Cloudflare 优选', sub: 'DNS · CF 官方网段优选与多候选 IP 测速排序', kw: 'dns hosts cfopt cloudflare 优选', run: function () { navigate('dns', 'cfopt'); } },
+      { group: '页面', label: 'DNS 日志与拨测', sub: 'DNS · MosDNS 实时抓包日志、白话解读与解析拨测', kw: 'dns logs 日志 查询 抓包 拨测', run: function () { navigate('dns', 'logs'); } },
+      { group: '页面', label: '代理与 DNS 内核管理', sub: '设置 · MosDNS / Mihomo / sing-box 内核切换与一键升级', kw: 'kernel mosdns mihomo singbox 内核 升级 回滚', run: function () { navigate('settings', 'proxy'); } },
+      { group: '页面', label: '主路由自动对接', sub: '设置 · RouterOS / OpenWrt / 爱快自动配置与租约同步', kw: 'router adapter ros openwrt ikuai 自动 对接', run: function () { navigate('settings', 'router-adapter'); } },
       { group: '页面', label: '网络环境体检与针对性优化', sub: '设置 · 自动识别 LXC/VM/网卡、BBR/缓冲/GRO 一键调优', kw: 'network netopt bbr gro sysctl 网络 优化 quic', run: function () { navigate('settings', 'network'); } },
       { group: '页面', label: '配置快照与回滚', sub: '设置 · 全量配置打包备份与一键秒级还原', kw: 'snapshots backup 快照 备份 回滚', run: function () { navigate('settings', 'snapshots'); } },
       { group: '页面', label: 'm@m Panel 面板安全更新', sub: '设置 · 上传二进制/发布包或直链更新，探活失败自动回退', kw: 'upgrade rollback panel 更新 回滚 升级 面板', run: function () { navigate('settings', 'upgrade'); } },
@@ -1282,19 +1321,19 @@
     else if (curSection === 'monitor' && curTab === 'analytics') loadLongTermAnalyticsPage();
     else if (curSection === 'monitor' && curTab === 'service-logs') loadServiceLogsPage();
     else if (curSection === 'outbound' && curTab === 'groups') loadGroups();
+    else if (curSection === 'outbound' && curTab === 'rules') loadRulesPage();
     else if (curSection === 'outbound' && curTab === 'nodes') loadNodesAndSubsPage();
+    else if (curSection === 'outbound' && curTab === 'radar') loadSplitRadarPage();
     else if (curSection === 'outbound' && curTab === 'ecmp') loadECMPPage();
     else if (curSection === 'inbounds' && curTab === 'wg') loadWireGuardPage();
     else if (curSection === 'inbounds' && curTab === 'external') loadExternalAccessPage();
     else if (curSection === 'inbounds') loadInboundsPage();
-    else if (curSection === 'rules' && curTab === 'proxy') loadRulesPage();
-    else if (curSection === 'rules' && curTab === 'radar') loadSplitRadarPage();
-    else if (curSection === 'monitor' && curTab === 'dns-logs') loadMosDNSLogsPage();
-    else if (curSection === 'rules' && curTab === 'dns') loadMosDNSRulesPage();
     else if (curSection === 'dns' && curTab === 'upstreams') loadMosDNSUpstreamsPage();
     else if (curSection === 'dns' && curTab === 'upstreams-health') loadMosDNSHealthPage();
+    else if (curSection === 'dns' && curTab === 'rules') loadMosDNSRulesPage();
     else if (curSection === 'dns' && curTab === 'cache') loadMosDNSCachePage();
     else if (curSection === 'dns' && curTab === 'cfopt') loadDNSHostsOptPage();
+    else if (curSection === 'dns' && curTab === 'logs') loadMosDNSLogsPage();
     else if (curSection === 'settings' && curTab === 'proxy') loadSettingsProxyPage();
     else if (curSection === 'settings' && curTab === 'router-adapter') loadRouterAdapterPage();
     else if (curSection === 'settings' && curTab === 'network') loadSettingsNetworkPage();
@@ -4610,6 +4649,11 @@
       document.getElementById('sp-rmh').onclick = async function () { if (!confirm('确认重启当前代理内核？')) return; try { var r = await api('/service/restart-mihomo', { method: 'POST' }); toast(r.msg || '已重启'); } catch (e) { toast(e.message, true); } };
       document.getElementById('sp-rld').onclick = async function () { if (!confirm('确认重启 MosDNS？')) return; try { var r = await api('/service/restart-mosdns', { method: 'POST' }); toast(r.msg || '已重启'); } catch (e) { toast(e.message, true); } };
 
+      if (forceRefresh) {
+        api('/updates/check', { method: 'POST' }).then(function () { refreshHealthPill(); }).catch(function () {});
+      } else {
+        refreshHealthPill();
+      }
       root.querySelectorAll('[data-kcheck]').forEach(function (b) { b.onclick = function () { loadSettingsProxyPage(true); }; });
 
       async function doUp(btn, base, payload, label) {
@@ -5986,18 +6030,37 @@
   async function loadClientsPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
-    root.innerHTML = '<section class="wis-card"><div class="wis-card-hd"><div class="wis-card-t">内网客户端与实时流量 <span class="wis-pill acc" id="cli-ros-badge" style="display:none">ROS 设备名已同步</span></div><button type="button" class="wis-btn sm" id="cli-ref">刷新</button></div><div id="cli-body"><div class="wis-muted">正在发现局域网设备…</div></div></section>';
+    root.innerHTML =
+      '<section class="wis-card">' +
+        '<div class="wis-card-hd">' +
+          '<div class="wis-card-t">内网客户端 · 累计代理流量与 DNS 查询统计 <span class="wis-pill acc" id="cli-ros-badge" style="display:none">ROS 设备名已同步</span></div>' +
+          '<div class="wis-row" style="gap:8px">' +
+            '<span class="wis-muted" id="cli-reset-hint" style="font-size:11.5px"></span>' +
+            '<button type="button" class="wis-btn sm" id="cli-reset-all" title="清零全部客户端的累计代理流量与 DNS 查询计数">清零统计</button>' +
+            '<button type="button" class="wis-btn sm pri" id="cli-ref">刷新</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="wis-muted" style="font-size:12px;margin-bottom:10px">仅统计实际经代理节点/策略组出站的字节增量（排除 DIRECT 国内直连，连接断开不丢数据）；DNS 查询次数由内核收包层旁路统计，不影响 MosDNS 性能。</div>' +
+        '<div id="cli-body"><div class="wis-muted">正在发现局域网设备…</div></div>' +
+      '</section>';
     async function render() {
       var body = document.getElementById('cli-body');
+      if (!body) return;
       try {
         var r = await api('/clients');
         var list = r.clients || [];
         var rosAvail = !!r.ros_available;
         var rb = document.getElementById('cli-ros-badge');
         if (rb) rb.style.display = rosAvail ? '' : 'none';
+        var rh = document.getElementById('cli-reset-hint');
+        if (rh && r.reset_at) {
+          var dt = new Date(Number(r.reset_at) * 1000);
+          var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
+          rh.textContent = '统计起点：' + pad(dt.getMonth() + 1) + '-' + pad(dt.getDate()) + ' ' + pad(dt.getHours()) + ':' + pad(dt.getMinutes());
+        }
         var opts = r.policy_options || ['DIRECT', '🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点'];
         if (!list.length) { body.innerHTML = '<div class="wis-muted">暂未发现内网设备</div>'; return; }
-        body.innerHTML = '<div style="overflow-x:auto"><table class="wis-tbl"><thead><tr><th>IP / ROS 设备名</th><th>本地备注</th><th>分流策略</th><th>状态</th><th>活跃连接</th><th>代理流量 (↓/↑)</th><th>常访主机</th><th>操作</th></tr></thead><tbody>' +
+        body.innerHTML = '<div style="overflow-x:auto"><table class="wis-tbl"><thead><tr><th>IP / ROS 设备名</th><th>本地备注</th><th>分流策略</th><th>状态</th><th>活跃连接</th><th>累计代理流量 (↓/↑)</th><th>DNS 查询次数</th><th>操作</th></tr></thead><tbody>' +
           list.map(function (c) {
             var curPol = c.policy || '';
             var selStyle = curPol ? 'border-color:var(--w-accent,#60a5fa);color:var(--w-accent,#60a5fa);font-weight:700' : '';
@@ -6011,10 +6074,11 @@
               : stRaw === 'STALE' ? '在线 (静默)'
               : (stRaw === 'DELAY' || stRaw === 'PROBE') ? '探测中'
               : stRaw === 'PERMANENT' ? '静态绑定'
+              : stRaw === 'IDLE' ? '静默 (有记录)'
               : (stRaw === 'FAILED' || stRaw === 'INCOMPLETE') ? '离线'
               : (c.online ? '在线' : (c.state || '未知'));
             var stCls = stRaw === 'REACHABLE' ? 'ok'
-              : stRaw === 'STALE' ? 'acc'
+              : (stRaw === 'STALE' || stRaw === 'IDLE') ? 'acc'
               : (stRaw === 'DELAY' || stRaw === 'PROBE') ? 'warn'
               : (stRaw === 'FAILED' || stRaw === 'INCOMPLETE') ? 'bad'
               : (c.online ? 'ok' : '');
@@ -6024,14 +6088,22 @@
             var blkBtn = rosAvail
               ? ('<button type="button" class="wis-btn sm ' + (c.blocked ? 'ok' : 'danger') + '" data-ros-block="' + esc(c.ip) + '" data-blocked="' + (c.blocked ? '1' : '0') + '" data-dev-name="' + esc(c.alias || c.ros_name || c.ip) + '">' + (c.blocked ? '恢复上网' : '断网') + '</button>')
               : '';
+            var directHint = (c.direct_download || c.direct_upload)
+              ? ('另含国内直连流量 ↓' + fmtBytes(c.direct_download || 0) + ' / ↑' + fmtBytes(c.direct_upload || 0) + '（未计入代理流量）')
+              : '纯代理出站累计流量（已排除 DIRECT 直连）';
+            var proxyConnNote = c.active_proxy_conns > 0 ? (' <span class="wis-muted" style="font-size:11px">(代理 ' + c.active_proxy_conns + ')</span>') : '';
+            var dnsCnt = Number(c.dns_queries || 0);
+            var dnsHtml = dnsCnt > 0
+              ? ('<span class="wis-mono" style="font-weight:700">' + dnsCnt.toLocaleString() + '</span> <span class="wis-muted" style="font-size:11px">次</span>')
+              : '<span class="wis-muted wis-mono">0 次</span>';
             return '<tr>' +
               '<td class="wis-mono">' + esc(c.ip) + rosTag + '<div class="wis-muted" style="font-size:10.5px">' + esc(c.mac || '') + '</div></td>' +
               '<td><input class="wis-inp" style="width:130px;padding:4px 8px" data-alias-ip="' + esc(c.ip) + '" value="' + esc(c.alias || '') + '" placeholder="' + esc(c.ros_name || '点击填写设备名') + '"></td>' +
               '<td><select class="wis-sel" style="min-width:138px;padding:4px 8px;' + selStyle + '" data-policy-ip="' + esc(c.ip) + '">' + optHtml + '</select></td>' +
               '<td>' + stBadge + '</td>' +
-              '<td class="wis-mono">' + c.active_conns + '</td>' +
-              '<td class="wis-mono">' + fmtBytes(c.download) + ' / ' + fmtBytes(c.upload) + '</td>' +
-              '<td class="wis-muted" style="font-size:12px">' + esc((c.top_hosts || []).join(', ') || '-') + '</td>' +
+              '<td class="wis-mono">' + c.active_conns + proxyConnNote + '</td>' +
+              '<td class="wis-mono" title="' + esc(directHint) + '">↓' + fmtBytes(c.download) + ' / ↑' + fmtBytes(c.upload) + '</td>' +
+              '<td>' + dnsHtml + '</td>' +
               '<td><div class="wis-row" style="gap:6px"><button type="button" class="wis-btn sm pri" data-save-alias="' + esc(c.ip) + '">保存名</button>' + blkBtn + '</div></td>' +
             '</tr>';
           }).join('') + '</tbody></table></div>';
@@ -6081,6 +6153,15 @@
       } catch (e) { body.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">加载失败：' + esc(e.message) + '</div>'; }
     }
     document.getElementById('cli-ref').onclick = render;
+    var rstBtn = document.getElementById('cli-reset-all');
+    if (rstBtn) rstBtn.onclick = async function () {
+      if (!confirm('确认清零全部内网客户端的累计代理流量与 DNS 查询统计？')) return;
+      try {
+        await api('/clients/reset-stats', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        toast('已清零客户端统计数据');
+        render();
+      } catch (e) { toast('清零失败：' + e.message, true); }
+    };
     render();
   }
 

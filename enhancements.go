@@ -289,6 +289,9 @@ func parseProcNetSnmpTCP(content string) tcpSnmpSample {
 }
 
 func sampleTrafficBarOnce() {
+	// Always sample per-connection proxy traffic deltas every 2s (works regardless of ROS telemetry)
+	_ = sampleClientProxyTrafficOnce()
+
 	// Prefer whole-home ROS telemetry when /etc/mam/ros.json is configured
 	if cfg, ok := loadROSTelemetryConfig(); ok {
 		if snap, err := sampleTrafficBarFromROS(cfg); err == nil {
@@ -670,18 +673,22 @@ func resolveMihomoOutboundChain(targetGroup string) (chain []string, leafNode st
 // ============================================================================
 
 type clientEntry struct {
-	IP          string   `json:"ip"`
-	MAC         string   `json:"mac"`
-	Alias       string   `json:"alias"`
-	ROSName     string   `json:"ros_name"`
-	Blocked     bool     `json:"blocked"`
-	State       string   `json:"state"`
-	Online      bool     `json:"online"`
-	ActiveConns int      `json:"active_conns"`
-	Upload      uint64   `json:"upload"`
-	Download    uint64   `json:"download"`
-	Policy      string   `json:"policy"`
-	TopHosts    []string `json:"top_hosts"`
+	IP               string   `json:"ip"`
+	MAC              string   `json:"mac"`
+	Alias            string   `json:"alias"`
+	ROSName          string   `json:"ros_name"`
+	Blocked          bool     `json:"blocked"`
+	State            string   `json:"state"`
+	Online           bool     `json:"online"`
+	ActiveConns      int      `json:"active_conns"`
+	ActiveProxyConns int      `json:"active_proxy_conns"`
+	Upload           uint64   `json:"upload"`
+	Download         uint64   `json:"download"`
+	DirectUpload     uint64   `json:"direct_upload"`
+	DirectDownload   uint64   `json:"direct_download"`
+	DNSQueries       uint64   `json:"dns_queries"`
+	Policy           string   `json:"policy"`
+	TopHosts         []string `json:"top_hosts,omitempty"`
 }
 
 func loadClientAliases() map[string]string {
@@ -700,6 +707,10 @@ func handleClientsList(w http.ResponseWriter, r *http.Request) {
 	policies := loadClientPolicies()
 	byIP := map[string]*clientEntry{}
 
+	// 0. Refresh per-connection byte deltas immediately so numbers are exact to this millisecond
+	liveAgg := sampleClientProxyTrafficOnce()
+	persisted, resetAt := getClientStatsSnapshot()
+
 	// 1. Discover LAN devices via ip -4 neigh
 	out := runCmd("ip", "-4", "neigh", "show")
 	for _, line := range strings.Split(out, "\n") {
@@ -708,6 +719,9 @@ func handleClientsList(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		ip := fields[0]
+		if isGatewaySelfIP(ip) {
+			continue
+		}
 		state := fields[len(fields)-1]
 		mac := ""
 		for i := 0; i < len(fields)-1; i++ {
@@ -718,58 +732,33 @@ func handleClientsList(w http.ResponseWriter, r *http.Request) {
 		}
 		online := state == "REACHABLE" || state == "DELAY" || state == "PROBE" || state == "STALE"
 		byIP[ip] = &clientEntry{
-			IP:       ip,
-			MAC:      mac,
-			Alias:    aliases[ip],
-			State:    state,
-			Online:   online,
-			TopHosts: []string{},
+			IP:     ip,
+			MAC:    mac,
+			Alias:  aliases[ip],
+			State:  state,
+			Online: online,
 		}
 	}
 
-	// 2. Merge live Mihomo connections (traffic & top hosts per client IP)
-	raw, code, err := mihomoReq("GET", "/connections", nil)
-	hostCounts := map[string]map[string]int{}
-	if err == nil && code == 200 {
-		var resp struct {
-			Connections []struct {
-				Upload   uint64 `json:"upload"`
-				Download uint64 `json:"download"`
-				Metadata struct {
-					SourceIP string `json:"sourceIP"`
-					Host     string `json:"host"`
-				} `json:"metadata"`
-			} `json:"connections"`
+	// 2. Merge live active connection counts
+	for ip, agg := range liveAgg {
+		if isGatewaySelfIP(ip) {
+			continue
 		}
-		if json.Unmarshal(raw, &resp) == nil {
-			for _, c := range resp.Connections {
-				ip := strings.TrimSpace(c.Metadata.SourceIP)
-				if ip == "" || ip == "127.0.0.1" {
-					continue
-				}
-				ce, ok := byIP[ip]
-				if !ok {
-					ce = &clientEntry{IP: ip, Alias: aliases[ip], State: "ACTIVE", Online: true, TopHosts: []string{}}
-					byIP[ip] = ce
-				}
-				ce.Online = true
-				ce.ActiveConns++
-				ce.Upload += c.Upload
-				ce.Download += c.Download
-				if h := strings.TrimSpace(c.Metadata.Host); h != "" {
-					if hostCounts[ip] == nil {
-						hostCounts[ip] = map[string]int{}
-					}
-					hostCounts[ip][h]++
-				}
-			}
+		ce, ok := byIP[ip]
+		if !ok {
+			ce = &clientEntry{IP: ip, Alias: aliases[ip], State: "ACTIVE", Online: true}
+			byIP[ip] = ce
 		}
+		ce.Online = true
+		ce.ActiveConns = agg.ActiveConns
+		ce.ActiveProxyConns = agg.ActiveProxyConns
 	}
 
-	// Include ROS DHCP lease / ARP devices (auto device names + MAC + blocked status)
+	// 3. Include ROS DHCP lease / ARP devices (auto device names + MAC + blocked status)
 	rosDevs, rosBlocked, rosAvail := getROSDevicesCached(false)
 	for ip, rd := range rosDevs {
-		if ip == "127.0.0.1" || ip == "::1" {
+		if isGatewaySelfIP(ip) {
 			continue
 		}
 		ce, ok := byIP[ip]
@@ -779,14 +768,13 @@ func handleClientsList(w http.ResponseWriter, r *http.Request) {
 				st = "OFFLINE"
 			}
 			ce = &clientEntry{
-				IP:       ip,
-				MAC:      rd.MAC,
-				Alias:    aliases[ip],
-				ROSName:  rd.Name,
-				Blocked:  rosBlocked[ip],
-				State:    st,
-				Online:   rd.Online,
-				TopHosts: []string{},
+				IP:      ip,
+				MAC:     rd.MAC,
+				Alias:   aliases[ip],
+				ROSName: rd.Name,
+				Blocked: rosBlocked[ip],
+				State:   st,
+				Online:  rd.Online,
 			}
 			byIP[ip] = ce
 		} else {
@@ -801,41 +789,49 @@ func handleClientsList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Include named aliases even if currently idle
-	for ip, name := range aliases {
-		if ip == "127.0.0.1" || ip == "::1" || name == "" {
+	// 4. Include clients that have persisted proxy traffic or DNS queries (e.g. WireGuard home peers or idle LAN hosts)
+	for ip := range persisted {
+		if isGatewaySelfIP(ip) {
 			continue
 		}
 		if _, ok := byIP[ip]; !ok {
-			byIP[ip] = &clientEntry{IP: ip, Alias: name, Blocked: rosBlocked[ip], State: "OFFLINE", Online: false, TopHosts: []string{}}
+			byIP[ip] = &clientEntry{IP: ip, Alias: aliases[ip], Blocked: rosBlocked[ip], State: "IDLE", Online: false}
+		}
+	}
+
+	// 5. Include named aliases even if currently idle
+	for ip, name := range aliases {
+		if isGatewaySelfIP(ip) || name == "" {
+			continue
+		}
+		if _, ok := byIP[ip]; !ok {
+			byIP[ip] = &clientEntry{IP: ip, Alias: name, Blocked: rosBlocked[ip], State: "OFFLINE", Online: false}
 		}
 	}
 
 	list := make([]*clientEntry, 0, len(byIP))
 	for ip, ce := range byIP {
-		if hm := hostCounts[ip]; len(hm) > 0 {
-			type kv struct {
-				h string
-				n int
-			}
-			kvs := make([]kv, 0, len(hm))
-			for h, n := range hm {
-				kvs = append(kvs, kv{h, n})
-			}
-			sort.Slice(kvs, func(i, j int) bool { return kvs[i].n > kvs[j].n })
-			for i := 0; i < len(kvs) && i < 3; i++ {
-				ce.TopHosts = append(ce.TopHosts, kvs[i].h)
-			}
+		if rec, ok := persisted[ip]; ok {
+			ce.Upload = rec.ProxyUpload
+			ce.Download = rec.ProxyDownload
+			ce.DirectUpload = rec.DirectUpload
+			ce.DirectDownload = rec.DirectDownload
+			ce.DNSQueries = rec.DNSQueries
 		}
 		list = append(list, ce)
 	}
 
 	sort.Slice(list, func(i, j int) bool {
+		ti := list[i].Download + list[i].Upload
+		tj := list[j].Download + list[j].Upload
 		if list[i].ActiveConns != list[j].ActiveConns {
 			return list[i].ActiveConns > list[j].ActiveConns
 		}
-		if list[i].Download != list[j].Download {
-			return list[i].Download > list[j].Download
+		if ti != tj {
+			return ti > tj
+		}
+		if list[i].DNSQueries != list[j].DNSQueries {
+			return list[i].DNSQueries > list[j].DNSQueries
 		}
 		if list[i].Online != list[j].Online {
 			return list[i].Online
@@ -852,7 +848,14 @@ func handleClientsList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, 200, map[string]any{"ok": true, "clients": list, "total": len(list), "ros_available": rosAvail, "policy_options": availableClientPolicyOptions()})
+	writeJSON(w, 200, map[string]any{
+		"ok":             true,
+		"clients":        list,
+		"total":          len(list),
+		"reset_at":       resetAt,
+		"ros_available":  rosAvail,
+		"policy_options": availableClientPolicyOptions(),
+	})
 }
 
 func handleClientAliasSave(w http.ResponseWriter, r *http.Request) {

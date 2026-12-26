@@ -448,6 +448,7 @@ func handleOverview(w http.ResponseWriter, r *http.Request) {
 			"cache_size":     mosMetrics.CacheSize,
 		},
 		"backend": backend,
+		"updates": buildCoreUpdatesSummary(mosVer, backend.MihomoVer, backend.SingVer),
 		"mihomo": map[string]any{
 			"version":        mVer,
 			"download_total": conns.DownloadTotal,
@@ -1336,6 +1337,8 @@ func main() {
 	mux.HandleFunc("/api/mam/clients", handleClientsList)
 	mux.HandleFunc("/api/mam/clients/alias", handleClientAliasSave)
 	mux.HandleFunc("/api/mam/clients/policy", handleClientPolicySave)
+	mux.HandleFunc("/api/mam/clients/reset-stats", handleClientsResetStats)
+	mux.HandleFunc("/api/mam/updates/check", handleCoreUpdatesCheck)
 	mux.HandleFunc("/api/mam/traffic-trend", handleTrafficTrend)
 	mux.HandleFunc("/api/mam/mcp/config", handleMCPConfigAPI)
 	mux.HandleFunc("/mcp", handleMCPEndpoint)
@@ -1362,6 +1365,8 @@ func main() {
 	mux.HandleFunc("/api/mam/analytics/", handleAnalyticsAPI)
 
 	startTrafficBarSampler()
+	startClientDNSSniffer()
+	startCoreUpdateChecker()
 
 	htmlAsset := makePrecompressedAsset("static/index.html", "text/html; charset=utf-8")
 	cssAsset := makePrecompressedAsset("static/mam.css", "text/css; charset=utf-8")

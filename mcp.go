@@ -597,37 +597,43 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 	case "ldm_list_clients":
 		aliases := loadClientAliases()
 		policies := loadClientPolicies()
-		b, code, err := mihomoReq("GET", "/connections", nil)
+		liveAgg := sampleClientProxyTrafficOnce()
+		persisted, _ := getClientStatsSnapshot()
 		byIP := map[string]map[string]any{}
-		if err == nil && code == 200 {
-			var raw struct {
-				Connections []struct {
-					Download uint64 `json:"download"`
-					Upload   uint64 `json:"upload"`
-					Metadata struct {
-						SourceIP string `json:"sourceIP"`
-					} `json:"metadata"`
-				} `json:"connections"`
+		for ip, agg := range liveAgg {
+			if isGatewaySelfIP(ip) {
+				continue
 			}
-			_ = json.Unmarshal(b, &raw)
-			for _, c := range raw.Connections {
-				ip := c.Metadata.SourceIP
-				if ip == "" {
-					continue
+			rec := persisted[ip]
+			byIP[ip] = map[string]any{
+				"ip":           ip,
+				"alias":        aliases[ip],
+				"policy":       policies[ip],
+				"active_conns": agg.ActiveConns,
+				"download":     rec.ProxyDownload,
+				"upload":       rec.ProxyUpload,
+				"dns_queries":  rec.DNSQueries,
+			}
+		}
+		for ip, rec := range persisted {
+			if isGatewaySelfIP(ip) {
+				continue
+			}
+			if _, ok := byIP[ip]; !ok {
+				byIP[ip] = map[string]any{
+					"ip":           ip,
+					"alias":        aliases[ip],
+					"policy":       policies[ip],
+					"active_conns": 0,
+					"download":     rec.ProxyDownload,
+					"upload":       rec.ProxyUpload,
+					"dns_queries":  rec.DNSQueries,
 				}
-				rec, ok := byIP[ip]
-				if !ok {
-					rec = map[string]any{"ip": ip, "alias": aliases[ip], "policy": policies[ip], "active_conns": 0, "download": uint64(0), "upload": uint64(0)}
-					byIP[ip] = rec
-				}
-				rec["active_conns"] = rec["active_conns"].(int) + 1
-				rec["download"] = rec["download"].(uint64) + c.Download
-				rec["upload"] = rec["upload"].(uint64) + c.Upload
 			}
 		}
 		for ip, pol := range policies {
 			if _, ok := byIP[ip]; !ok {
-				byIP[ip] = map[string]any{"ip": ip, "alias": aliases[ip], "policy": pol, "active_conns": 0, "download": uint64(0), "upload": uint64(0)}
+				byIP[ip] = map[string]any{"ip": ip, "alias": aliases[ip], "policy": pol, "active_conns": 0, "download": uint64(0), "upload": uint64(0), "dns_queries": uint64(0)}
 			}
 		}
 		list := make([]map[string]any, 0, len(byIP))
