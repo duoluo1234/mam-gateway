@@ -6373,7 +6373,12 @@
         '.rd-ipq-grade{font-size:22px;font-weight:900;line-height:1}' +
         '.rd-ipq-meta{display:flex;flex-wrap:wrap;gap:5px;font-size:10.5px}' +
         '.rd-ipq-ded{font-size:11px;color:#fca5a5;background:rgba(239,68,68,.10);border:1px solid rgba(248,113,113,.22);border-radius:8px;padding:6px 9px;display:flex;flex-direction:column;gap:3px}' +
-        '.rd-adv-bar{margin-top:8px;padding:8px 11px;border-radius:10px;background:rgba(251,191,36,.09);border:1px solid rgba(251,191,36,.25);font-size:11.5px;color:#fde68a;display:flex;flex-direction:column;gap:4px}';
+        '.rd-adv-bar{margin-top:8px;padding:8px 11px;border-radius:10px;background:rgba(251,191,36,.09);border:1px solid rgba(251,191,36,.25);font-size:11.5px;color:#fde68a;display:flex;flex-direction:column;gap:4px}' +
+        '.rd-sbx-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}' +
+        '.rd-sbx-tabs{display:inline-flex;border-radius:9px;padding:2px;background:rgba(15,23,42,.55);border:1px solid rgba(148,163,184,.2)}' +
+        '.rd-sbx-tab{padding:5px 11px;border-radius:7px;font-size:11.5px;font-weight:700;cursor:pointer;border:none;background:transparent;color:var(--w-muted);transition:all .15s ease}' +
+        '.rd-sbx-tab.on{background:rgba(56,189,248,.18);color:#7dd3fc;box-shadow:0 1px 4px rgba(0,0,0,.25)}' +
+        '.rd-sbx-banner{margin-top:10px;padding:12px 14px;border-radius:12px;border:1px solid rgba(56,189,248,.28);background:linear-gradient(135deg,rgba(14,165,233,.10),rgba(15,23,42,.5));display:flex;flex-direction:column;gap:8px}';
       document.head.appendChild(stEl);
     }
 
@@ -6400,6 +6405,21 @@
             '</div>' +
           '</div>' +
           '<div id="radar-egress" class="rd-eg-grid"><div class="wis-muted" style="grid-column:1/-1;font-size:12px">并发探测多出口中…</div></div>' +
+        '</div>' +
+        '<div class="wis-card" style="border-color:rgba(99,102,241,.28)">' +
+          '<div class="wis-card-hd" style="margin-bottom:2px;flex-wrap:wrap;gap:8px">' +
+            '<div><div class="wis-card-t">🧪 单节点全项沙盒验货台（零打扰现网）</div><div class="wis-muted" style="font-size:11.5px">拉起独立瞬时沙盒进程直出物理网卡，不影响全屋在线连接；支持检测网关已有节点或粘贴新节点链接先验货（AI + 流媒体 29 项 + IP 纯净度）</div></div>' +
+            '<div class="rd-sbx-tabs">' +
+              '<button type="button" class="rd-sbx-tab on" id="rd-sbx-tab-ex">📡 选网关已有节点</button>' +
+              '<button type="button" class="rd-sbx-tab" id="rd-sbx-tab-raw">🔗 粘贴新节点链接</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="rd-sbx-bar">' +
+            '<select id="rd-sbx-sel" class="wis-sel" style="flex:1;min-width:220px;height:34px;box-sizing:border-box"><option value="">正在加载节点列表…</option></select>' +
+            '<input type="text" id="rd-sbx-raw" class="wis-in wis-mono" placeholder="粘贴 vless:// trojan:// ss:// vmess:// hysteria2:// tuic:// socks5:// 或 Clash YAML 节点…" style="display:none;flex:1;min-width:240px;height:34px;font-size:12px;box-sizing:border-box">' +
+            '<button type="button" class="wis-btn sm pri" id="rd-sbx-run" style="height:34px;padding:0 16px;flex:none">🚀 开始全项沙盒验货</button>' +
+          '</div>' +
+          '<div id="rd-sbx-out"></div>' +
         '</div>' +
         '<div class="wis-card">' +
           '<div class="wis-card-hd" style="margin-bottom:4px">' +
@@ -6963,6 +6983,228 @@
     }
     if (btnIpq) btnIpq.onclick = triggerManualIPQ;
     if (inpIpq) inpIpq.onkeydown = function (e) { if (e.key === 'Enter') triggerManualIPQ(); };
+
+    // Single-Node Sandbox Inspector logic
+    var sbxMode = 'existing';
+    var sbxTabEx = document.getElementById('rd-sbx-tab-ex');
+    var sbxTabRaw = document.getElementById('rd-sbx-tab-raw');
+    var sbxSel = document.getElementById('rd-sbx-sel');
+    var sbxRaw = document.getElementById('rd-sbx-raw');
+    var sbxBtn = document.getElementById('rd-sbx-run');
+    var sbxOut = document.getElementById('rd-sbx-out');
+
+    function switchSbxMode(m) {
+      sbxMode = m;
+      if (sbxTabEx) sbxTabEx.classList.toggle('on', m === 'existing');
+      if (sbxTabRaw) sbxTabRaw.classList.toggle('on', m === 'raw');
+      if (sbxSel) sbxSel.style.display = m === 'existing' ? '' : 'none';
+      if (sbxRaw) sbxRaw.style.display = m === 'raw' ? '' : 'none';
+    }
+    if (sbxTabEx) sbxTabEx.onclick = function () { switchSbxMode('existing'); };
+    if (sbxTabRaw) sbxTabRaw.onclick = function () { switchSbxMode('raw'); };
+
+    (async function populateSandboxNodes() {
+      if (!sbxSel) return;
+      try {
+        var r = await api('/proxies');
+        var liveProxies = (r && r.proxies) || {};
+        var builtInSet = { DIRECT: true, REJECT: true, 'REJECT-DROP': true, COMPATIBLE: true, PASS: true, GLOBAL: true };
+        var leafNodes = Object.keys(liveProxies).filter(function (k) {
+          var p = liveProxies[k];
+          return p && !isGroupType(p.type) && !builtInSet[k];
+        }).sort();
+        var groups = [];
+        ['🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点'].forEach(function (k) { if (liveProxies[k]) groups.push(k); });
+        Object.keys(liveProxies).forEach(function (k) {
+          if (isGroupType(liveProxies[k].type) && k !== 'GLOBAL' && k !== '🐟 漏网之鱼' && groups.indexOf(k) === -1) groups.push(k);
+        });
+        var html = '';
+        if (leafNodes.length) {
+          html += '<optgroup label="网关单节点 (' + leafNodes.length + ')">' + leafNodes.map(function (n) {
+            var p = liveProxies[n] || {};
+            var ms = (Array.isArray(p.history) && p.history.length) ? Number(p.history[p.history.length - 1].delay || 0) : 0;
+            var meta = [p.type || '', ms > 0 ? (ms + 'ms') : ''].filter(Boolean).join(' · ');
+            return '<option value="' + esc(n) + '">' + esc(n + (meta ? (' (' + meta + ')') : '')) + '</option>';
+          }).join('') + '</optgroup>';
+        }
+        if (groups.length) {
+          html += '<optgroup label="策略组（检测其当前生效节点）">' + groups.map(function (g) {
+            var now = (liveProxies[g] && liveProxies[g].now) || '';
+            return '<option value="' + esc(g) + '">' + esc(g + (now ? (' → ' + now) : '')) + '</option>';
+          }).join('') + '</optgroup>';
+        }
+        sbxSel.innerHTML = html || '<option value="">暂无可用节点（可切到右侧粘贴链接检测）</option>';
+      } catch (e) {
+        sbxSel.innerHTML = '<option value="">加载节点列表失败：' + esc(e.message) + '</option>';
+      }
+    })();
+
+    async function applyBatchRulesToNode(targetNode, probeItems) {
+      if (!targetNode || !probeItems || !probeItems.length) return;
+      try {
+        var r = await api('/rules/managed');
+        var managedItems = ((r && r.items) || []).slice();
+        var presets = (r && r.presets) || [];
+        var changed = 0;
+        probeItems.forEach(function (item) {
+          var rid = item.rule_id || item.id;
+          var found = false;
+          for (var i = 0; i < managedItems.length; i++) {
+            if (managedItems[i].id === rid || (item.domain && managedItems[i].key === ('DOMAIN-SUFFIX,' + item.domain))) {
+              managedItems[i].target = targetNode;
+              managedItems[i].enabled = true;
+              found = true;
+              changed++;
+              break;
+            }
+          }
+          if (!found) {
+            var preset = presets.find(function (p) { return p.id === rid; });
+            var newItem = preset ? Object.assign({}, preset, { target: targetNode, enabled: true }) : {
+              id: 'radar-' + item.id,
+              name: '🎯 ' + item.name,
+              kind: 'custom',
+              key: 'DOMAIN-SUFFIX,' + (item.domain || (item.id + '.com')),
+              target: targetNode,
+              enabled: true,
+              desc: '由单节点验货台一键创建的专属分流规则'
+            };
+            var insIdx = managedItems.findIndex(function (x) { return x.key === 'mrs-gfw' || x.key === 'mrs-non-cn'; });
+            if (insIdx >= 0) managedItems.splice(insIdx, 0, newItem);
+            else managedItems.push(newItem);
+            changed++;
+          }
+        });
+        if (!changed) return;
+        await api('/rules/managed', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: managedItems }) });
+        managedRulesDraft = null;
+        toast('已将 ' + changed + ' 项服务分流至「' + targetNode + '」并热重载生效！');
+        runUnlock();
+      } catch (e) {
+        toast('应用分流规则失败：' + e.message, true);
+      }
+    }
+
+    async function runSandboxProbe() {
+      if (!sbxOut || !sbxBtn) return;
+      var payload = { mode: sbxMode };
+      if (sbxMode === 'existing') {
+        payload.node = sbxSel ? sbxSel.value : '';
+        if (!payload.node) { toast('请先选择一个节点', true); return; }
+      } else {
+        payload.raw = sbxRaw ? (sbxRaw.value || '').trim() : '';
+        if (!payload.raw) { toast('请粘贴节点分享链接或 YAML 配置', true); return; }
+      }
+      sbxBtn.disabled = true;
+      sbxBtn.textContent = '⏳ 沙盒并发验货中…';
+      sbxOut.innerHTML = '<div class="rd-sbx-banner"><div style="font-size:12.5px;color:#7dd3fc">🧪 正在独立瞬时沙盒中并发实测该节点的出口 IPv4/IPv6、纯净度评分及全部 29 项 AI/流媒体真解锁（约需 3~6 秒，不影响现网流量）…</div></div>';
+      try {
+        var r = await api('/diag/node-probe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        var items = (r && r.items) || [];
+        var ipq = r && r.ip_quality;
+        var canBind = (r.mode === 'existing' && r.target_node);
+        var uPct = r.total_count > 0 ? Math.round((r.unlocked_count / r.total_count) * 100) : 0;
+
+        var ipqPills = '';
+        if (ipq && ipq.ok) {
+          var gCol = ipq.score >= 85 ? '#34d399' : (ipq.score >= 70 ? '#38bdf8' : (ipq.score >= 50 ? '#fbbf24' : '#f87171'));
+          ipqPills =
+            '<span class="wis-pill wis-mono" style="font-weight:800;color:' + gCol + ';border-color:' + gCol + '">纯净度 ' + esc(ipq.grade) + ' · ' + ipq.score + '/100</span>' +
+            '<span class="wis-pill ' + ((ipq.origin_type || '').indexOf('原生') >= 0 ? 'ok' : 'warn') + '">' + esc(ipq.origin_type || '未知') + '</span>' +
+            '<span class="wis-pill acc">' + esc(ipq.ip_type || '未知') + '</span>' +
+            ((ipq.dnsbl_hits && ipq.dnsbl_hits.length) ? '<span class="wis-pill bad">黑名单 ' + ipq.dnsbl_hits.length + '</span>' : '<span class="wis-pill ok">DNSBL 0 命中</span>');
+        }
+
+        var unlockedAI = items.filter(function (x) { return x.category === 'ai' && x.status === 'unlocked'; });
+        var unlockedMedia = items.filter(function (x) { return (x.category === 'video' || x.category === 'local') && x.status === 'unlocked'; });
+
+        var bannerHtml =
+          '<div class="rd-sbx-banner">' +
+            '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">' +
+              '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">' +
+                '<b style="font-size:14px">🎯 ' + esc(r.tested_label || '测试节点') + '</b>' +
+                '<span class="wis-pill ok wis-mono">' + (r.unlocked_count || 0) + ' / ' + (r.total_count || 0) + ' 已解锁 (' + uPct + '%)</span>' +
+                '<span class="wis-muted wis-mono" style="font-size:11px">总耗时 ' + ((r.elapsed_ms || 0) / 1000).toFixed(1) + 's</span>' +
+              '</div>' +
+              '<button type="button" class="wis-btn sm" id="rd-sbx-close" style="font-size:11px">收起报告</button>' +
+            '</div>' +
+            '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px">' +
+              '<span class="wis-mono">出口 IPv4: <b>' + esc(r.exit_ipv4 || '无') + '</b>' + (r.exit_loc ? (' (' + esc([r.exit_loc, r.exit_colo].filter(Boolean).join('·')) + ')') : '') + '</span>' +
+              (r.exit_ipv6 ? ('<span class="wis-muted">|</span><span class="wis-mono">出口 IPv6: <b>' + esc(r.exit_ipv6) + '</b></span>') : '<span class="wis-muted wis-mono">(无 IPv6 出口)</span>') +
+              ipqPills +
+            '</div>' +
+            ((ipq && ipq.ok) ? ('<div class="wis-muted" style="font-size:11.5px">' + esc([ipq.asn, ipq.org || ipq.isp, ipq.verdict].filter(Boolean).join(' · ')) + '</div>') : '') +
+            (canBind ? (
+              '<div style="display:flex;flex-wrap:wrap;gap:8px;padding-top:4px;border-top:1px solid rgba(148,163,184,.15)">' +
+                (unlockedAI.length ? ('<button type="button" class="wis-btn sm pri" id="rd-sbx-bind-ai">⚡ 一键将已解锁 AI (' + unlockedAI.length + ' 项) 切至此节点</button>') : '') +
+                (unlockedMedia.length ? ('<button type="button" class="wis-btn sm" id="rd-sbx-bind-media">🎬 一键将已解锁流媒体 (' + unlockedMedia.length + ' 项) 切至此节点</button>') : '') +
+              '</div>'
+            ) : '') +
+          '</div>';
+
+        var stMap = {
+          unlocked: ['ok', '已解锁'],
+          originals_only: ['warn', '仅自制剧'],
+          blocked: ['bad', '受限'],
+          error: ['bad', '不可达']
+        };
+        var groups = [
+          { key: 'ai', title: '🤖 AI 服务实测' },
+          { key: 'video', title: '🎬 国际流媒体与音乐实测' },
+          { key: 'local', title: '🌏 港台日区域流媒体实测' },
+          { key: 'social', title: '🌐 社交、开发与核心连通实测' }
+        ];
+        var gridHtml = '';
+        groups.forEach(function (g) {
+          var sub = [];
+          items.forEach(function (it, idx) { if (it.category === g.key) sub.push({ it: it, idx: idx }); });
+          if (!sub.length) return;
+          var okCnt = sub.filter(function (x) { return x.it.status === 'unlocked'; }).length;
+          gridHtml += '<div class="rd-sec-hd" style="margin-top:10px"><span>' + g.title + '</span><span class="wis-muted wis-mono" style="font-weight:500">' + okCnt + ' / ' + sub.length + ' 已解锁</span></div>';
+          gridHtml += '<div class="rd-un-grid">' + sub.map(function (entry) {
+            var it = entry.it, idx = entry.idx;
+            var st = stMap[it.status] || ['', it.status];
+            var meta = [it.region, it.colo, it.latency_ms ? (it.latency_ms + 'ms') : ''].filter(Boolean).join('·');
+            var tip = [it.name, it.detail, it.rule_target ? ('现网当前策略: ' + it.rule_target) : ''].filter(Boolean).join(' | ');
+            var actionBtn = (canBind && it.rule_target !== r.target_node)
+              ? '<button type="button" class="rd-pick-btn wis-mono" data-sbx-apply="' + idx + '" title="现网当前走 ' + esc(it.rule_target || '默认') + '，点击将该服务切至「' + esc(r.target_node) + '」">切至此节点</button>'
+              : '<span class="wis-muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(it.detail || '') + '</span>';
+            return '<div class="rd-un-card" title="' + esc(tip) + '">' +
+              '<div class="rd-un-top">' +
+                '<div class="rd-un-title"><b style="font-size:12px;white-space:nowrap">' + esc(it.name) + '</b></div>' +
+                '<span class="wis-pill ' + st[0] + '" style="flex:none;font-size:10px;padding:1px 6px">' + st[1] + '</span>' +
+              '</div>' +
+              '<div class="rd-un-bot">' + actionBtn + '<span class="rd-un-meta wis-mono">' + esc(meta) + '</span></div>' +
+            '</div>';
+          }).join('') + '</div>';
+        });
+
+        sbxOut.innerHTML = bannerHtml + gridHtml;
+        var btnClose = document.getElementById('rd-sbx-close');
+        if (btnClose) btnClose.onclick = function () { sbxOut.innerHTML = ''; };
+        var btnBindAI = document.getElementById('rd-sbx-bind-ai');
+        if (btnBindAI) btnBindAI.onclick = function () { applyBatchRulesToNode(r.target_node, unlockedAI); };
+        var btnBindMedia = document.getElementById('rd-sbx-bind-media');
+        if (btnBindMedia) btnBindMedia.onclick = function () { applyBatchRulesToNode(r.target_node, unlockedMedia); };
+        sbxOut.querySelectorAll('[data-sbx-apply]').forEach(function (btn) {
+          btn.onclick = function () {
+            var item = items[Number(btn.getAttribute('data-sbx-apply'))];
+            if (item) applyBatchRulesToNode(r.target_node, [item]);
+          };
+        });
+      } catch (e) {
+        sbxOut.innerHTML = '<div class="rd-sbx-banner" style="border-color:rgba(248,113,113,.4)"><div style="font-size:12.5px;color:#fca5a5">❌ 沙盒验货失败：' + esc(e.message) + '</div></div>';
+      } finally {
+        sbxBtn.disabled = false;
+        sbxBtn.textContent = '🚀 开始全项沙盒验货';
+      }
+    }
+    if (sbxBtn) sbxBtn.onclick = runSandboxProbe;
+    if (sbxRaw) sbxRaw.onkeydown = function (e) { if (e.key === 'Enter') runSandboxProbe(); };
     runAll();
   }
 

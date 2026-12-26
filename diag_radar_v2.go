@@ -8,6 +8,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -897,5 +901,418 @@ func handleDiagIPQuality(w http.ResponseWriter, r *http.Request) {
 		"ok":         true,
 		"items":      out,
 		"checked_at": time.Now().Format("15:04:05"),
+	})
+}
+
+// ============================================================================
+// 单节点全项沙盒验货台（零打扰现网 · 独立瞬时 Mihomo 沙盒进程）
+//   POST /api/mam/diag/node-probe
+//   Body: {"mode": "existing"|"raw", "node": "SG-VQv6", "raw": "vless://..."}
+// ============================================================================
+
+var nodeProbeSem = make(chan struct{}, 2)
+
+func allocFreeLoopbackPort() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer ln.Close()
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok || addr.Port <= 0 {
+		return 0, fmt.Errorf("无法分配本地空闲端口")
+	}
+	return addr.Port, nil
+}
+
+func extractTopLevelProxiesBlock(cfgText string) string {
+	lines := strings.Split(cfgText, "\n")
+	inProxies := false
+	var out []string
+	for _, rawLine := range lines {
+		trimmed := strings.TrimSpace(rawLine)
+		if !inProxies {
+			if trimmed == "proxies:" && !strings.HasPrefix(rawLine, " ") && !strings.HasPrefix(rawLine, "\t") {
+				inProxies = true
+				out = append(out, "proxies:")
+			}
+			continue
+		}
+		if trimmed == "" {
+			continue
+		}
+		// Stop at end marker or next top-level YAML key
+		if strings.HasPrefix(trimmed, "# END ") {
+			break
+		}
+		if !strings.HasPrefix(rawLine, " ") && !strings.HasPrefix(rawLine, "\t") && !strings.HasPrefix(trimmed, "-") && !strings.HasPrefix(trimmed, "#") {
+			break
+		}
+		out = append(out, rawLine)
+	}
+	if len(out) <= 1 {
+		return ""
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
+func extractShareInputLabel(raw string) string {
+	s := strings.TrimSpace(raw)
+	if idx := strings.LastIndex(s, "#"); idx >= 0 && idx+1 < len(s) {
+		frag := strings.TrimSpace(s[idx+1:])
+		if nl := strings.IndexAny(frag, "\r\n"); nl >= 0 {
+			frag = frag[:nl]
+		}
+		if unesc, err := url.QueryUnescape(frag); err == nil && strings.TrimSpace(unesc) != "" {
+			return strings.TrimSpace(unesc)
+		}
+		if frag != "" {
+			return frag
+		}
+	}
+	if idx := strings.Index(s, "://"); idx > 0 && idx < 20 {
+		proto := strings.ToUpper(s[:idx])
+		return "外部测试节点 (" + proto + ")"
+	}
+	return "外部输入节点"
+}
+
+func buildNodeProbeSandboxConfig(tmpDir string, port int, mode, nodeName, rawInput string) (cfgPath string, testedLabel string, err error) {
+	physIface := detectPhysicalIface()
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "mixed-port: %d\n", port)
+	sb.WriteString("bind-address: 127.0.0.1\n")
+	sb.WriteString("mode: rule\n")
+	sb.WriteString("ipv6: true\n")
+	sb.WriteString("log-level: silent\n")
+
+	if mode == "raw" {
+		cleaned := strings.TrimSpace(rawInput)
+		if cleaned == "" {
+			return "", "", fmt.Errorf("请输入节点分享链接或 Clash YAML 节点配置")
+		}
+		testedLabel = extractShareInputLabel(cleaned)
+		if physIface != "" && !strings.Contains(cleaned, "127.0.0.1") && !strings.Contains(cleaned, "localhost") {
+			fmt.Fprintf(&sb, "interface-name: %s\n", physIface)
+		}
+		sb.WriteString("dns:\n  enable: false\ntun:\n  enable: false\n")
+
+		subContent := cleaned
+		if strings.HasPrefix(cleaned, "{") {
+			subContent = "proxies:\n  - " + cleaned + "\n"
+		} else if strings.HasPrefix(cleaned, "- ") {
+			subContent = "proxies:\n  " + cleaned + "\n"
+		}
+		subFile := filepath.Join(tmpDir, "input_sub.yaml")
+		if werr := os.WriteFile(subFile, []byte(subContent+"\n"), 0o600); werr != nil {
+			return "", "", werr
+		}
+		fmt.Fprintf(&sb, "proxy-providers:\n  probe_in:\n    type: file\n    path: %q\n", subFile)
+		sb.WriteString("proxy-groups:\n  - name: PROBE_TARGET\n    type: select\n    use: [probe_in]\n")
+		sb.WriteString("rules:\n  - MATCH,PROBE_TARGET\n")
+	} else {
+		target := strings.TrimSpace(nodeName)
+		if target == "" {
+			return "", "", fmt.Errorf("请选择要检测的节点")
+		}
+		// If user selected a strategy group, resolve its active leaf node first
+		resolvedLeaf := target
+		if _, leaf, _ := resolveMihomoOutboundChain(target); leaf != "" && leaf != "DIRECT" && leaf != "REJECT" {
+			resolvedLeaf = leaf
+		}
+		if resolvedLeaf == target {
+			testedLabel = target
+		} else {
+			testedLabel = fmt.Sprintf("%s → %s", target, resolvedLeaf)
+		}
+
+		cfgBytes, rerr := os.ReadFile(*mihomoCfgPath)
+		if rerr != nil {
+			return "", "", fmt.Errorf("读取网关配置失败: %v", rerr)
+		}
+		cfgText := string(cfgBytes)
+		topProxies := extractTopLevelProxiesBlock(cfgText)
+		inTopProxies := topProxies != "" && (strings.Contains(topProxies, `"`+resolvedLeaf+`"`) ||
+			strings.Contains(topProxies, `'`+resolvedLeaf+`'`) ||
+			strings.Contains(topProxies, "name: "+resolvedLeaf+"\n") ||
+			strings.Contains(topProxies, "name: "+resolvedLeaf+","))
+
+		isLocalhostProxy := inTopProxies && (strings.Contains(strings.ToUpper(resolvedLeaf), "ECMP") || strings.Contains(topProxies, "127.0.0.1"))
+		if physIface != "" && !isLocalhostProxy {
+			fmt.Fprintf(&sb, "interface-name: %s\n", physIface)
+		}
+		sb.WriteString("dns:\n  enable: false\ntun:\n  enable: false\n")
+
+		if inTopProxies {
+			sb.WriteString(topProxies)
+			fmt.Fprintf(&sb, "rules:\n  - %q\n", "MATCH,"+resolvedLeaf)
+		} else {
+			cfgDir := filepath.Dir(*mihomoCfgPath)
+			provDir := filepath.Join(cfgDir, "providers")
+			entries, _ := os.ReadDir(provDir)
+			var provKeys []string
+			var provBlock strings.Builder
+			provBlock.WriteString("proxy-providers:\n")
+			idx := 0
+			for _, ent := range entries {
+				if ent.IsDir() {
+					continue
+				}
+				low := strings.ToLower(ent.Name())
+				if !(strings.HasSuffix(low, ".yaml") || strings.HasSuffix(low, ".yml") || strings.HasSuffix(low, ".txt")) {
+					continue
+				}
+				fullPath := filepath.Join(provDir, ent.Name())
+				fi, serr := os.Stat(fullPath)
+				if serr != nil || fi.Size() == 0 {
+					continue
+				}
+				pk := fmt.Sprintf("p%d", idx)
+				idx++
+				provKeys = append(provKeys, pk)
+				fmt.Fprintf(&provBlock, "  %s:\n    type: file\n    path: %q\n", pk, fullPath)
+			}
+			if len(provKeys) == 0 && topProxies == "" {
+				return "", "", fmt.Errorf("未找到本地订阅节点缓存文件")
+			}
+			if topProxies != "" {
+				sb.WriteString(topProxies)
+			}
+			if len(provKeys) > 0 {
+				sb.WriteString(provBlock.String())
+			}
+			escapedRe := "^" + regexp.QuoteMeta(resolvedLeaf) + "$"
+			fmt.Fprintf(&sb, "proxy-groups:\n  - name: PROBE_TARGET\n    type: select\n    use: [%s]\n    filter: %q\n",
+				strings.Join(provKeys, ", "), escapedRe)
+			sb.WriteString("rules:\n  - MATCH,PROBE_TARGET\n")
+		}
+	}
+
+	cfgPath = filepath.Join(tmpDir, "sandbox.yaml")
+	if werr := os.WriteFile(cfgPath, []byte(sb.String()), 0o600); werr != nil {
+		return "", "", werr
+	}
+	return cfgPath, testedLabel, nil
+}
+
+func findMihomoBinary() string {
+	for _, p := range []string{"/usr/local/bin/mihomo", "/usr/bin/mihomo"} {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("mihomo"); err == nil {
+		return p
+	}
+	return "/usr/local/bin/mihomo"
+}
+
+func handleDiagNodeProbe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]any{"ok": false, "error": "POST required"})
+		return
+	}
+	var req struct {
+		Mode string `json:"mode"` // "existing" | "raw"
+		Node string `json:"node"`
+		Raw  string `json:"raw"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "请求格式无效"})
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		if strings.TrimSpace(req.Raw) != "" {
+			mode = "raw"
+		} else {
+			mode = "existing"
+		}
+	}
+
+	select {
+	case nodeProbeSem <- struct{}{}:
+		defer func() { <-nodeProbeSem }()
+	default:
+		writeJSON(w, 429, map[string]any{"ok": false, "error": "已有节点沙盒检测正在运行，请稍候再试"})
+		return
+	}
+
+	tmpDir, err := os.MkdirTemp("", "mam-node-probe-*")
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "创建临时沙盒失败: " + err.Error()})
+		return
+	}
+	defer os.RemoveAll(tmpDir)
+
+	port, err := allocFreeLoopbackPort()
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+
+	cfgPath, testedLabel, err := buildNodeProbeSandboxConfig(tmpDir, port, mode, req.Node, req.Raw)
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+
+	mihomoBin := findMihomoBinary()
+	cfgBaseDir := filepath.Dir(*mihomoCfgPath)
+	safeEnv := append(os.Environ(), "SAFE_PATHS="+cfgBaseDir+string(os.PathListSeparator)+filepath.Join(cfgBaseDir, "providers"))
+	// Pre-validate config (-t takes < 10ms) to give clean syntax/URI feedback
+	testCtx, testCancel := context.WithTimeout(r.Context(), 4*time.Second)
+	testCmd := exec.CommandContext(testCtx, mihomoBin, "-d", tmpDir, "-f", cfgPath, "-t")
+	testCmd.Env = safeEnv
+	testOut, testErr := testCmd.CombinedOutput()
+	testCancel()
+	if testErr != nil {
+		msg := strings.TrimSpace(string(testOut))
+		if len(msg) > 360 {
+			msg = msg[len(msg)-360:]
+		}
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "节点配置校验失败（请检查分享链接或节点状态）: " + msg})
+		return
+	}
+
+	// Start ephemeral sandbox process
+	runCtx, runCancel := context.WithTimeout(r.Context(), 22*time.Second)
+	defer runCancel()
+	cmd := exec.CommandContext(runCtx, mihomoBin, "-d", tmpDir, "-f", cfgPath)
+	cmd.Env = safeEnv
+	if err := cmd.Start(); err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "启动沙盒进程失败: " + err.Error()})
+		return
+	}
+	defer func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}()
+
+	// Wait for sandbox mixed-port to accept connections (typically 20-80ms)
+	listenAddr := fmt.Sprintf("127.0.0.1:%d", port)
+	ready := false
+	deadline := time.Now().Add(2500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		c, derr := net.DialTimeout("tcp", listenAddr, 100*time.Millisecond)
+		if derr == nil {
+			_ = c.Close()
+			ready = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !ready {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "沙盒代理端口启动超时"})
+		return
+	}
+
+	pu, _ := url.Parse("http://" + listenAddr)
+	sandboxCli := &http.Client{
+		Timeout: 7 * time.Second,
+		Transport: &http.Transport{
+			Proxy:             http.ProxyURL(pu),
+			DisableKeepAlives: false,
+			MaxIdleConns:      32,
+			DialContext:       (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		},
+	}
+
+	startAll := time.Now()
+	var (
+		exitV4   string
+		exitV6   string
+		exitLoc  string
+		exitColo string
+		exitMs   int64
+		items    []unlockProbeResult
+		wg       sync.WaitGroup
+	)
+
+	// 1. Probe IPv4 exit & CF trace
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		code, _, body, ms, ferr := fetchWithUA(sandboxCli, "https://1.1.1.1/cdn-cgi/trace")
+		if ferr == nil && code == 200 {
+			kv := parseCFTrace(body)
+			exitV4 = strings.TrimSpace(kv["ip"])
+			exitLoc = strings.TrimSpace(kv["loc"])
+			exitColo = strings.TrimSpace(kv["colo"])
+			exitMs = ms
+		}
+		if exitV4 == "" || net.ParseIP(exitV4) == nil || net.ParseIP(exitV4).To4() == nil {
+			if ip4, ms2, err2 := probePlainIP(sandboxCli, "https://api-ipv4.ip.sb/ip"); err2 == nil && ip4 != "" {
+				exitV4 = ip4
+				if exitMs == 0 {
+					exitMs = ms2
+				}
+			}
+		}
+	}()
+
+	// 2. Probe IPv6 exit
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for _, u := range []string{"https://api-ipv6.ip.sb/ip", "https://v6.ident.me"} {
+			if ip6, _, err6 := probePlainIP(sandboxCli, u); err6 == nil && ip6 != "" {
+				if p := net.ParseIP(ip6); p != nil && p.To4() == nil {
+					exitV6 = ip6
+					return
+				}
+			}
+		}
+	}()
+
+	// 3. Run all 29 AI & Streaming unlock checks concurrently through this single node
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		label := testedLabel
+		if mode == "existing" && strings.TrimSpace(req.Node) != "" {
+			label = strings.TrimSpace(req.Node)
+		}
+		items = runUnlockProbesWithClient(sandboxCli, label)
+	}()
+
+	wg.Wait()
+
+	// 4. Run IP Quality check on the discovered exit IP
+	var ipq *ipQualityReport
+	primaryIP := exitV4
+	if primaryIP == "" {
+		primaryIP = exitV6
+	}
+	if primaryIP != "" {
+		rep := inspectSingleIPQuality(primaryIP)
+		ipq = &rep
+	}
+
+	unlockedCnt := 0
+	for _, it := range items {
+		if it.Status == "unlocked" {
+			unlockedCnt++
+		}
+	}
+
+	writeJSON(w, 200, map[string]any{
+		"ok":             true,
+		"mode":           mode,
+		"tested_label":   testedLabel,
+		"target_node":    strings.TrimSpace(req.Node),
+		"exit_ipv4":      exitV4,
+		"exit_ipv6":      exitV6,
+		"exit_loc":       exitLoc,
+		"exit_colo":      exitColo,
+		"exit_ms":        exitMs,
+		"ip_quality":     ipq,
+		"items":          items,
+		"unlocked_count": unlockedCnt,
+		"total_count":    len(items),
+		"elapsed_ms":     time.Since(startAll).Milliseconds(),
+		"checked_at":     time.Now().Format("15:04:05"),
 	})
 }

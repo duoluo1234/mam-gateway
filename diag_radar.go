@@ -357,6 +357,11 @@ func blockedRegion(loc string, blocked []string) bool {
 
 func handleDiagUnlock(w http.ResponseWriter, r *http.Request) {
 	proxyCli := newRadarHTTPClient(true, 8*time.Second)
+	out := runUnlockProbesWithClient(proxyCli, "")
+	writeJSON(w, 200, map[string]any{"ok": true, "items": out, "checked_at": time.Now().Format("15:04:05")})
+}
+
+func runUnlockProbesWithClient(proxyCli *http.Client, overrideLeaf string) []unlockProbeResult {
 
 	// Map known rule IDs & custom domains to current resolved leaf node, key & target
 	ruleLeaf := map[string]string{}
@@ -1058,7 +1063,9 @@ func handleDiagUnlock(w http.ResponseWriter, r *http.Request) {
 			} else {
 				r.RuleTarget = "🚀 默认代理"
 			}
-			if leaf := ruleLeaf[sp.ruleID]; leaf != "" {
+			if overrideLeaf != "" {
+				r.LeafNode = overrideLeaf
+			} else if leaf := ruleLeaf[sp.ruleID]; leaf != "" {
 				r.LeafNode = leaf
 			} else if sp.cat == "ai" && ruleLeaf["ai-other"] != "" {
 				r.LeafNode = ruleLeaf["ai-other"]
@@ -1069,7 +1076,7 @@ func handleDiagUnlock(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	wg.Wait()
-	writeJSON(w, 200, map[string]any{"ok": true, "items": out, "checked_at": time.Now().Format("15:04:05")})
+	return out
 }
 
 // geoIPCNMatch loads /etc/mosdns/rules/geoip_cn.txt (cached by mtime) to classify Real-IP addresses.
