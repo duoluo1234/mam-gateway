@@ -984,13 +984,14 @@ func buildV2RayNGRoutingRuleset(homeCIDR, mode string) (compactJSON, prettyJSON 
 			{"remarks": "m@m 家里内网走回家", "outboundTag": "proxy", "ip": []string{cidr}, "enabled": true},
 			{"remarks": "其余私有网段直连", "outboundTag": "direct", "ip": []string{"geoip:private"}, "enabled": true},
 			{"remarks": "国内域名直连", "outboundTag": "direct", "domain": []string{"geosite:cn"}, "enabled": true},
+			{"remarks": "海外域名走家里网关", "outboundTag": "proxy", "domain": []string{"geosite:geolocation-!cn"}, "enabled": true},
 			{"remarks": "国内 IP 直连", "outboundTag": "direct", "ip": []string{"geoip:cn"}, "enabled": true},
-			{"remarks": "其余海外走家里网关", "outboundTag": "proxy", "ip": []string{"0.0.0.0/0", "::/0"}, "enabled": true},
+			{"remarks": "其余海外兜底走家里网关", "outboundTag": "proxy", "port": "0-65535", "enabled": true},
 		}
 	} else {
 		rules = []map[string]any{
 			{"remarks": "m@m 家里内网走回家", "outboundTag": "proxy", "ip": []string{cidr}, "enabled": true},
-			{"remarks": "其余全部直连", "outboundTag": "direct", "ip": []string{"geoip:private", "0.0.0.0/0", "::/0"}, "enabled": true},
+			{"remarks": "其余全部直连", "outboundTag": "direct", "port": "0-65535", "enabled": true},
 		}
 	}
 	cB, _ := json.Marshal(rules)
