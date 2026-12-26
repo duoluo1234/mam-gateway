@@ -1,0 +1,901 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ============================================================================
+// 分流雷达 2.0 后端（参考 1ms.dog / yt1988 开源设计，全免 API Key）
+//   1. GET /api/mam/diag/egress-lens  — 出口照妖镜（多业务真实出口归组 + IPv4/IPv6 双栈核验）
+//   2. GET /api/mam/diag/ip-quality   — 出口 IP 纯净度体检（RDAP 原生/广播 + ASN + Shodan InternetDB + DNSBL）
+// ============================================================================
+
+type lensProbeItem struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Category  string `json:"category"` // "direct" | "proxy" | "ai" | "dualstack"
+	Stack     string `json:"stack"`    // "v4" | "v6" | "auto"
+	OK        bool   `json:"ok"`
+	IP        string `json:"ip"`
+	Loc       string `json:"loc"`
+	Colo      string `json:"colo,omitempty"`
+	LatencyMs int64  `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
+}
+
+type lensExitGroup struct {
+	Key        string   `json:"key"`
+	Label      string   `json:"label"`     // "直连出口" | "代理出口 1" ...
+	Kind       string   `json:"kind"`      // "direct" | "proxy"
+	IP         string   `json:"ip"`
+	Stack      string   `json:"stack"`     // "v4" | "v6"
+	Loc        string   `json:"loc"`
+	Colo       string   `json:"colo,omitempty"`
+	Services   []string `json:"services"`
+	ServiceIDs []string `json:"service_ids"`
+	AvgMs      int64    `json:"avg_ms"`
+}
+
+type dualStackSummary struct {
+	CNv4OK    bool   `json:"cn_v4_ok"`
+	CNv4IP    string `json:"cn_v4_ip"`
+	CNv4Ms    int64  `json:"cn_v4_ms"`
+	CNv6OK    bool   `json:"cn_v6_ok"`
+	CNv6IP    string `json:"cn_v6_ip"`
+	CNv6Ms    int64  `json:"cn_v6_ms"`
+	ProxyV4OK bool   `json:"proxy_v4_ok"`
+	ProxyV4IP string `json:"proxy_v4_ip"`
+	ProxyV4Ms int64  `json:"proxy_v4_ms"`
+	ProxyV6OK bool   `json:"proxy_v6_ok"`
+	ProxyV6IP string `json:"proxy_v6_ip"`
+	ProxyV6Ms int64  `json:"proxy_v6_ms"`
+	IPv6Leak  bool   `json:"ipv6_leak"`
+	Score     int    `json:"score"` // 0-10
+	Summary   string `json:"summary"`
+}
+
+func detectPhysicalIface() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		n := strings.ToLower(ifc.Name)
+		if strings.HasPrefix(n, "tun") || strings.HasPrefix(n, "utun") || strings.HasPrefix(n, "mihomo") ||
+			strings.HasPrefix(n, "sing") || strings.HasPrefix(n, "wg") || strings.HasPrefix(n, "docker") ||
+			strings.HasPrefix(n, "veth") || strings.HasPrefix(n, "br-") || strings.HasPrefix(n, "tailscale") ||
+			strings.HasPrefix(n, "easytier") {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, a := range addrs {
+			if ipn, ok := a.(*net.IPNet); ok && ipn.IP.To4() != nil && !ipn.IP.IsLoopback() {
+				return ifc.Name
+			}
+		}
+	}
+	return ""
+}
+
+func newStackHTTPClient(network string, useProxy bool, timeout time.Duration) *http.Client {
+	physIface := ""
+	if !useProxy {
+		physIface = detectPhysicalIface()
+	}
+	tr := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			d := &net.Dialer{
+				Timeout: timeout,
+				Control: bindSocketToIface(physIface),
+			}
+			return d.DialContext(ctx, network, addr)
+		},
+	}
+	if useProxy {
+		if pu, err := url.Parse("http://127.0.0.1:7890"); err == nil {
+			tr.Proxy = http.ProxyURL(pu)
+			tr.DialContext = (&net.Dialer{Timeout: timeout}).DialContext
+		}
+	}
+	return &http.Client{Timeout: timeout, Transport: tr}
+}
+
+func probePlainIP(cli *http.Client, targetURL string) (ip string, ms int64, err error) {
+	code, _, body, lat, ferr := fetchWithUA(cli, targetURL)
+	if ferr != nil {
+		return "", lat, ferr
+	}
+	if code != 200 {
+		return "", lat, fmt.Errorf("HTTP %d", code)
+	}
+	s := strings.TrimSpace(body)
+	if idx := strings.IndexAny(s, "\r\n "); idx > 0 {
+		s = s[:idx]
+	}
+	if parsed := net.ParseIP(s); parsed != nil {
+		return parsed.String(), lat, nil
+	}
+	return "", lat, fmt.Errorf("无效 IP 响应")
+}
+
+func sameIPv6Prefix48(a, b string) bool {
+	pa := net.ParseIP(strings.TrimSpace(a))
+	pb := net.ParseIP(strings.TrimSpace(b))
+	if pa == nil || pb == nil || pa.To4() != nil || pb.To4() != nil {
+		return false
+	}
+	p16a := pa.To16()
+	p16b := pb.To16()
+	if len(p16a) != 16 || len(p16b) != 16 {
+		return false
+	}
+	for i := 0; i < 6; i++ {
+		if p16a[i] != p16b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func handleDiagEgressLens(w http.ResponseWriter, r *http.Request) {
+	proxyCli := newRadarHTTPClient(true, 6*time.Second)
+	directV4Cli := newStackHTTPClient("tcp4", false, 5*time.Second)
+	directV6Cli := newStackHTTPClient("tcp6", false, 5*time.Second)
+
+	type probeTask struct {
+		id       string
+		name     string
+		category string
+		stack    string
+		run      func() lensProbeItem
+	}
+
+	cfTraceTask := func(id, name, category, targetURL string) probeTask {
+		return probeTask{
+			id: id, name: name, category: category, stack: "auto",
+			run: func() lensProbeItem {
+				it := lensProbeItem{ID: id, Name: name, Category: category, Stack: "v4"}
+				code, _, body, ms, err := fetchWithUA(proxyCli, targetURL)
+				it.LatencyMs = ms
+				if err != nil {
+					it.Error = err.Error()
+					return it
+				}
+				if code != 200 {
+					it.Error = fmt.Sprintf("HTTP %d", code)
+					return it
+				}
+				kv := parseCFTrace(body)
+				it.IP = strings.TrimSpace(kv["ip"])
+				it.Loc = strings.TrimSpace(kv["loc"])
+				it.Colo = strings.TrimSpace(kv["colo"])
+				if p := net.ParseIP(it.IP); p != nil && p.To4() == nil {
+					it.Stack = "v6"
+				}
+				it.OK = it.IP != ""
+				return it
+			},
+		}
+	}
+
+	tasks := []probeTask{
+		// 1. 双栈单栈探测（国内直连 v4/v6 + 境外代理 v4/v6）
+		{
+			id: "ds_cn_v4", name: "国内直连 IPv4", category: "dualstack", stack: "v4",
+			run: func() lensProbeItem {
+				it := lensProbeItem{ID: "ds_cn_v4", Name: "国内直连 IPv4", Category: "dualstack", Stack: "v4", Loc: "CN"}
+				code, _, body, ms, err := fetchWithUA(directV4Cli, "https://myip.ipip.net/json")
+				it.LatencyMs = ms
+				if err == nil && code == 200 {
+					var j struct {
+						Data struct {
+							IP string `json:"ip"`
+						} `json:"data"`
+					}
+					if json.Unmarshal([]byte(body), &j) == nil && net.ParseIP(strings.TrimSpace(j.Data.IP)) != nil {
+						it.IP = strings.TrimSpace(j.Data.IP)
+						it.OK = true
+						return it
+					}
+				}
+				for _, u := range []string{"https://4.ipw.cn", "https://api-ipv4.ip.sb/ip"} {
+					ip, ms2, err2 := probePlainIP(directV4Cli, u)
+					if ms2 > 0 {
+						it.LatencyMs = ms2
+					}
+					if err2 == nil && ip != "" {
+						it.IP = ip
+						it.OK = true
+						it.Error = ""
+						return it
+					}
+					if err2 != nil {
+						it.Error = err2.Error()
+					}
+				}
+				return it
+			},
+		},
+		{
+			id: "ds_cn_v6", name: "国内直连 IPv6", category: "dualstack", stack: "v6",
+			run: func() lensProbeItem {
+				it := lensProbeItem{ID: "ds_cn_v6", Name: "国内直连 IPv6", Category: "dualstack", Stack: "v6", Loc: "CN"}
+				for _, u := range []string{"https://6.ipw.cn", "https://speed.neu6.edu.cn/getIP.php"} {
+					ip, ms, err := probePlainIP(directV6Cli, u)
+					it.LatencyMs = ms
+					if err == nil && ip != "" {
+						it.IP = ip
+						it.OK = true
+						it.Error = ""
+						return it
+					}
+					if err != nil {
+						it.Error = err.Error()
+					}
+				}
+				return it
+			},
+		},
+		{
+			id: "ds_proxy_v4", name: "境外代理 IPv4", category: "dualstack", stack: "v4",
+			run: func() lensProbeItem {
+				it := lensProbeItem{ID: "ds_proxy_v4", Name: "境外代理 IPv4", Category: "dualstack", Stack: "v4"}
+				code, _, body, ms, err := fetchWithUA(proxyCli, "https://1.1.1.1/cdn-cgi/trace")
+				it.LatencyMs = ms
+				if err == nil && code == 200 {
+					kv := parseCFTrace(body)
+					if ip := strings.TrimSpace(kv["ip"]); ip != "" {
+						it.IP = ip
+						it.Loc = kv["loc"]
+						it.Colo = kv["colo"]
+						it.OK = true
+						return it
+					}
+				}
+				ip, ms2, err2 := probePlainIP(proxyCli, "https://api-ipv4.ip.sb/ip")
+				if ms2 > 0 {
+					it.LatencyMs = ms2
+				}
+				if err2 == nil && ip != "" {
+					it.IP = ip
+					it.OK = true
+					return it
+				}
+				if err != nil {
+					it.Error = err.Error()
+				} else if err2 != nil {
+					it.Error = err2.Error()
+				}
+				return it
+			},
+		},
+		{
+			id: "ds_proxy_v6", name: "境外代理 IPv6", category: "dualstack", stack: "v6",
+			run: func() lensProbeItem {
+				it := lensProbeItem{ID: "ds_proxy_v6", Name: "境外代理 IPv6", Category: "dualstack", Stack: "v6"}
+				for _, u := range []string{"https://api-ipv6.ip.sb/ip", "https://v6.ident.me"} {
+					ip, ms, err := probePlainIP(proxyCli, u)
+					it.LatencyMs = ms
+					if err == nil && ip != "" {
+						it.IP = ip
+						it.OK = true
+						it.Error = ""
+						return it
+					}
+					if err != nil {
+						it.Error = err.Error()
+					}
+				}
+				return it
+			},
+		},
+		// 2. 多业务真实出口照妖镜（各站点原生 /cdn-cgi/trace）
+		cfTraceTask("ai_chatgpt", "ChatGPT", "ai", "https://chatgpt.com/cdn-cgi/trace"),
+		cfTraceTask("ai_openai", "OpenAI API", "ai", "https://api.openai.com/cdn-cgi/trace"),
+		cfTraceTask("ai_claude", "Claude", "ai", "https://claude.ai/cdn-cgi/trace"),
+		cfTraceTask("ai_perplexity", "Perplexity", "ai", "https://www.perplexity.ai/cdn-cgi/trace"),
+		cfTraceTask("site_cf", "Cloudflare", "proxy", "https://www.cloudflare.com/cdn-cgi/trace"),
+		cfTraceTask("site_gitlab", "GitLab", "proxy", "https://gitlab.com/cdn-cgi/trace"),
+		cfTraceTask("site_discord", "Discord", "proxy", "https://discord.com/cdn-cgi/trace"),
+		cfTraceTask("site_notion", "Notion", "proxy", "https://www.notion.so/cdn-cgi/trace"),
+	}
+
+	probes := make([]lensProbeItem, len(tasks))
+	var wg sync.WaitGroup
+	for i, tk := range tasks {
+		i, tk := i, tk
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			probes[i] = tk.run()
+		}()
+	}
+	wg.Wait()
+
+	// Build dual-stack summary
+	ds := dualStackSummary{}
+	for _, p := range probes {
+		switch p.ID {
+		case "ds_cn_v4":
+			ds.CNv4OK, ds.CNv4IP, ds.CNv4Ms = p.OK, p.IP, p.LatencyMs
+		case "ds_cn_v6":
+			ds.CNv6OK, ds.CNv6IP, ds.CNv6Ms = p.OK, p.IP, p.LatencyMs
+		case "ds_proxy_v4":
+			ds.ProxyV4OK, ds.ProxyV4IP, ds.ProxyV4Ms = p.OK, p.IP, p.LatencyMs
+		case "ds_proxy_v6":
+			ds.ProxyV6OK, ds.ProxyV6IP, ds.ProxyV6Ms = p.OK, p.IP, p.LatencyMs
+		}
+	}
+	if ds.CNv6OK && ds.ProxyV6OK && (ds.CNv6IP == ds.ProxyV6IP || sameIPv6Prefix48(ds.CNv6IP, ds.ProxyV6IP)) {
+		ds.IPv6Leak = true
+	}
+	score := 0
+	if ds.CNv4OK {
+		score += 3
+	}
+	if ds.ProxyV4OK {
+		score += 3
+	}
+	if ds.CNv6OK {
+		score += 2
+	}
+	if ds.ProxyV6OK && !ds.IPv6Leak {
+		score += 2
+	}
+	ds.Score = score
+	switch {
+	case ds.IPv6Leak:
+		ds.Summary = "检测到境外 IPv6 与国内宽带同前缀（存在 IPv6 直出泄漏风险）"
+	case ds.CNv4OK && ds.CNv6OK && ds.ProxyV4OK && ds.ProxyV6OK:
+		ds.Summary = "国内外 IPv4 + IPv6 全双栈就绪，0 泄漏"
+	case ds.CNv4OK && ds.CNv6OK && ds.ProxyV4OK:
+		ds.Summary = "国内双栈 + 境外 IPv4 稳定代理（境外未开启或节点无 IPv6）"
+	case ds.CNv4OK && ds.ProxyV4OK:
+		ds.Summary = "IPv4 分流正常（未检测到 IPv6 连通）"
+	default:
+		ds.Summary = "部分链路探测超时，请检查上游网络或节点状态"
+	}
+
+	// Group probes by exit IP (EgressLens style)
+	type accGroup struct {
+		grp      lensExitGroup
+		sumMs    int64
+		cnt      int64
+		hasAI    bool
+		hasProxy bool
+	}
+	groupMap := map[string]*accGroup{}
+	var groupOrder []string
+
+	for _, p := range probes {
+		if !p.OK || p.IP == "" {
+			continue
+		}
+		kind := "proxy"
+		if p.ID == "ds_cn_v4" || p.ID == "ds_cn_v6" || isChinaOrPrivateIP(p.IP) {
+			kind = "direct"
+		}
+		key := kind + "|" + p.IP
+		ag, exists := groupMap[key]
+		if !exists {
+			st := "v4"
+			if parsed := net.ParseIP(p.IP); parsed != nil && parsed.To4() == nil {
+				st = "v6"
+			}
+			ag = &accGroup{
+				grp: lensExitGroup{
+					Key:   key,
+					Kind:  kind,
+					IP:    p.IP,
+					Stack: st,
+					Loc:   p.Loc,
+					Colo:  p.Colo,
+				},
+			}
+			groupMap[key] = ag
+			groupOrder = append(groupOrder, key)
+		}
+		if ag.grp.Loc == "" && p.Loc != "" {
+			ag.grp.Loc = p.Loc
+		}
+		if ag.grp.Colo == "" && p.Colo != "" {
+			ag.grp.Colo = p.Colo
+		}
+		ag.grp.Services = append(ag.grp.Services, p.Name)
+		ag.grp.ServiceIDs = append(ag.grp.ServiceIDs, p.ID)
+		ag.sumMs += p.LatencyMs
+		ag.cnt++
+		if p.Category == "ai" {
+			ag.hasAI = true
+		}
+		if p.Category == "proxy" {
+			ag.hasProxy = true
+		}
+	}
+
+	var groups []lensExitGroup
+	var proxyIPs []string
+	proxyIdx := 0
+	directIdx := 0
+	// Sort: direct first, then proxy groups with more services first
+	sort.SliceStable(groupOrder, func(i, j int) bool {
+		a, b := groupMap[groupOrder[i]], groupMap[groupOrder[j]]
+		if a.grp.Kind != b.grp.Kind {
+			return a.grp.Kind == "direct"
+		}
+		return len(a.grp.Services) > len(b.grp.Services)
+	})
+	for _, k := range groupOrder {
+		ag := groupMap[k]
+		if ag.cnt > 0 {
+			ag.grp.AvgMs = ag.sumMs / ag.cnt
+		}
+		if ag.grp.Kind == "direct" {
+			directIdx++
+			if directIdx == 1 {
+				ag.grp.Label = "国内直连出口"
+			} else {
+				ag.grp.Label = fmt.Sprintf("国内直连出口 %d", directIdx)
+			}
+		} else {
+			proxyIdx++
+			if ag.hasAI && !ag.hasProxy {
+				ag.grp.Label = fmt.Sprintf("AI 专属代理出口 %d", proxyIdx)
+			} else if ag.hasAI && ag.hasProxy {
+				ag.grp.Label = fmt.Sprintf("主力代理出口 %d", proxyIdx)
+			} else {
+				ag.grp.Label = fmt.Sprintf("代理出口 %d", proxyIdx)
+			}
+			// Collect unique proxy IPs for IP Quality check
+			proxyIPs = append(proxyIPs, ag.grp.IP)
+		}
+		groups = append(groups, ag.grp)
+	}
+
+	// Cross-probe findings
+	var findings []string
+	if proxyIdx >= 2 {
+		findings = append(findings, fmt.Sprintf("检测到精准分流隔离：境外流量分布在 %d 条独立代理出口，AI 与常规流量互不干扰", proxyIdx))
+	} else if proxyIdx == 1 {
+		findings = append(findings, "所有境外测试服务当前汇聚在 1 条代理出口")
+	}
+	if ds.IPv6Leak {
+		findings = append(findings, "⚠️ 警告：境外 IPv6 探测返回了国内宽带前缀，存在 IPv6 绕过代理泄漏")
+	} else if ds.ProxyV6OK && ds.CNv6OK {
+		findings = append(findings, "✅ 国内外 IPv6 双栈分流独立，无 IPv6 泄漏")
+	}
+
+	writeJSON(w, 200, map[string]any{
+		"ok":          true,
+		"probes":      probes,
+		"groups":      groups,
+		"dual_stack":  ds,
+		"proxy_ips":   proxyIPs,
+		"findings":    findings,
+		"checked_at":  time.Now().Format("15:04:05"),
+	})
+}
+
+// ============================================================================
+// 免 Key IP 纯净度与原生评分（参考 1ms.dog/ip-quality-test）
+// ============================================================================
+
+type ipQualityDeduction struct {
+	Reason string `json:"reason"`
+	Points int    `json:"points"`
+}
+
+type ipQualityReport struct {
+	IP          string               `json:"ip"`
+	OK          bool                 `json:"ok"`
+	Score       int                  `json:"score"`       // 0-100
+	Grade       string               `json:"grade"`       // A+ / A / B / C / D / F
+	IPType      string               `json:"ip_type"`     // 住宅/家宽 | 机房/数据中心 | CDN/边缘
+	OriginType  string               `json:"origin_type"` // 原生 IP | 广播 IP | 未知
+	GeoCountry  string               `json:"geo_country"`
+	GeoCity     string               `json:"geo_city"`
+	RDAPCountry string               `json:"rdap_country"`
+	RDAPName    string               `json:"rdap_name,omitempty"`
+	ASN         string               `json:"asn"`
+	Org         string               `json:"org"`
+	ISP         string               `json:"isp"`
+	OpenPorts   []int                `json:"open_ports"`
+	ShodanTags  []string             `json:"shodan_tags"`
+	DNSBLHits   []string             `json:"dnsbl_hits"`
+	Deductions  []ipQualityDeduction `json:"deductions"`
+	Verdict     string               `json:"verdict"`
+	SourcesOK   int                  `json:"sources_ok"`
+	Cached      bool                 `json:"cached,omitempty"`
+	Error       string               `json:"error,omitempty"`
+}
+
+type ipQualityCacheEntry struct {
+	report ipQualityReport
+	at     time.Time
+}
+
+var (
+	ipQualityMu    sync.RWMutex
+	ipQualityCache = map[string]ipQualityCacheEntry{}
+)
+
+var datacenterKeywords = []string{
+	"amazon", "aws", "google", "microsoft", "azure", "digitalocean", "vultr", "choopa",
+	"linode", "akamai", "oracle", "ovh", "hetzner", "alibaba", "aliyun", "tencent",
+	"huawei cloud", "datacamp", "leaseweb", "contabo", "m247", "hostinger", "racknerd",
+	"colocrossing", "quadranet", "cogent", "zenlayer", "gcore", "scaleway", "kamatera",
+	"bandwagon", "it7", "dmit", "misaka", "clawcloud", "hosthatch", "buyvm", "frantech",
+	"server", "hosting", "cloud", "vps", "datacenter", "data center", "idc", "dedicated",
+}
+
+var cdnKeywords = []string{"cloudflare", "fastly", "cloudfront", "edgecast", "sucuri"}
+
+func classifyIPOrg(org, isp string) string {
+	s := strings.ToLower(org + " " + isp)
+	if strings.TrimSpace(s) == "" {
+		return "未知"
+	}
+	for _, kw := range cdnKeywords {
+		if strings.Contains(s, kw) {
+			return "CDN/边缘"
+		}
+	}
+	for _, kw := range datacenterKeywords {
+		if strings.Contains(s, kw) {
+			return "机房/数据中心"
+		}
+	}
+	return "住宅/运营商"
+}
+
+func reverseIPv4(ip string) string {
+	p := net.ParseIP(ip).To4()
+	if p == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d.%d.%d.%d", p[3], p[2], p[1], p[0])
+}
+
+func checkDNSBL(ip string) []string {
+	rev := reverseIPv4(ip)
+	if rev == "" {
+		return nil
+	}
+	zones := []struct {
+		name string
+		zone string
+	}{
+		{"SpamCop", "bl.spamcop.net"},
+		{"Barracuda", "b.barracudacentral.org"},
+		{"DroneBL", "dnsbl.dronebl.org"},
+	}
+	var mu sync.Mutex
+	var hits []string
+	var wg sync.WaitGroup
+	for _, z := range zones {
+		z := z
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 2200*time.Millisecond)
+			defer cancel()
+			addrs, err := net.DefaultResolver.LookupHost(ctx, rev+"."+z.zone)
+			if err == nil && len(addrs) > 0 {
+				for _, a := range addrs {
+					if strings.HasPrefix(a, "127.0.0.") && a != "127.0.0.1" {
+						mu.Lock()
+						hits = append(hits, z.name)
+						mu.Unlock()
+						break
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	sort.Strings(hits)
+	return hits
+}
+
+func inspectSingleIPQuality(ipStr string) ipQualityReport {
+	ipStr = strings.TrimSpace(ipStr)
+	parsed := net.ParseIP(ipStr)
+	if parsed == nil {
+		return ipQualityReport{IP: ipStr, OK: false, Error: "无效 IP 地址"}
+	}
+	normIP := parsed.String()
+
+	ipQualityMu.RLock()
+	if ent, ok := ipQualityCache[normIP]; ok && time.Since(ent.at) < 5*time.Minute {
+		rep := ent.report
+		rep.Cached = true
+		ipQualityMu.RUnlock()
+		return rep
+	}
+	ipQualityMu.RUnlock()
+
+	cli := newRadarHTTPClient(true, 6*time.Second)
+	directCli := newRadarHTTPClient(false, 6*time.Second)
+	fetchJSON := func(targetURL string, dst any) bool {
+		for _, c := range []*http.Client{cli, directCli} {
+			req, err := http.NewRequest("GET", targetURL, nil)
+			if err != nil {
+				continue
+			}
+			req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; mam-gateway/1.0)")
+			req.Header.Set("Accept", "application/json")
+			resp, err := c.Do(req)
+			if err != nil {
+				continue
+			}
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+			_ = resp.Body.Close()
+			if resp.StatusCode == 200 && json.Unmarshal(body, dst) == nil {
+				return true
+			}
+		}
+		return false
+	}
+
+	rep := ipQualityReport{
+		IP:         normIP,
+		OpenPorts:  []int{},
+		ShodanTags: []string{},
+		DNSBLHits:  []string{},
+		Deductions: []ipQualityDeduction{},
+	}
+
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+
+	// Source 1: ipwho.is (Geo + ASN + ISP)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var j struct {
+			Success     bool   `json:"success"`
+			CountryCode string `json:"country_code"`
+			City        string `json:"city"`
+			Connection  struct {
+				ASN int    `json:"asn"`
+				Org string `json:"org"`
+				ISP string `json:"isp"`
+			} `json:"connection"`
+		}
+		if fetchJSON("https://ipwho.is/"+url.PathEscape(normIP), &j) && j.Success {
+			mu.Lock()
+			rep.GeoCountry = strings.ToUpper(strings.TrimSpace(j.CountryCode))
+			rep.GeoCity = strings.TrimSpace(j.City)
+			if j.Connection.ASN > 0 {
+				rep.ASN = fmt.Sprintf("AS%d", j.Connection.ASN)
+			}
+			rep.Org = strings.TrimSpace(j.Connection.Org)
+			rep.ISP = strings.TrimSpace(j.Connection.ISP)
+			rep.SourcesOK++
+			mu.Unlock()
+		}
+	}()
+
+	// Source 2: RDAP official registry (Native vs Broadcast IP)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var j struct {
+			Country string `json:"country"`
+			Name    string `json:"name"`
+		}
+		if fetchJSON("https://rdap.arin.net/registry/ip/"+url.PathEscape(normIP), &j) && (j.Country != "" || j.Name != "") {
+			mu.Lock()
+			rep.RDAPCountry = strings.ToUpper(strings.TrimSpace(j.Country))
+			rep.RDAPName = strings.TrimSpace(j.Name)
+			rep.SourcesOK++
+			mu.Unlock()
+		}
+	}()
+
+	// Source 3: Shodan InternetDB (IPv4 only, free no-key open ports & vpn/proxy/tor tags)
+	if parsed.To4() != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var j struct {
+				Ports []int    `json:"ports"`
+				Tags  []string `json:"tags"`
+			}
+			if fetchJSON("https://internetdb.shodan.io/"+url.PathEscape(normIP), &j) {
+				mu.Lock()
+				if len(j.Ports) > 0 {
+					rep.OpenPorts = j.Ports
+				}
+				if len(j.Tags) > 0 {
+					rep.ShodanTags = j.Tags
+				}
+				rep.SourcesOK++
+				mu.Unlock()
+			}
+		}()
+
+		// Source 4: DNSBL
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			hits := checkDNSBL(normIP)
+			mu.Lock()
+			if len(hits) > 0 {
+				rep.DNSBLHits = hits
+			}
+			rep.SourcesOK++
+			mu.Unlock()
+		}()
+	}
+
+	wg.Wait()
+
+	// Fallback geo via ip.sb if ipwho.is failed
+	if rep.GeoCountry == "" {
+		var j struct {
+			CountryCode  string `json:"country_code"`
+			City         string `json:"city"`
+			ASN          int    `json:"asn"`
+			Organization string `json:"organization"`
+			ISP          string `json:"isp"`
+		}
+		if fetchJSON("https://api.ip.sb/geoip/"+url.PathEscape(normIP), &j) && j.CountryCode != "" {
+			rep.GeoCountry = strings.ToUpper(strings.TrimSpace(j.CountryCode))
+			rep.GeoCity = strings.TrimSpace(j.City)
+			if j.ASN > 0 {
+				rep.ASN = fmt.Sprintf("AS%d", j.ASN)
+			}
+			rep.Org = strings.TrimSpace(j.Organization)
+			rep.ISP = strings.TrimSpace(j.ISP)
+			rep.SourcesOK++
+		}
+	}
+
+	rep.OK = rep.SourcesOK > 0
+	if !rep.OK {
+		rep.Error = "情报源请求超时"
+		return rep
+	}
+
+	// Classify IP Type & Native/Broadcast
+	rep.IPType = classifyIPOrg(rep.Org, rep.ISP)
+	if rep.RDAPCountry != "" && rep.GeoCountry != "" {
+		if rep.RDAPCountry == rep.GeoCountry || (rep.RDAPCountry == "EU" && rep.GeoCountry != "US" && rep.GeoCountry != "CN") {
+			rep.OriginType = "原生 IP (Native)"
+		} else {
+			rep.OriginType = fmt.Sprintf("广播 IP (%s→%s)", rep.RDAPCountry, rep.GeoCountry)
+		}
+	} else {
+		rep.OriginType = "未知"
+	}
+
+	// Score calculation (100 base, transparent deductions inspired by 1ms.dog/ip-quality-test)
+	score := 100
+	deduct := func(reason string, pts int) {
+		if pts <= 0 {
+			return
+		}
+		score -= pts
+		rep.Deductions = append(rep.Deductions, ipQualityDeduction{Reason: reason, Points: pts})
+	}
+
+	if rep.IPType == "机房/数据中心" {
+		deduct("数据中心/机房段 ASN", 15)
+	}
+	if strings.HasPrefix(rep.OriginType, "广播 IP") {
+		deduct("广播 IP（注册国与实际落点不同）", 5)
+	}
+
+	tagSet := map[string]bool{}
+	for _, t := range rep.ShodanTags {
+		tagSet[strings.ToLower(strings.TrimSpace(t))] = true
+	}
+	if tagSet["tor"] {
+		deduct("Shodan 标记 Tor 出口节点", 60)
+	}
+	if tagSet["proxy"] {
+		deduct("Shodan 标记公开代理 (proxy)", 20)
+	}
+	if tagSet["vpn"] {
+		deduct("Shodan 标记 VPN 节点", 10)
+	}
+	if tagSet["compromised"] {
+		deduct("Shodan 标记存在失陷/滥用记录", 25)
+	}
+	if len(rep.DNSBLHits) > 0 {
+		pts := len(rep.DNSBLHits) * 12
+		if pts > 30 {
+			pts = 30
+		}
+		deduct("命中公共黑名单: "+strings.Join(rep.DNSBLHits, ", "), pts)
+	}
+	if len(rep.OpenPorts) >= 12 {
+		deduct(fmt.Sprintf("公网暴露端口偏多 (%d 个)", len(rep.OpenPorts)), 5)
+	}
+
+	if score < 0 {
+		score = 0
+	}
+	rep.Score = score
+
+	switch {
+	case score >= 90 && len(rep.DNSBLHits) == 0:
+		rep.Grade = "A+"
+		rep.Verdict = "极纯净 · AI / 流媒体 / 支付与防验证码均表现优秀"
+	case score >= 80 && len(rep.DNSBLHits) == 0:
+		rep.Grade = "A"
+		rep.Verdict = "非常干净 · 日常 AI 与主流流媒体稳定，极少弹盾"
+	case score >= 70:
+		rep.Grade = "B"
+		rep.Verdict = "良好（典型干净机房 IP）· 适合主力代理与 AI/流媒体"
+	case score >= 50:
+		rep.Grade = "C"
+		rep.Verdict = "一般 · 个别敏感风控站或注册流程可能触发验证码"
+	case score >= 30:
+		rep.Grade = "D"
+		rep.Verdict = "风险偏高 · 易触发 Cloudflare 弹盾或 AI 降智"
+	default:
+		rep.Grade = "F"
+		rep.Verdict = "高风险污染 IP · 建议更换出口节点"
+	}
+
+	ipQualityMu.Lock()
+	ipQualityCache[normIP] = ipQualityCacheEntry{report: rep, at: time.Now()}
+	ipQualityMu.Unlock()
+	return rep
+}
+
+func handleDiagIPQuality(w http.ResponseWriter, r *http.Request) {
+	raw := strings.TrimSpace(r.URL.Query().Get("ips"))
+	if raw == "" {
+		raw = strings.TrimSpace(r.URL.Query().Get("ip"))
+	}
+	var ips []string
+	seen := map[string]bool{}
+	for _, p := range strings.Split(raw, ",") {
+		s := strings.TrimSpace(p)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		ips = append(ips, s)
+		if len(ips) >= 6 {
+			break
+		}
+	}
+	if len(ips) == 0 {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "ips parameter required"})
+		return
+	}
+	out := make([]ipQualityReport, len(ips))
+	var wg sync.WaitGroup
+	for i, ip := range ips {
+		i, ip := i, ip
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out[i] = inspectSingleIPQuality(ip)
+		}()
+	}
+	wg.Wait()
+	writeJSON(w, 200, map[string]any{
+		"ok":         true,
+		"items":      out,
+		"checked_at": time.Now().Format("15:04:05"),
+	})
+}

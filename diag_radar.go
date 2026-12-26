@@ -476,6 +476,20 @@ func handleDiagUnlock(w http.ResponseWriter, r *http.Request) {
 					res.Detail = fmt.Sprintf("出口 %s 不支持 OpenAI", res.Region)
 					return res
 				}
+				// Verify against OpenAI official compliance endpoint (inspired by 1ms.dog/unlock-check)
+				if c2, _, b2, _, e2 := fetchWithUA(proxyCli, "https://api.openai.com/compliance/cookie_requirements"); e2 == nil {
+					low := strings.ToLower(b2)
+					if c2 == 403 || strings.Contains(low, "unsupported_country") || strings.Contains(low, "not available in your country") {
+						res.Status = "blocked"
+						res.Detail = fmt.Sprintf("OpenAI 官方合规 API 拒绝 (%s)", res.Region)
+						return res
+					}
+					if c2 == 200 {
+						res.Status = "unlocked"
+						res.Detail = "OpenAI 官方合规 API + CF 地区双重通过"
+						return res
+					}
+				}
 				res.Status = "unlocked"
 				res.Detail = "OpenAI 地区支持"
 				return res

@@ -1340,6 +1340,8 @@ func main() {
 	mux.HandleFunc("/api/mam/mcp/config", handleMCPConfigAPI)
 	mux.HandleFunc("/mcp", handleMCPEndpoint)
 	mux.HandleFunc("/api/mam/diag/egress", handleDiagEgress)
+	mux.HandleFunc("/api/mam/diag/egress-lens", handleDiagEgressLens)
+	mux.HandleFunc("/api/mam/diag/ip-quality", handleDiagIPQuality)
 	mux.HandleFunc("/api/mam/diag/unlock", handleDiagUnlock)
 	mux.HandleFunc("/api/mam/diag/inspect", handleDiagInspect)
 	mux.HandleFunc("/api/mam/snapshots", handleSnapshots)

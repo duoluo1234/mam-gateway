@@ -6342,7 +6342,38 @@
         '.rd-track-fill{height:100%;border-radius:999px;width:0%;transition:width .35s ease}' +
         '.rd-track-dot{position:absolute;top:50%;width:7px;height:7px;border-radius:50%;transform:translate(-50%,-50%);transition:left .35s ease;opacity:0}' +
         '.rd-mx-ms{text-align:right;font-size:11.5px;font-weight:700;white-space:nowrap}' +
-        '.rd-mx-rt{justify-self:end;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;padding:1px 7px}';
+        '.rd-mx-rt{justify-self:end;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;padding:1px 7px}' +
+        /* Radar 2.0: Network X-Ray, EgressLens, Dual-Stack IPv6, IP Quality */
+        '.rd-xray{display:grid;grid-template-columns:132px minmax(0,1fr);gap:14px;align-items:center;padding:12px 14px;border-radius:14px;border:1px solid rgba(56,189,248,.24);background:linear-gradient(135deg,rgba(14,165,233,.10),rgba(99,102,241,.08) 55%,rgba(15,23,42,.42));margin-top:10px}' +
+        '@media(max-width:720px){.rd-xray{grid-template-columns:1fr}}' +
+        '.rd-xray-badge{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:10px 8px;border-radius:12px;background:rgba(15,23,42,.55);border:1px solid rgba(148,163,184,.18);text-align:center}' +
+        '.rd-xray-grade{font-size:32px;font-weight:900;line-height:1;letter-spacing:-1px}' +
+        '.rd-xray-score{font-size:11px;color:var(--w-muted);margin-top:4px}' +
+        '.rd-xray-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:8px}' +
+        '@media(max-width:860px){.rd-xray-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}' +
+        '.rd-xray-kpi{padding:7px 10px;border-radius:10px;background:rgba(15,23,42,.42);border:1px solid rgba(148,163,184,.14);min-width:0}' +
+        '.rd-xray-kpi-l{font-size:10.5px;color:var(--w-muted)}' +
+        '.rd-xray-kpi-v{font-size:13.5px;font-weight:800;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+        '.rd-xray-findings{display:flex;flex-wrap:wrap;gap:6px}' +
+        '.rd-xray-chip{font-size:11px;padding:3px 9px;border-radius:999px;background:rgba(15,23,42,.55);border:1px solid rgba(148,163,184,.2);color:var(--w-text)}' +
+        '.rd-lens-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:8px}' +
+        '.rd-lens-card{position:relative;overflow:hidden;padding:11px 13px;border-radius:12px;border:1px solid rgba(148,163,184,.18);background:rgba(15,23,42,.4);display:flex;flex-direction:column;gap:7px;min-width:0}' +
+        '.rd-lens-card.is-direct::before{content:"";position:absolute;inset:0 0 auto 0;height:2px;background:linear-gradient(90deg,#22d3ee,#34d399)}' +
+        '.rd-lens-card.is-proxy::before{content:"";position:absolute;inset:0 0 auto 0;height:2px;background:linear-gradient(90deg,#60a5fa,#a855f7)}' +
+        '.rd-lens-tags{display:flex;flex-wrap:wrap;gap:5px}' +
+        '.rd-lens-tag{font-size:10.5px;padding:2px 7px;border-radius:6px;background:rgba(59,130,246,.14);border:1px solid rgba(96,165,250,.28);color:#bfdbfe;white-space:nowrap}' +
+        '.rd-lens-card.is-direct .rd-lens-tag{background:rgba(16,185,129,.13);border-color:rgba(52,211,153,.28);color:#a7f3d0}' +
+        '.rd-ds-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:8px}' +
+        '@media(max-width:960px){.rd-ds-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}' +
+        '.rd-ds-card{padding:9px 11px;border-radius:10px;border:1px solid rgba(148,163,184,.16);background:rgba(15,23,42,.36);display:flex;flex-direction:column;gap:4px;min-width:0}' +
+        '.rd-ipq-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:10px;margin-top:8px}' +
+        '.rd-ipq-card{padding:12px 14px;border-radius:12px;border:1px solid rgba(148,163,184,.18);background:rgba(15,23,42,.4);display:flex;flex-direction:column;gap:8px;min-width:0}' +
+        '.rd-ipq-top{display:flex;align-items:center;justify-content:space-between;gap:10px}' +
+        '.rd-ipq-scorebox{display:flex;align-items:baseline;gap:6px;flex:none}' +
+        '.rd-ipq-grade{font-size:22px;font-weight:900;line-height:1}' +
+        '.rd-ipq-meta{display:flex;flex-wrap:wrap;gap:5px;font-size:10.5px}' +
+        '.rd-ipq-ded{font-size:11px;color:#fca5a5;background:rgba(239,68,68,.10);border:1px solid rgba(248,113,113,.22);border-radius:8px;padding:6px 9px;display:flex;flex-direction:column;gap:3px}' +
+        '.rd-adv-bar{margin-top:8px;padding:8px 11px;border-radius:10px;background:rgba(251,191,36,.09);border:1px solid rgba(251,191,36,.25);font-size:11.5px;color:#fde68a;display:flex;flex-direction:column;gap:4px}';
       document.head.appendChild(stEl);
     }
 
@@ -6352,11 +6383,38 @@
           '<div class="wis-card-hd" style="margin-bottom:2px">' +
             '<div style="display:flex;align-items:center;gap:10px">' +
               '<span class="rd-pulse"></span>' +
-              '<div><div class="wis-card-t" style="font-size:15px">📡 分流雷达 · 全链路出口与解锁体检</div><div class="wis-muted" style="font-size:11.5px">ROS 多线直连实锤 · AI/流媒体 Go 后端真解锁 · 浏览器端到端延迟与上帝视角路由</div></div>' +
+              '<div><div class="wis-card-t" style="font-size:15px">📡 分流雷达 2.0 · 全链路出口、纯净度与解锁 X 光体检</div><div class="wis-muted" style="font-size:11.5px">Network X-Ray 综合评级 · EgressLens 出口照妖镜 · IPv4/IPv6 双栈核验 · 免 Key IP 纯净度 · 端到端上帝视角</div></div>' +
             '</div>' +
             '<button type="button" class="wis-btn sm pri" id="radar-run-all">⚡ 一键全量体检</button>' +
           '</div>' +
+          '<div id="radar-xray" class="rd-xray">' +
+            '<div class="rd-xray-badge"><div class="rd-xray-grade wis-mono" id="rd-xray-grade" style="color:var(--w-acc)">--</div><div class="rd-xray-score wis-mono" id="rd-xray-score">体检汇总中…</div></div>' +
+            '<div style="min-width:0">' +
+              '<div class="rd-xray-kpis">' +
+                '<div class="rd-xray-kpi"><div class="rd-xray-kpi-l">IP 纯净度均分</div><div class="rd-xray-kpi-v wis-mono" id="rd-xk-ipq">--</div></div>' +
+                '<div class="rd-xray-kpi"><div class="rd-xray-kpi-l">AI / 流媒体解锁</div><div class="rd-xray-kpi-v wis-mono" id="rd-xk-unlock">--</div></div>' +
+                '<div class="rd-xray-kpi"><div class="rd-xray-kpi-l">IPv4/IPv6 双栈</div><div class="rd-xray-kpi-v wis-mono" id="rd-xk-ds">--</div></div>' +
+                '<div class="rd-xray-kpi"><div class="rd-xray-kpi-l">分流精准 / 延迟</div><div class="rd-xray-kpi-v wis-mono" id="rd-xk-route">--</div></div>' +
+              '</div>' +
+              '<div class="rd-xray-findings" id="rd-xray-findings"><span class="rd-xray-chip">正在并发采集全链路体检指标…</span></div>' +
+            '</div>' +
+          '</div>' +
           '<div id="radar-egress" class="rd-eg-grid"><div class="wis-muted" style="grid-column:1/-1;font-size:12px">并发探测多出口中…</div></div>' +
+        '</div>' +
+        '<div class="wis-card">' +
+          '<div class="wis-card-hd" style="margin-bottom:4px">' +
+            '<div><div class="wis-card-t">🔍 出口照妖镜 (EgressLens) &amp; IPv4/IPv6 双栈核验</div><div class="wis-muted" style="font-size:11.5px">并发探测 12 路业务与单栈接口，按真实出口 IP 自动归组，一眼看穿 AI 独立分流与 IPv6 泄漏</div></div>' +
+            '<div style="display:flex;align-items:center;gap:8px"><span class="wis-pill wis-mono" id="radar-lens-ts" style="font-size:11px">--</span><button type="button" class="wis-btn sm" id="radar-lens-btn">↻ 重测出口</button></div>' +
+          '</div>' +
+          '<div id="radar-dualstack"></div>' +
+          '<div id="radar-lens" class="rd-lens-grid"><div class="wis-muted" style="font-size:12px">并发探测多业务真实出口中…</div></div>' +
+        '</div>' +
+        '<div class="wis-card">' +
+          '<div class="wis-card-hd" style="margin-bottom:4px;flex-wrap:wrap;gap:8px">' +
+            '<div><div class="wis-card-t">🛡️ 出口 IP 纯净度与原生体检 (免 Key 多源评分)</div><div class="wis-muted" style="font-size:11.5px">综合 RDAP 官方注册国（原生/广播）· ipwho.is ASN · Shodan InternetDB 开放端口与风险标签 · DNSBL 黑名单</div></div>' +
+            '<div style="display:flex;align-items:center;gap:6px"><input type="text" id="radar-ipq-input" class="wis-in wis-mono" placeholder="输入任意 IP 体检…" style="width:170px;height:28px;font-size:11.5px;box-sizing:border-box"><button type="button" class="wis-btn sm" id="radar-ipq-btn">🔎 检测 IP</button></div>' +
+          '</div>' +
+          '<div id="radar-ipq" class="rd-ipq-grid"><div class="wis-muted" style="font-size:12px">等待出口照妖镜发现活跃代理 IP 后自动体检…</div></div>' +
         '</div>' +
         '<div class="wis-card">' +
           '<div class="wis-card-hd" style="margin-bottom:4px">' +
@@ -6373,6 +6431,220 @@
           '<div id="radar-matrix" class="rd-mx-cols"></div>' +
         '</div>' +
       '</div>';
+
+    var xrayState = { ipqAvg: null, unlockOk: null, unlockTotal: null, dsScore: null, ipv6Leak: false, leakCnt: 0, misrouteCnt: 0, avgLatency: null, findings: [] };
+
+    function updateXRay() {
+      var gradeEl = document.getElementById('rd-xray-grade');
+      var scoreEl = document.getElementById('rd-xray-score');
+      var kIpq = document.getElementById('rd-xk-ipq');
+      var kUn = document.getElementById('rd-xk-unlock');
+      var kDs = document.getElementById('rd-xk-ds');
+      var kRt = document.getElementById('rd-xk-route');
+      var fBox = document.getElementById('rd-xray-findings');
+      if (!gradeEl) return;
+
+      var parts = [];
+      if (xrayState.ipqAvg !== null) {
+        parts.push({ w: 30, v: xrayState.ipqAvg });
+        if (kIpq) {
+          kIpq.textContent = xrayState.ipqAvg + ' / 100';
+          kIpq.style.color = xrayState.ipqAvg >= 80 ? '#34d399' : (xrayState.ipqAvg >= 60 ? '#fbbf24' : '#f87171');
+        }
+      }
+      if (xrayState.unlockTotal > 0) {
+        var uPct = Math.round((xrayState.unlockOk / xrayState.unlockTotal) * 100);
+        parts.push({ w: 25, v: uPct });
+        if (kUn) {
+          kUn.textContent = xrayState.unlockOk + ' / ' + xrayState.unlockTotal + ' (' + uPct + '%)';
+          kUn.style.color = uPct >= 75 ? '#34d399' : (uPct >= 50 ? '#fbbf24' : '#f87171');
+        }
+      }
+      if (xrayState.dsScore !== null) {
+        var dsPct = xrayState.ipv6Leak ? 20 : Math.round((xrayState.dsScore / 10) * 100);
+        parts.push({ w: 20, v: dsPct });
+        if (kDs) {
+          kDs.textContent = xrayState.ipv6Leak ? '⚠️ IPv6 泄漏' : (xrayState.dsScore + ' / 10 分');
+          kDs.style.color = xrayState.ipv6Leak ? '#f87171' : (xrayState.dsScore >= 8 ? '#34d399' : '#fbbf24');
+        }
+      }
+      if (xrayState.avgLatency !== null) {
+        var rtScore = Math.max(0, 100 - xrayState.leakCnt * 20 - xrayState.misrouteCnt * 15 - (xrayState.avgLatency > 220 ? 20 : (xrayState.avgLatency > 140 ? 8 : 0)));
+        parts.push({ w: 25, v: rtScore });
+        if (kRt) {
+          var anomTot = xrayState.leakCnt + xrayState.misrouteCnt;
+          kRt.textContent = (anomTot === 0 ? '0 异常 · ' : ('⚠️' + anomTot + ' 异常 · ')) + xrayState.avgLatency + 'ms';
+          kRt.style.color = anomTot === 0 ? '#34d399' : '#f87171';
+        }
+      }
+
+      if (parts.length > 0) {
+        var wSum = parts.reduce(function (a, b) { return a + b.w; }, 0);
+        var tot = Math.round(parts.reduce(function (a, b) { return a + b.v * b.w; }, 0) / wSum);
+        var g = tot >= 92 ? 'A+' : (tot >= 84 ? 'A' : (tot >= 72 ? 'B' : (tot >= 58 ? 'C' : (tot >= 40 ? 'D' : 'F'))));
+        var col = tot >= 84 ? '#34d399' : (tot >= 70 ? '#38bdf8' : (tot >= 55 ? '#fbbf24' : '#f87171'));
+        gradeEl.textContent = g;
+        gradeEl.style.color = col;
+        if (scoreEl) scoreEl.textContent = '综合 ' + tot + ' / 100';
+      }
+
+      var chips = xrayState.findings.slice();
+      if (xrayState.avgLatency !== null && xrayState.leakCnt === 0 && xrayState.misrouteCnt === 0) {
+        chips.push('✅ 端到端分流 0 漏分流 · 0 误走代理');
+      } else if (xrayState.leakCnt > 0 || xrayState.misrouteCnt > 0) {
+        chips.push('⚠️ 检测到 ' + xrayState.leakCnt + ' 处漏分流 / ' + xrayState.misrouteCnt + ' 处误走代理');
+      }
+      if (fBox && chips.length) {
+        fBox.innerHTML = chips.slice(0, 4).map(function (c) {
+          var isWarn = c.indexOf('⚠️') >= 0;
+          return '<span class="rd-xray-chip" style="' + (isWarn ? 'border-color:rgba(248,113,113,.45);color:#fca5a5;background:rgba(239,68,68,.12)' : '') + '">' + esc(c) + '</span>';
+        }).join('');
+      }
+    }
+
+    async function runIPQuality(ips) {
+      var box = document.getElementById('radar-ipq');
+      if (!box) return;
+      var list = (ips || []).filter(Boolean);
+      if (!list.length) {
+        box.innerHTML = '<div class="wis-muted" style="font-size:12px">未发现可体检的活跃代理 IP，可在右上角手动输入任意 IP 检测。</div>';
+        return;
+      }
+      box.innerHTML = '<div class="wis-muted" style="font-size:12px">正在并发查询 RDAP / ipwho.is / Shodan InternetDB / DNSBL（' + esc(list.join(', ')) + '）…</div>';
+      try {
+        var r = await api('/diag/ip-quality?ips=' + encodeURIComponent(list.join(',')));
+        var items = (r && r.items) || [];
+        var validScores = items.filter(function (x) { return x.ok; }).map(function (x) { return x.score; });
+        if (validScores.length) {
+          xrayState.ipqAvg = Math.round(validScores.reduce(function (a, b) { return a + b; }, 0) / validScores.length);
+          updateXRay();
+        }
+        box.innerHTML = items.map(function (it) {
+          if (!it.ok) {
+            return '<div class="rd-ipq-card"><div class="rd-ipq-top"><b class="wis-mono">' + esc(it.ip) + '</b><span class="wis-pill bad">查询失败</span></div><div class="wis-muted" style="font-size:11.5px">' + esc(it.error || '情报源超时') + '</div></div>';
+          }
+          var col = it.score >= 85 ? '#34d399' : (it.score >= 70 ? '#38bdf8' : (it.score >= 50 ? '#fbbf24' : '#f87171'));
+          var isNative = (it.origin_type || '').indexOf('原生') >= 0;
+          var isRes = (it.ip_type || '').indexOf('住宅') >= 0;
+          var locText = [it.geo_country, it.geo_city].filter(Boolean).join(' · ');
+          var portsStr = (it.open_ports && it.open_ports.length) ? ('开放端口: ' + it.open_ports.slice(0, 8).join(', ') + (it.open_ports.length > 8 ? '…' : '')) : 'Shodan 0 高危暴露端口';
+          var dnsblPill = (it.dnsbl_hits && it.dnsbl_hits.length)
+            ? '<span class="wis-pill bad">黑名单命中 ' + it.dnsbl_hits.length + '</span>'
+            : '<span class="wis-pill ok">DNSBL 0 命中</span>';
+          var dedHtml = (it.deductions && it.deductions.length)
+            ? '<div class="rd-ipq-ded">' + it.deductions.map(function (d) { return '<div>• ' + esc(d.reason) + ' <b class="wis-mono">(-' + d.points + ')</b></div>'; }).join('') + '</div>'
+            : '<div style="font-size:11px;color:#6ee7b7">✓ 全维度 0 扣分项</div>';
+          return '<div class="rd-ipq-card">' +
+            '<div class="rd-ipq-top">' +
+              '<div style="min-width:0"><div class="wis-mono" style="font-size:13.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(it.ip) + '</div><div class="wis-muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc([it.asn, it.org || it.isp, locText].filter(Boolean).join(' · ')) + '</div></div>' +
+              '<div class="rd-ipq-scorebox"><span class="rd-ipq-grade wis-mono" style="color:' + col + '">' + esc(it.grade) + '</span><span class="wis-mono" style="font-size:12px;color:var(--w-muted)">' + it.score + '/100</span></div>' +
+            '</div>' +
+            '<div class="rd-ipq-meta">' +
+              '<span class="wis-pill ' + (isNative ? 'ok' : 'warn') + '">' + esc(it.origin_type || '未知来源') + '</span>' +
+              '<span class="wis-pill ' + (isRes ? 'ok' : 'acc') + '">' + esc(it.ip_type || '未知类型') + '</span>' +
+              dnsblPill +
+              ((it.shodan_tags && it.shodan_tags.length) ? '<span class="wis-pill warn">标签: ' + esc(it.shodan_tags.join(',')) + '</span>' : '') +
+            '</div>' +
+            '<div class="wis-muted" style="font-size:11px">' + esc(it.verdict) + ' · ' + esc(portsStr) + '</div>' +
+            dedHtml +
+          '</div>';
+        }).join('');
+      } catch (e) {
+        box.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">IP 纯净度查询失败：' + esc(e.message) + '</div>';
+      }
+    }
+
+    async function runEgressLens() {
+      var dsBox = document.getElementById('radar-dualstack');
+      var box = document.getElementById('radar-lens');
+      var ts = document.getElementById('radar-lens-ts');
+      if (!box) return;
+      box.innerHTML = '<div class="wis-muted" style="font-size:12px">并发探测 12 路业务与 IPv4/IPv6 单栈出口中…</div>';
+      try {
+        var r = await api('/diag/egress-lens');
+        if (ts) ts.textContent = '更新 ' + (r.checked_at || '--');
+        var ds = r.dual_stack || {};
+        // If gateway container only has ULA (no public IPv6 GUA), fallback-probe client's real domestic IPv6 from browser
+        if (!ds.cn_v6_ok) {
+          try {
+            var t0v6 = performance.now();
+            var ctrl6 = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            var tm6 = setTimeout(function () { if (ctrl6) ctrl6.abort(); }, 3500);
+            var rv6 = await fetch('https://6.ipw.cn', { cache: 'no-store', signal: ctrl6 ? ctrl6.signal : undefined });
+            clearTimeout(tm6);
+            if (rv6 && rv6.ok) {
+              var ip6 = (await rv6.text()).trim();
+              if (ip6 && ip6.indexOf(':') > 0) {
+                ds.cn_v6_ok = true;
+                ds.cn_v6_ip = ip6;
+                ds.cn_v6_ms = Math.round(performance.now() - t0v6);
+                if (ds.proxy_v6_ok && ds.proxy_v6_ip && ip6.split(':').slice(0, 3).join(':') === ds.proxy_v6_ip.split(':').slice(0, 3).join(':')) {
+                  ds.ipv6_leak = true;
+                  ds.summary = '检测到境外 IPv6 与本机国内宽带同前缀（存在 IPv6 直出泄漏风险）';
+                } else {
+                  ds.score = Math.min(10, (ds.score || 0) + 2);
+                  if (ds.cn_v4_ok && ds.proxy_v4_ok && ds.proxy_v6_ok) {
+                    ds.summary = '国内外 IPv4 + IPv6 全双栈就绪（本机端直测验证），0 泄漏';
+                  }
+                }
+              }
+            }
+          } catch (e) {}
+        }
+        xrayState.dsScore = typeof ds.score === 'number' ? ds.score : null;
+        xrayState.ipv6Leak = !!ds.ipv6_leak;
+        xrayState.findings = (r.findings || []).slice();
+        updateXRay();
+
+        if (dsBox) {
+          var dsItems = [
+            { t: '国内直连 IPv4', ok: ds.cn_v4_ok, ip: ds.cn_v4_ip, ms: ds.cn_v4_ms, cls: 'ok' },
+            { t: '国内直连 IPv6', ok: ds.cn_v6_ok, ip: ds.cn_v6_ip, ms: ds.cn_v6_ms, cls: 'ok' },
+            { t: '境外代理 IPv4', ok: ds.proxy_v4_ok, ip: ds.proxy_v4_ip, ms: ds.proxy_v4_ms, cls: 'acc' },
+            { t: '境外代理 IPv6', ok: ds.proxy_v6_ok, ip: ds.proxy_v6_ip, ms: ds.proxy_v6_ms, cls: ds.ipv6_leak ? 'bad' : 'acc', leak: ds.ipv6_leak }
+          ];
+          dsBox.innerHTML =
+            '<div class="rd-ds-grid">' + dsItems.map(function (d) {
+              var pill = d.leak ? '<span class="wis-pill bad">⚠️ 泄漏</span>' : (d.ok ? '<span class="wis-pill ' + d.cls + '">正常</span>' : '<span class="wis-pill">未通</span>');
+              return '<div class="rd-ds-card">' +
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px"><span style="font-size:11.5px;font-weight:700">' + esc(d.t) + '</span>' + pill + '</div>' +
+                '<div class="wis-mono" style="font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + esc(d.ip || '') + '">' + esc(d.ip || '--') + '</div>' +
+                '<div class="wis-muted wis-mono" style="font-size:10.5px">' + (d.ok ? ((d.ms || 0) + ' ms') : '无响应或未启用') + '</div>' +
+              '</div>';
+            }).join('') + '</div>' +
+            '<div class="wis-muted" style="font-size:11.5px;margin-top:6px">🧬 双栈综合评估（<b class="wis-mono">' + (ds.score || 0) + '/10</b>）：' + esc(ds.summary || '') + '</div>';
+        }
+
+        var groups = (r && r.groups) || [];
+        if (!groups.length) {
+          box.innerHTML = '<div class="wis-muted" style="font-size:12px">未探测到有效出口</div>';
+        } else {
+          box.innerHTML = groups.map(function (g) {
+            var isDir = g.kind === 'direct';
+            return '<div class="rd-lens-card ' + (isDir ? 'is-direct' : 'is-proxy') + '">' +
+              '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px">' +
+                '<span style="font-size:12.5px;font-weight:800">' + esc(g.label) + '</span>' +
+                '<div style="display:flex;gap:4px;align-items:center">' +
+                  '<span class="wis-pill ' + (isDir ? 'ok' : 'acc') + ' wis-mono" style="font-size:10px;padding:1px 6px">' + esc((g.stack || 'v4').toUpperCase()) + '</span>' +
+                  (g.loc ? '<span class="wis-pill wis-mono" style="font-size:10px;padding:1px 6px">' + esc([g.loc, g.colo].filter(Boolean).join('·')) + '</span>' : '') +
+                '</div>' +
+              '</div>' +
+              '<div class="wis-mono" style="font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + esc(g.ip) + '">' + esc(g.ip) + '</div>' +
+              '<div class="rd-lens-tags">' + (g.services || []).map(function (s) { return '<span class="rd-lens-tag">' + esc(s) + '</span>'; }).join('') + '</div>' +
+              '<div class="wis-muted wis-mono" style="font-size:10.5px;display:flex;justify-content:space-between"><span>承接 ' + (g.services || []).length + ' 项探测</span><span>均值 ' + (g.avg_ms || 0) + ' ms</span></div>' +
+            '</div>';
+          }).join('');
+        }
+
+        // Automatically run IP Quality on discovered proxy exit IPs
+        var pIPs = (r && r.proxy_ips) || [];
+        if (pIPs.length) {
+          runIPQuality(pIPs);
+        }
+      } catch (e) {
+        box.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">出口照妖镜探测失败：' + esc(e.message) + '</div>';
+      }
+    }
 
     var RADAR_SITES = [
       { cat: '国内直连', name: '百度', domain: 'www.baidu.com', url: 'https://www.baidu.com/favicon.ico', expectDirect: true },
@@ -6460,6 +6732,16 @@
             '</div>';
           }).join('') + '</div>';
         });
+        var totalUnlockable = items.length;
+        var okUnlockable = items.filter(function (x) { return x.status === 'unlocked'; }).length;
+        xrayState.unlockOk = okUnlockable;
+        xrayState.unlockTotal = totalUnlockable;
+        updateXRay();
+        var blockedItems = items.filter(function (x) { return x.status === 'blocked' || x.status === 'originals_only'; });
+        if (blockedItems.length) {
+          html += '<div class="rd-adv-bar"><div><b>💡 智能路由建议（' + blockedItems.length + ' 项受限或仅自制剧）</b>：点击对应卡片左下角蓝色节点胶囊，即可一键将规则切往其他地区节点（如 🇸🇬 新加坡 / 🇯🇵 日本 / 🇹🇼 台湾 / 🇺🇸 美国）并自动重测。</div>' +
+            '<div style="font-size:11px;opacity:.9">待优化项：' + blockedItems.slice(0, 6).map(function (b) { return esc(b.name + (b.region ? ('(' + b.region + ')') : '')); }).join(' · ') + (blockedItems.length > 6 ? ' 等' : '') + '</div></div>';
+        }
         box.innerHTML = html;
         box.querySelectorAll('[data-radar-pick]').forEach(function (btn) {
           btn.onclick = function () {
@@ -6621,6 +6903,11 @@
               avgEl.textContent = '均值 ' + avg + 'ms';
               avgEl.style.color = avg < 100 ? '#34d399' : (avg < 240 ? '#fbbf24' : '#f87171');
             }
+            var allSamples = [].concat(catSamples['国内直连'], catSamples['AI 与核心'], catSamples['流媒体与开发']);
+            if (allSamples.length) {
+              xrayState.avgLatency = Math.round(allSamples.reduce(function (a, b) { return a + b; }, 0) / allSamples.length);
+              updateXRay();
+            }
           } catch (e) {
             if (el) { el.textContent = '超时'; el.style.color = '#f87171'; }
           }
@@ -6630,13 +6917,14 @@
       try {
         var doms = RADAR_SITES.map(function (s) { return s.domain; }).join(',');
         var r = await api('/diag/inspect?domains=' + encodeURIComponent(doms));
+        var leakCnt = 0, misCnt = 0;
         ((r && r.items) || []).forEach(function (it, i) {
           var rt = document.getElementById('radar-rt-' + i);
           var site = RADAR_SITES[i];
           if (!rt || !site) return;
           var anom = '';
-          if (site.expectDirect && (it.is_fakeip || (it.leaf_node && it.leaf_node !== 'DIRECT'))) anom = '⚠️ 误走代理';
-          else if (!site.expectDirect && !it.is_fakeip && it.leaf_node === 'DIRECT') anom = '⚠️ 漏分流';
+          if (site.expectDirect && (it.is_fakeip || (it.leaf_node && it.leaf_node !== 'DIRECT'))) { anom = '⚠️ 误走代理'; misCnt++; }
+          else if (!site.expectDirect && !it.is_fakeip && it.leaf_node === 'DIRECT') { anom = '⚠️ 漏分流'; leakCnt++; }
           if (anom) {
             rt.className = 'wis-pill bad';
             rt.textContent = anom;
@@ -6646,14 +6934,35 @@
           }
           rt.title = 'DNS: ' + (it.dns_verdict || '') + ' | 规则: ' + (it.rule || '');
         });
+        xrayState.leakCnt = leakCnt;
+        xrayState.misrouteCnt = misCnt;
+        updateXRay();
       } catch (e) {}
     }
 
-    function runAll() { runEgress(); runUnlock(); runMatrix(); }
+    function runAll() {
+      xrayState = { ipqAvg: null, unlockOk: null, unlockTotal: null, dsScore: null, ipv6Leak: false, leakCnt: 0, misrouteCnt: 0, avgLatency: null, findings: [] };
+      runEgress();
+      runEgressLens();
+      runUnlock();
+      runMatrix();
+    }
     var btnAll = document.getElementById('radar-run-all');
     if (btnAll) btnAll.onclick = runAll;
+    var btnLens = document.getElementById('radar-lens-btn');
+    if (btnLens) btnLens.onclick = runEgressLens;
     var btnPing = document.getElementById('radar-ping-btn');
     if (btnPing) btnPing.onclick = runMatrix;
+    var btnIpq = document.getElementById('radar-ipq-btn');
+    var inpIpq = document.getElementById('radar-ipq-input');
+    function triggerManualIPQ() {
+      if (!inpIpq) return;
+      var v = (inpIpq.value || '').trim();
+      if (!v) { toast('请输入要检测的 IPv4 或 IPv6 地址', true); return; }
+      runIPQuality(v.split(/[\s,]+/).filter(Boolean));
+    }
+    if (btnIpq) btnIpq.onclick = triggerManualIPQ;
+    if (inpIpq) inpIpq.onkeydown = function (e) { if (e.key === 'Enter') triggerManualIPQ(); };
     runAll();
   }
 
