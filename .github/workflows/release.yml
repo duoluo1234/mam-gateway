@@ -27,7 +27,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version: '1.24'
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -43,8 +43,10 @@ jobs:
           mkdir -p "cores/linux-${ARCH}" /tmp/dl
 
           # 1. MosDNS v5
+          MOS_PAT="mosdns-linux-${ARCH}\\.zip$"
           MOS_URL=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" https://api.github.com/repos/IrineSistiana/mosdns/releases/latest \
-            | jq -r ".assets[] | select(.name | test(\"mosdns-linux-${ARCH}\\\\.zip$\")) | .browser_download_url" | head -n 1)
+            | jq -r --arg pat "$MOS_PAT" '.assets[] | select(.name | test($pat)) | .browser_download_url' | head -n 1)
+          test -n "$MOS_URL"
           curl -fsSL -o /tmp/dl/mosdns.zip "$MOS_URL"
           unzip -o /tmp/dl/mosdns.zip mosdns -d "cores/linux-${ARCH}/"
           chmod +x "cores/linux-${ARCH}/mosdns"
@@ -56,14 +58,17 @@ jobs:
             MH_PAT="mihomo-linux-arm64-v.*\\.gz$"
           fi
           MH_URL=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" https://api.github.com/repos/MetaCubeX/mihomo/releases/latest \
-            | jq -r ".assets[] | select(.name | test(\"${MH_PAT}\")) | .browser_download_url" | head -n 1)
+            | jq -r --arg pat "$MH_PAT" '.assets[] | select(.name | test($pat)) | .browser_download_url' | head -n 1)
+          test -n "$MH_URL"
           curl -fsSL -o /tmp/dl/mihomo.gz "$MH_URL"
           gunzip -c /tmp/dl/mihomo.gz > "cores/linux-${ARCH}/mihomo"
           chmod +x "cores/linux-${ARCH}/mihomo"
 
           # 3. sing-box
+          SB_PAT="sing-box-[0-9.]+-linux-${ARCH}\\.tar\\.gz$"
           SB_URL=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" https://api.github.com/repos/SagerNet/sing-box/releases/latest \
-            | jq -r ".assets[] | select(.name | test(\"sing-box-.*-linux-${ARCH}\\\\.tar\\\\.gz$\")) | .browser_download_url" | head -n 1)
+            | jq -r --arg pat "$SB_PAT" '.assets[] | select(.name | test($pat)) | .browser_download_url' | head -n 1)
+          test -n "$SB_URL"
           curl -fsSL -o /tmp/dl/sing-box.tar.gz "$SB_URL"
           tar -xzf /tmp/dl/sing-box.tar.gz -C /tmp/dl/
           cp /tmp/dl/sing-box-*/sing-box "cores/linux-${ARCH}/sing-box"

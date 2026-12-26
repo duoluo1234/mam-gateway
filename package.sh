@@ -339,5 +339,5 @@ EOF
 chmod +x "$STAGE/install.sh"
 
 echo ">>> [5/5] 打包发行归档与 SHA256SUMS..."
-(cd "$OUT_DIR" && tar -czf "${PKG_NAME}.tar.gz" "${PKG_NAME}" && shasum -a 256 "${PKG_NAME}.tar.gz" "mam-panel-linux-${ARCH}" > SHA256SUMS)
+(cd "$OUT_DIR" && tar -czf "${PKG_NAME}.tar.gz" "${PKG_NAME}" && if command -v sha256sum >/dev/null 2>&1; then sha256sum "${PKG_NAME}.tar.gz" "mam-panel-linux-${ARCH}" > SHA256SUMS; else shasum -a 256 "${PKG_NAME}.tar.gz" "mam-panel-linux-${ARCH}" > SHA256SUMS; fi)
 ls -lh "$OUT_DIR/${PKG_NAME}.tar.gz" "$OUT_DIR/SHA256SUMS"
