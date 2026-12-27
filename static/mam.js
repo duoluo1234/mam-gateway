@@ -225,7 +225,7 @@
   }
   function fmtTarget(t) {
     if (t === 'DIRECT') return '国内直连';
-    if (t === 'REJECT') return '拒绝拦截';
+    if (t === 'REJECT') return '阻断拦截';
     return t || '-';
   }
   function fmtBytes(b) {
