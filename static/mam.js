@@ -7311,7 +7311,7 @@
       docBtn.textContent = '⏳ 体检中…';
       docOut.innerHTML = '<div class="wis-muted" style="font-size:12px">正在并发执行 8 项全链路深度检查…</div>';
       try {
-        var r = await api('/api/mam/doctor/run');
+        var r = await api('/doctor/run');
         renderDoctorReport(r);
       } catch (e) {
         docOut.innerHTML = '<div style="font-size:12px;color:#fca5a5">❌ 体检失败：' + esc(e.message) + '</div>';
@@ -7324,7 +7324,7 @@
       if (!docOut) return;
       docOut.innerHTML = '<div class="wis-muted" style="font-size:12px">正在自动创建配置快照并执行安全修复 (' + esc(action) + ')…</div>';
       try {
-        var r = await api('/api/mam/doctor/fix', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: action }) });
+        var r = await api('/doctor/fix', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: action }) });
         var note = '✅ 修复已执行' + (r.snapshot ? '（已留底快照 <code>' + esc(r.snapshot) + '</code>）' : '') + '：' + esc((r.applied || []).join('；'));
         if (r.errors && r.errors.length) note += ' ⚠️ ' + esc(r.errors.join('；'));
         renderDoctorReport(r.report, note);
@@ -7350,7 +7350,7 @@
       trBtn.textContent = '⏳ 追踪中…';
       trOut.innerHTML = '<div class="wis-muted" style="font-size:12px;margin-top:8px">正在逐层穿透追踪 ' + esc(target) + ' 的完整决策链路…</div>';
       try {
-        var r = await api('/api/mam/doctor/trace', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: target, client_ip: cip }) });
+        var r = await api('/doctor/trace', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: target, client_ip: cip }) });
         var vCol = r.verdict === 'ok' ? 'rgba(52,211,153,.35)' : (r.verdict === 'blocked' ? 'rgba(251,191,36,.4)' : 'rgba(248,113,113,.45)');
         var vIcon = r.verdict === 'ok' ? '✅' : (r.verdict === 'blocked' ? '🛑' : '❌');
         var stepsHtml = (r.steps || []).map(function (st) {
