@@ -1243,6 +1243,7 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 		st.Certificates = append(st.Certificates, mc)
 		_ = saveExternalAccessState(st)
 		externalAccessMu.Unlock()
+		reloadSNICertCache()
 		mc.CFToken = "********"
 		writeJSON(w, 200, map[string]any{"ok": true, "cert": mc})
 
