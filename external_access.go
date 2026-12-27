@@ -1213,10 +1213,10 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 		certOut := filepath.Join(tmpCertDir, "fullchain.pem")
 		keyOut := filepath.Join(tmpCertDir, "privkey.pem")
 
-		args := []string{"--issue", "--dns", "dns_cf", "-d", dom, "--server", "letsencrypt", "--keylength", "ec-256", "--fullchain-file", certOut, "--key-file", keyOut}
+		args := []string{"--issue", "--dns", "dns_cf", "-d", dom, "--server", "letsencrypt", "--keylength", "ec-384", "--fullchain-file", certOut, "--key-file", keyOut}
 		if strings.HasPrefix(dom, "*.") {
 			rootDom := strings.TrimPrefix(dom, "*.")
-			args = []string{"--issue", "--dns", "dns_cf", "-d", rootDom, "-d", dom, "--server", "letsencrypt", "--keylength", "ec-256", "--fullchain-file", certOut, "--key-file", keyOut}
+			args = []string{"--issue", "--dns", "dns_cf", "-d", rootDom, "-d", dom, "--server", "letsencrypt", "--keylength", "ec-384", "--fullchain-file", certOut, "--key-file", keyOut}
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 		cmd := exec.CommandContext(ctx, acmeBin, args...)
