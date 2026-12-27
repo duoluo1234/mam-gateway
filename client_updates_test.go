@@ -1,6 +1,50 @@
 package main
 
-import "testing"
+import (
+	"net/http"
+	"testing"
+)
+
+func TestIsSameOriginRequest(t *testing.T) {
+	reqSame, _ := http.NewRequest("POST", "http://192.168.0.251/api/mam/updates/check", nil)
+	reqSame.Host = "192.168.0.251"
+	reqSame.Header.Set("Origin", "http://192.168.0.251")
+	if !isSameOriginRequest(reqSame) {
+		t.Fatal("expected same-origin request to pass")
+	}
+
+	reqEvil, _ := http.NewRequest("POST", "http://192.168.0.251/api/mam/updates/check", nil)
+	reqEvil.Host = "192.168.0.251"
+	reqEvil.Header.Set("Origin", "http://evil.example")
+	if isSameOriginRequest(reqEvil) {
+		t.Fatal("expected cross-origin Origin header to be rejected")
+	}
+
+	reqRefEvil, _ := http.NewRequest("POST", "http://192.168.0.251/api/mam/updates/check", nil)
+	reqRefEvil.Host = "192.168.0.251"
+	reqRefEvil.Header.Set("Referer", "https://attacker.test/phish")
+	if isSameOriginRequest(reqRefEvil) {
+		t.Fatal("expected cross-origin Referer header to be rejected")
+	}
+
+	reqCLI, _ := http.NewRequest("POST", "http://192.168.0.251/api/mam/updates/check", nil)
+	reqCLI.Host = "192.168.0.251"
+	if !isSameOriginRequest(reqCLI) {
+		t.Fatal("expected local CLI request without Origin/Referer to pass")
+	}
+}
+
+func TestFormatChineseISPName(t *testing.T) {
+	if got := formatChineseISPName("Chinanet", "China Telecom"); got != "电信" {
+		t.Fatalf("got %s want 电信", got)
+	}
+	if got := formatChineseISPName("China Unicom", ""); got != "联通" {
+		t.Fatalf("got %s want 联通", got)
+	}
+	if got := formatChineseISPName("China Mobile", ""); got != "移动" {
+		t.Fatalf("got %s want 移动", got)
+	}
+}
 
 func TestClassifyConnectionChains(t *testing.T) {
 	cases := []struct {

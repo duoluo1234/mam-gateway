@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -488,9 +490,15 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// DELETE /api/mam/inbounds/activity (close all active non-TUN inbound connections only)
+	// DELETE /api/mam/inbounds/activity (close all active non-TUN inbound connections, or by inbound_id)
 	if sub == "activity" && r.Method == http.MethodDelete {
-		closed, failed := closeAllActiveInboundConns()
+		inbID := strings.TrimSpace(r.URL.Query().Get("inbound_id"))
+		var closed, failed int
+		if inbID != "" {
+			closed, failed = closeActiveInboundConnsByChannel(inbID)
+		} else {
+			closed, failed = closeAllActiveInboundConns()
+		}
 		writeJSON(w, 200, map[string]any{"ok": true, "closed": closed, "failed": failed})
 		return
 	}
@@ -1218,6 +1226,9 @@ func collectInboundActivitySnapshot() map[string]any {
 			bs.ActiveCount++
 		}
 	}
+
+	// Build 1-row-per-configured-inbound channel summary (clean & concise)
+	channels := buildInboundChannelSummaries(st, all)
 	if active == nil {
 		active = []InboundConnRecord{}
 	}
@@ -1226,11 +1237,229 @@ func collectInboundActivitySnapshot() map[string]any {
 		"active_count":   len(active),
 		"recent_count":   len(all),
 		"unique_clients": len(uniqIPs),
+		"channels":       channels,
 		"active":         active,
 		"recent":         all,
 		"by_inbound":     byInbound,
 		"updated_at":     nowUnix,
 	}
+}
+
+type InboundChannelSummary struct {
+	InboundID     string `json:"inbound_id"`
+	InboundName   string `json:"inbound_name"`
+	Protocol      string `json:"protocol"`
+	Port          int    `json:"port"`
+	Enabled       bool   `json:"enabled"`
+	Active        bool   `json:"active"`
+	ActiveCount   int    `json:"active_count"`
+	RecentCount   int    `json:"recent_count"`
+	LastSourceIP  string `json:"last_source_ip"`
+	LastSourceISP string `json:"last_source_isp"`
+	OutboundMode  string `json:"outbound_mode"`
+	OutboundHint  string `json:"outbound_hint"`
+	Upload        int64  `json:"upload"`
+	Download      int64  `json:"download"`
+	LastSeen      int64  `json:"last_seen"`
+}
+
+type ipISPCacheEntry struct {
+	label string
+	at    time.Time
+}
+
+var (
+	ipISPMu      sync.Mutex
+	ipISPCache   = map[string]ipISPCacheEntry{}
+	ipISPInFlight = map[string]bool{}
+)
+
+func formatChineseISPName(isp, org string) string {
+	s := strings.ToLower(strings.TrimSpace(isp + " " + org))
+	switch {
+	case strings.Contains(s, "chinanet") || strings.Contains(s, "china telecom") || strings.Contains(s, "chinatelecom") || strings.Contains(s, "电信"):
+		return "电信"
+	case strings.Contains(s, "unicom") || strings.Contains(s, "china169") || strings.Contains(s, "联通"):
+		return "联通"
+	case strings.Contains(s, "china mobile") || strings.Contains(s, "cmnet") || strings.Contains(s, "cmcc") || strings.Contains(s, "移动"):
+		return "移动"
+	case strings.Contains(s, "broadcasting") || strings.Contains(s, "cbn") || strings.Contains(s, "广电"):
+		return "广电"
+	case strings.Contains(s, "cernet") || strings.Contains(s, "教育网"):
+		return "教育网"
+	}
+	if strings.TrimSpace(isp) != "" {
+		return strings.TrimSpace(isp)
+	}
+	return strings.TrimSpace(org)
+}
+
+func lookupIPISPCached(rawIP string) string {
+	ipStr := strings.TrimSpace(rawIP)
+	if ipStr == "" {
+		return ""
+	}
+	ip := net.ParseIP(ipStr)
+	if ip == nil {
+		return ""
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return "局域网"
+	}
+	ipISPMu.Lock()
+	if ent, ok := ipISPCache[ipStr]; ok && time.Since(ent.at) < 24*time.Hour {
+		ipISPMu.Unlock()
+		return ent.label
+	}
+	if !ipISPInFlight[ipStr] {
+		ipISPInFlight[ipStr] = true
+		go func(target string) {
+			defer func() {
+				ipISPMu.Lock()
+				delete(ipISPInFlight, target)
+				ipISPMu.Unlock()
+			}()
+			cli := &http.Client{Timeout: 3 * time.Second}
+			resp, err := cli.Get("http://ip-api.com/json/" + url.PathEscape(target) + "?lang=zh-CN&fields=status,country,regionName,city,isp,org")
+			label := ""
+			if err == nil {
+				defer resp.Body.Close()
+				var d struct {
+					Status     string `json:"status"`
+					Country    string `json:"country"`
+					RegionName string `json:"regionName"`
+					City       string `json:"city"`
+					ISP        string `json:"isp"`
+					Org        string `json:"org"`
+				}
+				if json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&d) == nil && d.Status == "success" {
+					isp := formatChineseISPName(d.ISP, d.Org)
+					loc := strings.TrimSpace(d.City)
+					if loc == "" {
+						loc = strings.TrimSpace(d.RegionName)
+					}
+					if d.Country != "" && d.Country != "中国" {
+						if loc != "" {
+							loc = d.Country + " " + loc
+						} else {
+							loc = d.Country
+						}
+					}
+					if loc != "" && isp != "" {
+						label = loc + " " + isp
+					} else if loc != "" {
+						label = loc
+					} else {
+						label = isp
+					}
+				}
+			}
+			ipISPMu.Lock()
+			ipISPCache[target] = ipISPCacheEntry{label: label, at: time.Now()}
+			ipISPMu.Unlock()
+		}(ipStr)
+	}
+	ipISPMu.Unlock()
+	return ""
+}
+
+func isPrivateTargetAddr(target string) bool {
+	host := strings.TrimSpace(target)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()
+	}
+	return false
+}
+
+func buildInboundChannelSummaries(st InboundsState, all []InboundConnRecord) []InboundChannelSummary {
+	out := make([]InboundChannelSummary, 0, len(st.Items))
+	for _, it := range st.Items {
+		sum := InboundChannelSummary{
+			InboundID:    it.ID,
+			InboundName:  it.Name,
+			Protocol:     it.Protocol,
+			Port:         it.Port,
+			Enabled:      it.Enabled,
+			OutboundMode: "-",
+		}
+		var hasLAN, hasDirect, hasProxy bool
+		var topProxyOut string
+		for _, rec := range all {
+			if rec.InboundID != it.ID && rec.InboundPort != strconv.Itoa(it.Port) {
+				continue
+			}
+			sum.RecentCount++
+			sum.Upload += rec.Upload
+			sum.Download += rec.Download
+			if rec.Active {
+				sum.Active = true
+				sum.ActiveCount++
+			}
+			if rec.LastSeen > sum.LastSeen || sum.LastSourceIP == "" {
+				sum.LastSeen = rec.LastSeen
+				if rec.SourceIP != "" {
+					sum.LastSourceIP = rec.SourceIP
+				}
+			}
+			outU := strings.ToUpper(strings.TrimSpace(rec.Outbound))
+			if isPrivateTargetAddr(rec.Target) {
+				hasLAN = true
+			} else if outU == "DIRECT" {
+				hasDirect = true
+			} else if outU != "" && outU != "REJECT" && outU != "REJECT-DROP" {
+				hasProxy = true
+				if topProxyOut == "" {
+					topProxyOut = rec.Outbound
+				}
+			}
+		}
+		if sum.LastSourceIP != "" {
+			sum.LastSourceISP = lookupIPISPCached(sum.LastSourceIP)
+		}
+		switch {
+		case hasLAN && hasProxy:
+			sum.OutboundMode = "内网 + 代理"
+			sum.OutboundHint = topProxyOut
+		case hasProxy:
+			sum.OutboundMode = "代理出网"
+			sum.OutboundHint = topProxyOut
+		case hasLAN:
+			sum.OutboundMode = "内网回家"
+			sum.OutboundHint = "局域网直达"
+		case hasDirect:
+			sum.OutboundMode = "国内直连"
+			sum.OutboundHint = "DIRECT"
+		}
+		out = append(out, sum)
+	}
+	return out
+}
+
+func closeActiveInboundConnsByChannel(inboundID string) (closed, failed int) {
+	st := loadInboundsState()
+	raw, code, err := mihomoReq("GET", "/connections", nil)
+	if err != nil || code != 200 {
+		return 0, 0
+	}
+	active := parseMihomoInboundConns(raw, st, time.Now().Unix())
+	for _, rec := range active {
+		if rec.ID == "" {
+			continue
+		}
+		if inboundID != "" && rec.InboundID != inboundID {
+			continue
+		}
+		if _, c, e := mihomoReq("DELETE", "/connections/"+url.PathEscape(rec.ID), nil); e == nil && c >= 200 && c < 300 {
+			closed++
+		} else {
+			failed++
+		}
+	}
+	return closed, failed
 }
 
 func closeAllActiveInboundConns() (closed, failed int) {

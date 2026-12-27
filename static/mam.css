@@ -886,7 +886,7 @@ html[data-wis-perf-lite="1"] .wis-mbar {
 .wis-btn.ghost:hover { background: var(--w-fill); color: var(--w-text); }
 .wis-btn.sm { padding: 4px 10px; font-size: 12px; border-radius: 9px; }
 
-.wis-inp, .wis-sel {
+.wis-inp, .wis-in, .wis-sel {
   padding: 7px 11px;
   border-radius: var(--w-r-ctl);
   border: 1px solid var(--w-line);
@@ -896,8 +896,12 @@ html[data-wis-perf-lite="1"] .wis-mbar {
   outline: none;
   transition: border-color .14s;
 }
-.wis-inp:focus, .wis-sel:focus { border-color: var(--w-accent); background: var(--w-card); }
-.wis-inp { font-family: var(--w-mono); flex: 1; min-width: 160px; }
+.wis-inp:focus, .wis-in:focus, .wis-sel:focus { border-color: var(--w-accent); background: var(--w-card); }
+.wis-inp, .wis-in { font-family: var(--w-mono); flex: 1; min-width: 120px; }
+.wis-inp::placeholder, .wis-in::placeholder { color: var(--w-muted); opacity: 0.72; }
+html[data-theme="dark"] .wis-inp,
+html[data-theme="dark"] .wis-in,
+html[data-theme="dark"] .wis-sel { color-scheme: dark; }
 
 /* Pills & Tags */
 .wis-pill {
@@ -2004,14 +2008,16 @@ html[data-wis-material="telemetry"] .wis-btn.pri:hover {
   filter: brightness(1.08);
 }
 html[data-wis-material="telemetry"] .wis-sel,
-html[data-wis-material="telemetry"] .wis-inp {
+html[data-wis-material="telemetry"] .wis-inp,
+html[data-wis-material="telemetry"] .wis-in {
   background: #0c1424;
   border: 1px solid rgba(148, 163, 184, .18);
   color: #e8eef9;
   border-radius: 9px;
 }
 html[data-wis-material="telemetry"] .wis-sel:focus,
-html[data-wis-material="telemetry"] .wis-inp:focus {
+html[data-wis-material="telemetry"] .wis-inp:focus,
+html[data-wis-material="telemetry"] .wis-in:focus {
   border-color: #38bdf8;
   box-shadow: 0 0 0 2px rgba(56, 189, 248, .22);
 }
@@ -2142,7 +2148,8 @@ html[data-wis-material="telemetry"][data-wis-tel-tone="light"] .wis-btn.danger {
   color: #b91c1c;
 }
 html[data-wis-material="telemetry"][data-wis-tel-tone="light"] .wis-sel,
-html[data-wis-material="telemetry"][data-wis-tel-tone="light"] .wis-inp {
+html[data-wis-material="telemetry"][data-wis-tel-tone="light"] .wis-inp,
+html[data-wis-material="telemetry"][data-wis-tel-tone="light"] .wis-in {
   background: #ffffff;
   border: 1px solid rgba(15, 23, 42, .16);
   color: #0f172a;

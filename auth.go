@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -163,11 +164,151 @@ func clientRemoteIP(r *http.Request) string {
 	return host
 }
 
+type AuditLogEntry struct {
+	Time       string `json:"time"`
+	TS         int64  `json:"ts"`
+	IP         string `json:"ip"`
+	Method     string `json:"method"`
+	Path       string `json:"path"`
+	Status     int    `json:"status"`
+	DurationMs int64  `json:"duration_ms"`
+}
+
+var (
+	auditMu      sync.Mutex
+	auditRing    []AuditLogEntry
+	auditLogFile = "/var/lib/mam/audit.log"
+)
+
+type statusCaptureWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusCaptureWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func normalizeHostPortForOrigin(hostport, scheme string) string {
+	h := strings.ToLower(strings.TrimSpace(hostport))
+	if h == "" {
+		return ""
+	}
+	host, port, err := net.SplitHostPort(h)
+	if err != nil {
+		return strings.Trim(h, "[]")
+	}
+	host = strings.Trim(host, "[]")
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") || port == "" {
+		return host
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func isSameOriginRequest(r *http.Request) bool {
+	// Block explicit cross-site fetches from modern browsers
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs == "cross-site" {
+		return false
+	}
+	reqScheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		reqScheme = "https"
+	}
+	reqHost := normalizeHostPortForOrigin(r.Host, reqScheme)
+	if reqHost == "" {
+		return true
+	}
+	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
+		if orig == "null" {
+			return false
+		}
+		u, err := url.Parse(orig)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		return normalizeHostPortForOrigin(u.Host, strings.ToLower(u.Scheme)) == reqHost
+	}
+	if ref := strings.TrimSpace(r.Header.Get("Referer")); ref != "" {
+		u, err := url.Parse(ref)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		return normalizeHostPortForOrigin(u.Host, strings.ToLower(u.Scheme)) == reqHost
+	}
+	return true
+}
+
+func appendAuditLog(e AuditLogEntry) {
+	auditMu.Lock()
+	auditRing = append(auditRing, e)
+	if len(auditRing) > 200 {
+		auditRing = auditRing[len(auditRing)-200:]
+	}
+	if err := os.MkdirAll(filepath.Dir(auditLogFile), 0o755); err == nil {
+		if fi, err := os.Stat(auditLogFile); err == nil && fi.Size() > 1024*1024 {
+			_ = os.Rename(auditLogFile, auditLogFile+".1")
+		}
+		if f, err := os.OpenFile(auditLogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			line := fmt.Sprintf("%s ip=%s %s %s status=%d dur=%dms\n", e.Time, e.IP, e.Method, e.Path, e.Status, e.DurationMs)
+			_, _ = f.WriteString(line)
+			_ = f.Close()
+		}
+	}
+	auditMu.Unlock()
+}
+
+func handleAuditLogs(w http.ResponseWriter, r *http.Request) {
+	auditMu.Lock()
+	out := make([]AuditLogEntry, len(auditRing))
+	for i := range auditRing {
+		out[len(auditRing)-1-i] = auditRing[i]
+	}
+	auditMu.Unlock()
+	writeJSON(w, 200, map[string]any{"ok": true, "entries": out, "count": len(out)})
+}
+
 func authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+		isWrite := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
+
+		// CSRF protection on all state-changing API calls (except /mcp which enforces its own Bearer token)
+		if isWrite && p != "/mcp" && (strings.HasPrefix(p, "/api/mam/") || strings.HasPrefix(p, "/api/v1/")) {
+			if !isSameOriginRequest(r) {
+				appendAuditLog(AuditLogEntry{
+					Time:   time.Now().Format("2006-01-02 15:04:05"),
+					TS:     time.Now().Unix(),
+					IP:     clientRemoteIP(r),
+					Method: r.Method,
+					Path:   p,
+					Status: http.StatusForbidden,
+				})
+				writeJSON(w, http.StatusForbidden, map[string]any{
+					"ok":    false,
+					"error": "跨站请求已被拦截 (CSRF Origin/Referer 校验失败)",
+				})
+				return
+			}
+		}
+
 		// Always allow auth endpoints, MCP (has own bearer token), and static UI assets
 		if strings.HasPrefix(p, "/api/mam/auth/") || p == "/mcp" {
+			if isWrite && strings.HasPrefix(p, "/api/mam/") {
+				t0 := time.Now()
+				sw := &statusCaptureWriter{ResponseWriter: w, status: 200}
+				next.ServeHTTP(sw, r)
+				appendAuditLog(AuditLogEntry{
+					Time:       t0.Format("2006-01-02 15:04:05"),
+					TS:         t0.Unix(),
+					IP:         clientRemoteIP(r),
+					Method:     r.Method,
+					Path:       p,
+					Status:     sw.status,
+					DurationMs: time.Since(t0).Milliseconds(),
+				})
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -179,15 +320,26 @@ func authMiddleware(next http.Handler) http.Handler {
 		authMu.Lock()
 		cfg := loadAuthConfigLocked()
 		authMu.Unlock()
-		if !cfg.Enabled {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if !isRequestAuthenticated(r, cfg) {
+		if cfg.Enabled && !isRequestAuthenticated(r, cfg) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"ok":            false,
 				"error":         "未登录或会话已过期，请先登录 m@m 管理面板",
 				"auth_required": true,
+			})
+			return
+		}
+		if isWrite {
+			t0 := time.Now()
+			sw := &statusCaptureWriter{ResponseWriter: w, status: 200}
+			next.ServeHTTP(sw, r)
+			appendAuditLog(AuditLogEntry{
+				Time:       t0.Format("2006-01-02 15:04:05"),
+				TS:         t0.Unix(),
+				IP:         clientRemoteIP(r),
+				Method:     r.Method,
+				Path:       p,
+				Status:     sw.status,
+				DurationMs: time.Since(t0).Milliseconds(),
 			})
 			return
 		}

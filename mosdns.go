@@ -748,7 +748,8 @@ func getMosDNSMetrics() MosDNSMetrics {
 		}
 	}
 	if m.CacheQuery > 0 {
-		rate := float64(m.CacheHit+m.CacheLazyHit) / float64(m.CacheQuery) * 100.0
+		// mosdns_cache_hit_total already includes lazy hits; do not double-count CacheLazyHit.
+		rate := float64(m.CacheHit) / float64(m.CacheQuery) * 100.0
 		if rate > 100 {
 			rate = 100
 		}
@@ -1457,7 +1458,7 @@ func handleMosDNSCompatV1QueryStats(w http.ResponseWriter, r *http.Request) {
 		"ok":                  true,
 		"total_queries":       m.QueryTotal,
 		"cache_query":         m.CacheQuery,
-		"cache_hits":          m.CacheHit + m.CacheLazyHit,
+		"cache_hits":          m.CacheHit,
 		"cache_lazy_hits":     m.CacheLazyHit,
 		"cache_hit_rate":      m.CacheHitRate,
 		"cache_size":          m.CacheSize,

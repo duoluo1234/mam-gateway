@@ -1235,9 +1235,14 @@ func handleLogs(w http.ResponseWriter, r *http.Request) {
 
 func main() {
 	showVer := flag.Bool("version", false, "print panel version and exit")
+	ecmpDaemon := flag.Bool("ecmp-daemon", false, "run standalone ECMP relay daemon")
 	flag.Parse()
 	if *showVer {
 		fmt.Printf("m@m panel %s\n", panelVersion)
+		return
+	}
+	if *ecmpDaemon {
+		runECMPDaemonMode()
 		return
 	}
 	ensureMosDNSRuleFiles()
@@ -1250,6 +1255,7 @@ func main() {
 	mux.HandleFunc("/api/mam/auth/logout", handleAuthLogout)
 	mux.HandleFunc("/api/mam/auth/setup", handleAuthSetup)
 	mux.HandleFunc("/api/mam/auth/disable", handleAuthDisable)
+	mux.HandleFunc("/api/mam/audit-logs", handleAuditLogs)
 	mux.HandleFunc("/api/mam/overview", handleOverview)
 
 	// MosDNS 专属控制面 API
@@ -1363,6 +1369,8 @@ func main() {
 	mux.HandleFunc("/api/mam/dns/cfopt/run", handleDNSHostsOptAPI)
 	mux.HandleFunc("/api/mam/external/", handleExternalAccessAPI)
 	mux.HandleFunc("/api/mam/analytics/", handleAnalyticsAPI)
+	mux.HandleFunc("/api/mam/onboarding/status", handleOnboardingStatus)
+	mux.HandleFunc("/api/mam/onboarding/complete", handleOnboardingComplete)
 
 	startTrafficBarSampler()
 	startClientDNSSniffer()

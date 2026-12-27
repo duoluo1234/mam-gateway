@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -22,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -501,7 +503,52 @@ func stopECMPRuntime(rt *ecmpRuntime) {
 	rt.mu.Unlock()
 }
 
+const ecmpDaemonStatsFile = "/run/mam-ecmp-stats.json"
+
+func isECMPDaemonExternal() bool {
+	if os.Getenv("MAM_ECMP_DAEMON") == "1" {
+		return false
+	}
+	out, err := exec.Command("systemctl", "is-active", "mam-ecmp.service").Output()
+	return err == nil && strings.TrimSpace(string(out)) == "active"
+}
+
+func signalExternalECMPDaemon() {
+	_ = exec.Command("systemctl", "kill", "-s", "HUP", "mam-ecmp.service").Run()
+}
+
+func readExternalECMPStats() map[string]ECMPStats {
+	raw, err := os.ReadFile(ecmpDaemonStatsFile)
+	if err != nil {
+		return nil
+	}
+	var m map[string]ECMPStats
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	return m
+}
+
+func writeDaemonECMPStats() {
+	ecmpMu.Lock()
+	snap := make(map[string]ECMPStats, len(ecmpRuntimes))
+	for id, rt := range ecmpRuntimes {
+		snap[id] = rt.snapshot()
+	}
+	ecmpMu.Unlock()
+	if b, err := json.Marshal(snap); err == nil {
+		tmp := ecmpDaemonStatsFile + ".tmp"
+		if os.WriteFile(tmp, b, 0o644) == nil {
+			_ = os.Rename(tmp, ecmpDaemonStatsFile)
+		}
+	}
+}
+
 func syncECMPRuntimes(st ECMPState) {
+	if isECMPDaemonExternal() {
+		signalExternalECMPDaemon()
+		return
+	}
 	ecmpMu.Lock()
 	defer ecmpMu.Unlock()
 
@@ -537,8 +584,43 @@ func syncECMPRuntimes(st ECMPState) {
 }
 
 func initECMPManager() {
+	if isECMPDaemonExternal() {
+		log.Printf("[ECMP] external mam-ecmp.service is active; panel delegates ECMP listeners")
+		return
+	}
 	st := loadECMPState()
 	syncECMPRuntimes(st)
+}
+
+func runECMPDaemonMode() {
+	_ = os.Setenv("MAM_ECMP_DAEMON", "1")
+	log.Printf("[ECMP-Daemon] starting standalone ECMP relay daemon")
+	st := loadECMPState()
+	syncECMPRuntimes(st)
+	writeDaemonECMPStats()
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
+	ticker := time.NewTicker(4 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			writeDaemonECMPStats()
+		case sig := <-sigCh:
+			if sig == syscall.SIGHUP {
+				log.Printf("[ECMP-Daemon] SIGHUP received, reloading ECMP listeners")
+				syncECMPRuntimes(loadECMPState())
+				writeDaemonECMPStats()
+				continue
+			}
+			log.Printf("[ECMP-Daemon] shutting down on %v", sig)
+			syncECMPRuntimes(ECMPState{})
+			_ = os.Remove(ecmpDaemonStatsFile)
+			return
+		}
+	}
 }
 
 func inferRegionGroup(nodeName string) string {
@@ -1059,6 +1141,8 @@ func handleECMP(w http.ResponseWriter, r *http.Request) {
 	if sub == "" && r.Method == http.MethodGet {
 		st := loadECMPState()
 		cands := discoverProviderNodes()
+		extStats := readExternalECMPStats()
+		extActive := isECMPDaemonExternal()
 		ecmpMu.Lock()
 		type itemWithStats struct {
 			ECMPItem
@@ -1071,6 +1155,16 @@ func handleECMP(w http.ResponseWriter, r *http.Request) {
 			var stat ECMPStats
 			if rt, ok := ecmpRuntimes[it.ID]; ok {
 				stat = rt.snapshot()
+			} else if extStats != nil {
+				if es, ok := extStats[it.ID]; ok {
+					stat = es
+				}
+			}
+			if !stat.Running && it.Enabled && it.LocalPort > 0 && extActive {
+				if c, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", it.LocalPort), 120*time.Millisecond); err == nil {
+					_ = c.Close()
+					stat.Running = true
+				}
 			}
 			if stat.Running {
 				runningCnt++

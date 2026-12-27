@@ -44,6 +44,7 @@ type RouterAdapterConfig struct {
 	SplitMode      string   `json:"split_mode"`       // "fasttrack_minimal" | "full_split"
 	ExtraCIDRApps  []string `json:"extra_cidr_apps"`  // ["telegram", "netflix", "whatsapp"]
 	SetDHCPDNS     bool     `json:"set_dhcp_dns"`     // 是否同步将 DHCP DNS 指向 m@m
+	SyncHomePorts  bool     `json:"sync_home_ports"`  // 是否自动将回家入站端口同步到主路由端口映射
 	AutoSyncLeases bool     `json:"auto_sync_leases"` // 定时自动同步 DHCP 租约与设备备注
 	LANInterface   string   `json:"lan_interface"`    // e.g. "bridge-lan" / "br-lan" / "lan1"
 	LastStatus     string   `json:"last_status,omitempty"`
@@ -109,6 +110,7 @@ func defaultRouterAdapterConfig() RouterAdapterConfig {
 		SplitMode:      "fasttrack_minimal",
 		ExtraCIDRApps:  []string{"telegram"},
 		SetDHCPDNS:     true,
+		SyncHomePorts:  true,
 		AutoSyncLeases: false,
 		LANInterface:   "bridge-lan",
 	}
@@ -512,6 +514,73 @@ func fetchIKuaiLeases(cfg RouterAdapterConfig) ([]RouterLeaseEntry, error) {
 	return out, nil
 }
 
+type HomeInboundPortSpec struct {
+	Name      string   `json:"name"`
+	Protocol  string   `json:"protocol"`
+	Port      int      `json:"port"`
+	NetProtos []string `json:"net_protos"` // ["tcp", "udp"] or ["udp"]
+	Source    string   `json:"source"`     // "proxy" | "wireguard"
+}
+
+func collectHomeInboundPorts() []HomeInboundPortSpec {
+	var out []HomeInboundPortSpec
+	seen := map[int]bool{}
+	st := loadInboundsState()
+	for _, it := range st.Items {
+		if !it.Enabled || it.Port <= 0 || seen[it.Port] {
+			continue
+		}
+		seen[it.Port] = true
+		protos := []string{"tcp", "udp"}
+		if it.Protocol == "vless-ws" || it.Protocol == "http" {
+			protos = []string{"tcp"}
+		}
+		out = append(out, HomeInboundPortSpec{
+			Name:      it.Name,
+			Protocol:  it.Protocol,
+			Port:      it.Port,
+			NetProtos: protos,
+			Source:    "proxy",
+		})
+	}
+	wg := loadWGState()
+	if wg.Enabled && wg.Port > 0 && !seen[wg.Port] {
+		seen[wg.Port] = true
+		out = append(out, HomeInboundPortSpec{
+			Name:      "WireGuard 回家",
+			Protocol:  "wireguard",
+			Port:      wg.Port,
+			NetProtos: []string{"udp"},
+			Source:    "wireguard",
+		})
+	}
+	return out
+}
+
+func detectPrimaryIPv6ULA() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, _ := iface.Addrs()
+		for _, a := range addrs {
+			ipn, ok := a.(*net.IPNet)
+			if !ok || ipn.IP == nil || ipn.IP.To4() != nil {
+				continue
+			}
+			s := ipn.IP.String()
+			if strings.HasPrefix(strings.ToLower(s), "fd") || strings.HasPrefix(strings.ToLower(s), "fc") {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
 // --- 4. Configuration Generator & Safe Auto-Apply ---
 
 func generateRouterIntegrationScript(cfg RouterAdapterConfig) (title string, script string) {
@@ -519,11 +588,13 @@ func generateRouterIntegrationScript(cfg RouterAdapterConfig) (title string, scr
 	if gw == "" {
 		gw = "192.168.0.251"
 	}
+	gwV6 := detectPrimaryIPv6ULA()
 	lanIf := strings.TrimSpace(cfg.LANInterface)
 	if lanIf == "" {
 		lanIf = "bridge-lan"
 	}
 	cidrs := collectSelectedProxyCIDRs(cfg)
+	homePorts := collectHomeInboundPorts()
 
 	switch cfg.Type {
 	case "routeros":
@@ -555,6 +626,21 @@ func generateRouterIntegrationScript(cfg RouterAdapterConfig) (title string, scr
 				fmt.Fprintf(&sb, "/ip dhcp-server network set [find] dns-server=%s comment=\"【m@m自动对接】DHCP DNS 指向 m@m\"\n", gw)
 			}
 		}
+		if cfg.SyncHomePorts && len(homePorts) > 0 {
+			sb.WriteString("\n# --- 回家入站端口自动映射（IPv4 DNAT + IPv6 放行）---\n")
+			for _, hp := range homePorts {
+				for _, np := range hp.NetProtos {
+					fmt.Fprintf(&sb, "/ip firewall nat add chain=dstnat in-interface-list=WAN protocol=%s dst-port=%d action=dst-nat to-addresses=%s to-ports=%d comment=\"【m@m回家】%s %s/%d\"\n",
+						np, hp.Port, gw, hp.Port, hp.Name, strings.ToUpper(np), hp.Port)
+					if gwV6 != "" {
+						fmt.Fprintf(&sb, "/ipv6 firewall nat add chain=dstnat in-interface-list=WAN protocol=%s dst-port=%d action=dst-nat to-address=%s/128 to-ports=%d comment=\"【m@m回家IPv6】%s %s/%d\"\n",
+							np, hp.Port, gwV6, hp.Port, hp.Name, strings.ToUpper(np), hp.Port)
+						fmt.Fprintf(&sb, "/ipv6 firewall filter add chain=forward in-interface-list=WAN protocol=%s dst-address=%s/128 dst-port=%d action=accept comment=\"【m@m回家IPv6放行】%s %s/%d\"\n",
+							np, gwV6, hp.Port, hp.Name, strings.ToUpper(np), hp.Port)
+					}
+				}
+			}
+		}
 		return title, sb.String()
 
 	case "openwrt":
@@ -572,7 +658,18 @@ func generateRouterIntegrationScript(cfg RouterAdapterConfig) (title string, scr
 			fmt.Fprintf(&sb, "uci set network.mam_rt_%d=route\nuci set network.mam_rt_%d.interface='lan'\nuci set network.mam_rt_%d.target='%s'\nuci set network.mam_rt_%d.gateway='%s'\n",
 				i, i, i, cidr, i, gw)
 		}
-		sb.WriteString("uci commit network\n/etc/init.d/network reload\necho 'm@m Gateway 对接完成！'\n")
+		sb.WriteString("uci commit network\n/etc/init.d/network reload\n")
+		if cfg.SyncHomePorts && len(homePorts) > 0 {
+			sb.WriteString("\n# 3. 回家入站端口自动转发（WAN → m@m）\n")
+			for _, hp := range homePorts {
+				protoStr := strings.Join(hp.NetProtos, " ")
+				key := fmt.Sprintf("mam_home_%d", hp.Port)
+				fmt.Fprintf(&sb, "uci set firewall.%s=redirect\nuci set firewall.%s.name='m@m-%s'\nuci set firewall.%s.src='wan'\nuci set firewall.%s.dest='lan'\nuci set firewall.%s.proto='%s'\nuci set firewall.%s.src_dport='%d'\nuci set firewall.%s.dest_ip='%s'\nuci set firewall.%s.dest_port='%d'\nuci set firewall.%s.target='DNAT'\n",
+					key, key, hp.Name, key, key, key, protoStr, key, hp.Port, key, gw, key, hp.Port, key)
+			}
+			sb.WriteString("uci commit firewall\n/etc/init.d/firewall reload\n")
+		}
+		sb.WriteString("echo 'm@m Gateway 对接完成！'\n")
 		return title, sb.String()
 
 	case "ikuai":
@@ -674,6 +771,8 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 			"preview_title": title,
 			"preview":       script,
 			"cidr_groups":   presetAppCIDRGroups,
+			"home_ports":    collectHomeInboundPorts(),
+			"gateway_ipv6":  detectPrimaryIPv6ULA(),
 		})
 
 	case sub == "config" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
@@ -861,6 +960,108 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 				"manual":  true,
 				"message": "已生成无损对接脚本，请复制到主路由 SSH 终端一键粘贴执行",
 				"script":  script,
+			})
+		}
+
+	case sub == "sync-inbounds" && r.Method == http.MethodPost:
+		cfg := loadRouterAdapterConfig()
+		gw := strings.TrimSpace(cfg.GatewayIP)
+		if net.ParseIP(gw) == nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "无效的 m@m 网关 IPv4 地址"})
+			return
+		}
+		homePorts := collectHomeInboundPorts()
+		if len(homePorts) == 0 {
+			writeJSON(w, 200, map[string]any{"ok": true, "added": 0, "message": "当前暂无已启用的回家入站端口需要同步"})
+			return
+		}
+		gwV6 := detectPrimaryIPv6ULA()
+		switch cfg.Type {
+		case "routeros":
+			existV4 := map[string]bool{}
+			if b, err := rosAdapterReq(cfg, "GET", "/rest/ip/firewall/nat", nil); err == nil {
+				var rows []map[string]any
+				_ = json.Unmarshal(b, &rows)
+				for _, r0 := range rows {
+					if r0["chain"] == "dstnat" && r0["action"] == "dst-nat" {
+						proto, _ := r0["protocol"].(string)
+						dp, _ := r0["dst-port"].(string)
+						ta, _ := r0["to-addresses"].(string)
+						if ta == gw && dp != "" {
+							existV4[strings.ToLower(proto)+":"+dp] = true
+						}
+					}
+				}
+			}
+			existV6Nat := map[string]bool{}
+			if gwV6 != "" {
+				if b, err := rosAdapterReq(cfg, "GET", "/rest/ipv6/firewall/nat", nil); err == nil {
+					var rows []map[string]any
+					_ = json.Unmarshal(b, &rows)
+					for _, r0 := range rows {
+						if r0["chain"] == "dstnat" && r0["action"] == "dst-nat" {
+							proto, _ := r0["protocol"].(string)
+							dp, _ := r0["dst-port"].(string)
+							ta, _ := r0["to-address"].(string)
+							if strings.HasPrefix(ta, gwV6) && dp != "" {
+								existV6Nat[strings.ToLower(proto)+":"+dp] = true
+							}
+						}
+					}
+				}
+			}
+			addedV4, addedV6 := 0, 0
+			for _, hp := range homePorts {
+				portStr := fmt.Sprintf("%d", hp.Port)
+				for _, np := range hp.NetProtos {
+					key := np + ":" + portStr
+					if !existV4[key] {
+						_, err := rosAdapterReq(cfg, "PUT", "/rest/ip/firewall/nat", map[string]any{
+							"chain":             "dstnat",
+							"in-interface-list": "WAN",
+							"protocol":          np,
+							"dst-port":          portStr,
+							"action":            "dst-nat",
+							"to-addresses":      gw,
+							"to-ports":          portStr,
+							"comment":           fmt.Sprintf("【m@m回家】%s %s/%d → %s", hp.Name, strings.ToUpper(np), hp.Port, gw),
+						})
+						if err == nil {
+							addedV4++
+						}
+					}
+					if gwV6 != "" && !existV6Nat[key] {
+						_, err := rosAdapterReq(cfg, "PUT", "/rest/ipv6/firewall/nat", map[string]any{
+							"chain":             "dstnat",
+							"in-interface-list": "WAN",
+							"protocol":          np,
+							"dst-port":          portStr,
+							"action":            "dst-nat",
+							"to-address":        gwV6 + "/128",
+							"to-ports":          portStr,
+							"comment":           fmt.Sprintf("【m@m回家IPv6】%s %s/%d → %s", hp.Name, strings.ToUpper(np), hp.Port, gwV6),
+						})
+						if err == nil {
+							addedV6++
+						}
+					}
+				}
+			}
+			msg := fmt.Sprintf("回家端口同步完成：新增 IPv4 映射 %d 条，IPv6 映射 %d 条（已存在规则已自动跳过，均带中文注释）", addedV4, addedV6)
+			if addedV4 == 0 && addedV6 == 0 {
+				msg = fmt.Sprintf("所有 %d 个回家入站端口在 RouterOS 上均已就绪，无需重复添加", len(homePorts))
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "added_v4": addedV4, "added_v6": addedV6, "ports": homePorts, "message": msg})
+
+		default:
+			cfg.SyncHomePorts = true
+			_, script := generateRouterIntegrationScript(cfg)
+			writeJSON(w, 200, map[string]any{
+				"ok":      true,
+				"manual":  true,
+				"ports":   homePorts,
+				"script":  script,
+				"message": fmt.Sprintf("已将 %d 个回家入站端口合并至主路由对接脚本，请复制执行", len(homePorts)),
 			})
 		}
 

@@ -1125,6 +1125,7 @@
       { group: '页面', label: '面板外观与布局定制', sub: '设置 · 4 套实色 / 毛玻璃 / 左侧或顶部栏', kw: 'appearance theme 主题 外观 布局 玻璃', run: function () { navigate('settings', 'panel'); } },
       { group: '页面', label: 'MCP AI 协议接入', sub: '设置 · 标准 /mcp 端点与客户端接入指引', kw: 'mcp ai 协议 接入', run: function () { navigate('settings', 'mcp'); } },
       { group: '页面', label: '主路由接入指南', sub: '设置 · RouterOS / OpenWrt / 爱快一键命令', kw: 'guide ros openwrt ikuai 接入 指南', run: function () { navigate('settings', 'guide'); } },
+      { group: '动作', label: '打开首次启用接入引导向导', sub: '4 步完成主路由对接、回家端口同步、核心模式与安全密码初始化', kw: 'onboarding wizard guide 引导 向导 首次 接入 初始化', tag: '向导', run: function () { openOnboardingWizard(true); } },
       { group: '动作', label: '打开网关运行摘要与快捷重载', sub: '查看核心状态、一键重载代理与清理缓存', kw: 'health summary reload 重载 摘要 健康', tag: '操作', run: function () { openHealthSummaryModal(); } },
       { group: '动作', label: '切换一键截图脱敏', sub: '模糊公网 IP、域名、订阅链接、密钥与二维码', kw: 'privacy mask 脱敏 隐藏 截图', tag: '操作', run: function () { var b = document.getElementById('wis-privacy-btn'); if (b) b.click(); } },
       { group: '动作', label: '切换深色 / 浅色主题', sub: '即时切换全局明暗护眼模式', kw: 'dark light theme 深色 浅色 夜间', tag: '操作', run: function () { var b = document.getElementById('wis-dark-btn'); if (b) b.click(); } }
@@ -5523,40 +5524,56 @@
               el.style.display = 'none';
             }
           });
-          var list = act.recent || [];
-          if (actFilter === 'active') list = list.filter(function (x) { return x.active; });
-          else if (actFilter === 'history') list = list.filter(function (x) { return !x.active; });
-          if (!list.length) {
+          var channels = act.channels || [];
+          if (actFilter === 'active') channels = channels.filter(function (x) { return x.active; });
+          else if (actFilter === 'history') channels = channels.filter(function (x) { return !x.active && x.recent_count > 0; });
+          if (!channels.length) {
             bodyEl.innerHTML = '<div class="wis-tile" style="padding:14px;text-align:center"><div class="wis-muted" style="font-size:12.5px">' +
-              (actFilter === 'active' ? '当前暂无活跃的回家入站连接' : '暂无回家入站连入记录（手机/电脑连入自定义回家入站后会自动显示来源 IP、访问目标与流量）') +
+              (actFilter === 'active' ? '当前暂无在线回家通道' : '暂未创建回家入站通道（在上方新增 VLESS / SS / Trojan 入站后会自动按通道展示）') +
               '</div></div>';
             return;
           }
           bodyEl.innerHTML = '<div class="wis-tbl-wrap"><table class="wis-tbl"><thead><tr>' +
-            '<th>状态</th><th>连入通道</th><th>来源 IP（谁连进来）</th><th>访问目标</th><th>出站去向</th><th>流量 (↑/↓)</th><th>活跃时间</th><th style="text-align:right">操作</th>' +
+            '<th>状态</th><th>回家通道</th><th>来源 IP 与运营商</th><th>出站去向</th><th>连接 / 流量 (↑/↓)</th><th>最近活跃</th><th style="text-align:right">操作</th>' +
             '</tr></thead><tbody>' +
-            list.map(function (c) {
-              var src = (c.source_ip || '-') + (c.source_port ? (':' + c.source_port) : '');
-              var inbTag = (c.inbound_name || '-') + (c.inbound_port ? (' :' + c.inbound_port) : '');
-              var protoSub = (c.inbound_type || c.network || '') + (c.inbound_user ? (' · ' + c.inbound_user) : '');
+            channels.map(function (c) {
+              var stBadge = c.active
+                ? '<span class="wis-pill ok">● 在线 (' + (c.active_count || 0) + ')</span>'
+                : (c.recent_count > 0 ? '<span class="wis-pill">○ 已断开</span>' : '<span class="wis-pill">○ 空闲</span>');
+              var inbTag = (c.inbound_name || '-') + (c.port ? (' :' + c.port) : '');
+              var protoSub = String(c.protocol || '').toUpperCase() + (c.enabled === false ? ' · 已停用' : '');
+              var srcHtml = '<span class="wis-muted">暂无连入</span>';
+              if (c.last_source_ip) {
+                var ispPill = c.last_source_isp
+                  ? (' <span class="wis-pill acc" style="margin-left:4px">' + esc(c.last_source_isp) + '</span>')
+                  : '';
+                srcHtml = '<span class="wis-mono" style="font-size:12px">' + esc(c.last_source_ip) + '</span>' + ispPill;
+              }
+              var outHtml = '<span class="wis-muted">-</span>';
+              if (c.outbound_mode && c.outbound_mode !== '-') {
+                var hintSub = c.outbound_hint ? ('<div class="wis-muted" style="font-size:10.5px;margin-top:2px">' + esc(c.outbound_hint) + '</div>') : '';
+                outHtml = '<span class="wis-pill ' + (c.outbound_mode.indexOf('代理') >= 0 ? 'acc' : 'ok') + '">' + esc(c.outbound_mode) + '</span>' + hintSub;
+              }
+              var trafHtml = (c.upload || c.download)
+                ? ('<span class="wis-mono" style="font-size:11.5px">' + fmtBytes(c.upload || 0) + ' / ' + fmtBytes(c.download || 0) + '</span>')
+                : '<span class="wis-muted">-</span>';
               return '<tr>' +
-                '<td>' + (c.active ? '<span class="wis-pill ok">● 在线</span>' : '<span class="wis-pill">○ 已断开</span>') + '</td>' +
+                '<td>' + stBadge + '</td>' +
                 '<td><b>' + esc(inbTag) + '</b><div class="wis-muted wis-mono" style="font-size:11px">' + esc(protoSub) + '</div></td>' +
-                '<td class="wis-mono" style="font-size:12px">' + esc(src) + '</td>' +
-                '<td class="wis-mono" style="font-size:12px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(c.target || '') + '">' + esc(c.target || '-') + '</td>' +
-                '<td><span class="wis-pill acc">' + esc(c.outbound || '-') + '</span></td>' +
-                '<td class="wis-mono" style="font-size:11.5px">' + fmtBytes(c.upload || 0) + ' / ' + fmtBytes(c.download || 0) + '</td>' +
+                '<td>' + srcHtml + '</td>' +
+                '<td>' + outHtml + '</td>' +
+                '<td>' + trafHtml + '</td>' +
                 '<td class="wis-muted" style="font-size:11.5px">' + esc(fmtRelTime(c.last_seen)) + '</td>' +
-                '<td style="text-align:right">' + (c.active ? ('<button type="button" class="wis-btn sm danger" data-inb-kick="' + esc(c.id) + '">断开</button>') : '<span class="wis-muted" style="font-size:11px">-</span>') + '</td>' +
+                '<td style="text-align:right">' + (c.active ? ('<button type="button" class="wis-btn sm danger" data-inb-kick-ch="' + esc(c.inbound_id) + '">断开</button>') : '<span class="wis-muted" style="font-size:11px">-</span>') + '</td>' +
               '</tr>';
             }).join('') +
             '</tbody></table></div>';
-          bodyEl.querySelectorAll('[data-inb-kick]').forEach(function (btn) {
+          bodyEl.querySelectorAll('[data-inb-kick-ch]').forEach(function (btn) {
             btn.onclick = async function () {
               btn.disabled = true;
               try {
-                await api('/connections/' + encodeURIComponent(btn.dataset.inbKick), { method: 'DELETE' });
-                toast('已断开该入站连接');
+                await api('/inbounds/activity?inbound_id=' + encodeURIComponent(btn.dataset.inbKickCh), { method: 'DELETE' });
+                toast('已断开该回家通道的活跃连接');
                 refreshInboundActivity();
               } catch (e) { toast('断开失败: ' + e.message, true); btn.disabled = false; }
             };
@@ -6507,7 +6524,7 @@
           '</div>' +
           '<div class="rd-sbx-bar">' +
             '<select id="rd-sbx-sel" class="wis-sel" style="flex:1;min-width:220px;height:34px;box-sizing:border-box"><option value="">正在加载节点列表…</option></select>' +
-            '<input type="text" id="rd-sbx-raw" class="wis-in wis-mono" placeholder="粘贴 vless:// trojan:// ss:// vmess:// hysteria2:// tuic:// socks5:// 或 Clash YAML 节点…" style="display:none;flex:1;min-width:240px;height:34px;font-size:12px;box-sizing:border-box">' +
+            '<input type="text" id="rd-sbx-raw" class="wis-inp wis-mono" placeholder="粘贴 vless:// trojan:// ss:// vmess:// hysteria2:// tuic:// socks5:// 或 Clash YAML 节点…" style="display:none;flex:1;min-width:240px;height:34px;font-size:12px;box-sizing:border-box">' +
             '<button type="button" class="wis-btn sm pri" id="rd-sbx-run" style="height:34px;padding:0 16px;flex:none">🚀 开始全项沙盒验货</button>' +
           '</div>' +
           '<div id="rd-sbx-out"></div>' +
@@ -6523,7 +6540,7 @@
         '<div class="wis-card">' +
           '<div class="wis-card-hd" style="margin-bottom:4px;flex-wrap:wrap;gap:8px">' +
             '<div><div class="wis-card-t">🛡️ 出口 IP 纯净度与原生体检 (免 Key 多源评分)</div><div class="wis-muted" style="font-size:11.5px">综合 RDAP 官方注册国（原生/广播）· ipwho.is ASN · Shodan InternetDB 开放端口与风险标签 · DNSBL 黑名单</div></div>' +
-            '<div style="display:flex;align-items:center;gap:6px"><input type="text" id="radar-ipq-input" class="wis-in wis-mono" placeholder="输入任意 IP 体检…" style="width:170px;height:28px;font-size:11.5px;box-sizing:border-box"><button type="button" class="wis-btn sm" id="radar-ipq-btn">🔎 检测 IP</button></div>' +
+            '<div style="display:flex;align-items:center;gap:6px"><input type="text" id="radar-ipq-input" class="wis-inp wis-mono" placeholder="输入任意 IP 体检…" style="width:170px;height:28px;font-size:11.5px;box-sizing:border-box"><button type="button" class="wis-btn sm" id="radar-ipq-btn">🔎 检测 IP</button></div>' +
           '</div>' +
           '<div id="radar-ipq" class="rd-ipq-grid"><div class="wis-muted" style="font-size:12px">等待出口照妖镜发现活跃代理 IP 后自动体检…</div></div>' +
         '</div>' +
@@ -8085,16 +8102,18 @@
       var cfg = (r && r.config) || {};
       var apps = cfg.extra_cidr_apps || ['telegram'];
       var hasApp = function (k) { return apps.indexOf(k) >= 0; };
+      var homePorts = r.home_ports || [];
 
       root.innerHTML =
         '<div style="display:flex;flex-direction:column;gap:14px">' +
           '<div class="wis-card">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
-              '<div><div class="wis-card-t">🔌 多主路由自动对接器 (Router Adapters)</div><div class="wis-muted" style="font-size:12px">支持 RouterOS v7 · OpenWrt / ImmortalWrt · 爱快 iKuai v4 · OPNsense · VyOS；一键同步 DHCP 租约与设备名，无损保留主路由 FastTrack / 硬件加速</div></div>' +
+              '<div><div class="wis-card-t">多主路由自动对接器 (Router Adapters)</div><div class="wis-muted" style="font-size:12px">支持 RouterOS v7 · OpenWrt / ImmortalWrt · 爱快 iKuai v4 · OPNsense · VyOS；一键同步 DHCP 租约、回家端口映射与无损 FastTrack 分流</div></div>' +
               '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
-                '<button type="button" class="wis-btn sm" id="ra-test-btn">🔌 测试主路由连通</button>' +
-                '<button type="button" class="wis-btn sm" id="ra-sync-btn">🔄 同步 DHCP 租约与备注</button>' +
-                '<button type="button" class="wis-btn sm pri" id="ra-save-btn">💾 保存配置并生成脚本</button>' +
+                '<button type="button" class="wis-btn sm" id="ra-wizard-btn">🚀 首次接入引导</button>' +
+                '<button type="button" class="wis-btn sm" id="ra-test-btn">测试主路由连通</button>' +
+                '<button type="button" class="wis-btn sm" id="ra-sync-btn">同步 DHCP 租约</button>' +
+                '<button type="button" class="wis-btn sm pri" id="ra-save-btn">保存配置并生成脚本</button>' +
               '</div>' +
             '</div>' +
             (cfg.last_status ? '<div style="margin-bottom:12px;padding:8px 12px;border-radius:10px;background:rgba(16,185,129,.11);border:1px solid rgba(52,211,153,.3);font-size:12px;color:#6ee7b7">✅ 上次连通状态：<b>' + esc(cfg.last_status) + '</b>' + (cfg.last_check_at ? (' · ' + esc(cfg.last_check_at)) : '') + (cfg.last_sync_count ? (' · 已同步 ' + cfg.last_sync_count + ' 台设备租约') : '') + '</div>' : '') +
@@ -8105,11 +8124,11 @@
                     return '<option value="' + o[0] + '" ' + (cfg.type === o[0] ? 'selected' : '') + '>' + o[1] + '</option>';
                   }).join('') +
                 '</select></div>' +
-              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">主路由管理地址 (HTTP/HTTPS)</div><input id="ra-url" class="wis-in wis-mono" style="width:100%;box-sizing:border-box" value="' + esc(cfg.base_url || 'http://192.168.0.1') + '" placeholder="http://192.168.0.1"></div>' +
-              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">管理员账号</div><input id="ra-user" class="wis-in wis-mono" style="width:100%;box-sizing:border-box" value="' + esc(cfg.username || 'admin') + '"></div>' +
-              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">管理员密码（留空或星号保持原密码）</div><input id="ra-pass" type="password" class="wis-in wis-mono" style="width:100%;box-sizing:border-box" value="' + esc(cfg.password || '') + '" placeholder="输入主路由密码"></div>' +
-              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">本机 m@m 网关 IPv4</div><input id="ra-gw" class="wis-in wis-mono" style="width:100%;box-sizing:border-box" value="' + esc(cfg.gateway_ip || '') + '"></div>' +
-              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">主路由内网接口名</div><input id="ra-lan" class="wis-in wis-mono" style="width:100%;box-sizing:border-box" value="' + esc(cfg.lan_interface || 'bridge-lan') + '" placeholder="bridge-lan / br-lan / lan1"></div>' +
+              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">主路由管理地址 (HTTP/HTTPS)</div><input id="ra-url" class="wis-inp wis-mono" style="width:100%;box-sizing:border-box" value="' + esc(cfg.base_url || 'http://192.168.0.1') + '" placeholder="http://192.168.0.1"></div>' +
+              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">管理员账号</div><input id="ra-user" class="wis-inp wis-mono" style="width:100%;box-sizing:border-box" value="' + esc(cfg.username || 'admin') + '"></div>' +
+              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">管理员密码（留空或星号保持原密码）</div><input id="ra-pass" type="password" class="wis-inp wis-mono" style="width:100%;box-sizing:border-box" value="' + esc(cfg.password || '') + '" placeholder="输入主路由密码"></div>' +
+              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">本机 m@m 网关 IPv4</div><input id="ra-gw" class="wis-inp wis-mono" style="width:100%;box-sizing:border-box" value="' + esc(cfg.gateway_ip || '') + '"></div>' +
+              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">主路由内网接口名</div><input id="ra-lan" class="wis-inp wis-mono" style="width:100%;box-sizing:border-box" value="' + esc(cfg.lan_interface || 'bridge-lan') + '" placeholder="bridge-lan / br-lan / lan1"></div>' +
             '</div>' +
             '<div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(148,163,184,.14);display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">' +
               '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">透明分流牵引架构</div>' +
@@ -8126,8 +8145,20 @@
             '</div>' +
             '<div style="margin-top:12px;display:flex;gap:18px;flex-wrap:wrap;font-size:12.5px">' +
               '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="ra-dhcp-dns" ' + (cfg.set_dhcp_dns !== false ? 'checked' : '') + '> 将主路由 DHCP 下发 DNS 设为 m@m</label>' +
+              '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="ra-sync-home" ' + (cfg.sync_home_ports !== false ? 'checked' : '') + '> 一并同步回家入站端口（IPv4 DNAT + IPv6 放行）</label>' +
               '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="ra-auto-lease" ' + (cfg.auto_sync_leases ? 'checked' : '') + '> 后台定时自动同步主路由 DHCP 租约与设备备注名</label>' +
               '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="ra-skip-tls" ' + (cfg.skip_tls_verify !== false ? 'checked' : '') + '> 忽略主路由自签 HTTPS 证书校验</label>' +
+            '</div>' +
+            '<div class="wis-tile" style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">' +
+              '<div>' +
+                '<div style="font-size:12.5px;font-weight:700">自动识别到的回家入站端口（共 ' + homePorts.length + ' 项）</div>' +
+                '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' +
+                  (homePorts.length ? homePorts.map(function (hp) {
+                    return '<span class="wis-pill acc wis-mono">' + esc(hp.name) + ' · ' + esc((hp.net_protos || []).join('/').toUpperCase()) + '/' + hp.port + '</span>';
+                  }).join('') : '<span class="wis-muted" style="font-size:12px">暂未启用任何代理入站或 WireGuard 回家通道</span>') +
+                '</div>' +
+              '</div>' +
+              '<button type="button" class="wis-btn sm pri" id="ra-sync-home-btn" ' + (homePorts.length ? '' : 'disabled') + '>⚡ 一键同步回家端口到主路由</button>' +
             '</div>' +
           '</div>' +
           '<div class="wis-card">' +
@@ -8157,10 +8188,25 @@
           split_mode: document.getElementById('ra-mode').value,
           extra_cidr_apps: extra,
           set_dhcp_dns: document.getElementById('ra-dhcp-dns').checked,
+          sync_home_ports: document.getElementById('ra-sync-home').checked,
           auto_sync_leases: document.getElementById('ra-auto-lease').checked,
           skip_tls_verify: document.getElementById('ra-skip-tls').checked
         };
       }
+
+      document.getElementById('ra-wizard-btn').onclick = function () { openOnboardingWizard(true); };
+      document.getElementById('ra-sync-home-btn').onclick = async function () {
+        var btn = document.getElementById('ra-sync-home-btn');
+        btn.disabled = true; btn.textContent = '同步端口中…';
+        try {
+          await api('/router-adapter/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(readForm()) });
+          var res = await api('/router-adapter/sync-inbounds', { method: 'POST' });
+          if (!res.ok) throw new Error(res.error || '同步失败');
+          toast(res.message || '回家端口同步完成');
+          if (res.script) document.getElementById('ra-prev-code').textContent = res.script;
+        } catch (e) { toast('回家端口同步失败：' + e.message, true); }
+        finally { btn.disabled = false; btn.textContent = '⚡ 一键同步回家端口到主路由'; }
+      };
 
       document.getElementById('ra-save-btn').onclick = async function () {
         try {
@@ -8246,7 +8292,7 @@
               groups.map(function (g, gi) {
                 return '<div style="padding:12px 14px;border-radius:12px;border:1px solid rgba(148,163,184,.18);background:rgba(15,23,42,.38);display:flex;flex-direction:column;gap:8px">' +
                   '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px">' +
-                    '<input class="wis-in" data-dg-name="' + gi + '" value="' + esc(g.name) + '" style="font-weight:700;font-size:13px;height:28px;flex:1;box-sizing:border-box" ' + (g.id === 'default' ? 'readonly' : '') + '>' +
+                    '<input class="wis-inp" data-dg-name="' + gi + '" value="' + esc(g.name) + '" style="font-weight:700;font-size:13px;height:28px;flex:1;box-sizing:border-box" ' + (g.id === 'default' ? 'readonly' : '') + '>' +
                     '<span class="wis-pill ' + (g.schedule_active ? 'warn' : 'acc') + ' wis-mono">' + (g.schedule_active ? '⏰ 定时管控中' : (g.member_count + ' 台设备')) + '</span>' +
                     (!g.builtin ? '<button type="button" class="wis-btn sm" data-dg-del="' + gi + '" style="padding:2px 7px;color:#f87171">删</button>' : '') +
                   '</div>' +
@@ -8262,7 +8308,7 @@
                         '<input type="checkbox" data-dg-schen="' + gi + '" ' + (g.schedule_enable ? 'checked' : '') + '>' +
                       '</label>' +
                       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">' +
-                        '<input class="wis-in wis-mono" data-dg-win="' + gi + '" value="' + esc(g.schedule_window || '22:30-07:00') + '" placeholder="22:30-07:00" style="height:28px;font-size:11.5px;box-sizing:border-box">' +
+                        '<input class="wis-inp wis-mono" data-dg-win="' + gi + '" value="' + esc(g.schedule_window || '22:30-07:00') + '" placeholder="22:30-07:00" style="height:28px;font-size:11.5px;box-sizing:border-box">' +
                         '<select class="wis-sel" data-dg-schtgt="' + gi + '" style="height:28px;font-size:11.5px;box-sizing:border-box">' +
                           '<option value="REJECT" ' + (g.schedule_target === 'REJECT' ? 'selected' : '') + '>时段内：断网拦截</option>' +
                           '<option value="DIRECT" ' + (g.schedule_target === 'DIRECT' ? 'selected' : '') + '>时段内：仅国内直连</option>' +
@@ -8286,9 +8332,9 @@
                   return '<option value="' + esc((c.mac || '') + '|' + (c.ip || '') + '|' + (c.alias || c.ros_name || '')) + '">' + esc(lbl) + '</option>';
                 }).join('') +
               '</select>' +
-              '<input id="dg-in-mac" class="wis-in wis-mono" placeholder="设备 MAC (如 AA:BB:CC:DD:EE:FF)" style="width:190px;height:32px;box-sizing:border-box">' +
-              '<input id="dg-in-ip" class="wis-in wis-mono" placeholder="当前 IPv4" style="width:135px;height:32px;box-sizing:border-box">' +
-              '<input id="dg-in-name" class="wis-in" placeholder="设备备注名（如 客厅电视）" style="width:165px;height:32px;box-sizing:border-box">' +
+              '<input id="dg-in-mac" class="wis-inp wis-mono" placeholder="设备 MAC (如 AA:BB:CC:DD:EE:FF)" style="width:190px;height:32px;box-sizing:border-box">' +
+              '<input id="dg-in-ip" class="wis-inp wis-mono" placeholder="当前 IPv4" style="width:135px;height:32px;box-sizing:border-box">' +
+              '<input id="dg-in-name" class="wis-inp" placeholder="设备备注名（如 客厅电视）" style="width:165px;height:32px;box-sizing:border-box">' +
               '<select id="dg-in-grp" class="wis-sel" style="width:165px;height:32px;box-sizing:border-box">' +
                 groups.filter(function (g) { return g.id !== 'default'; }).map(function (g) { return '<option value="' + esc(g.id) + '">' + esc(g.name) + '</option>'; }).join('') +
               '</select>' +
@@ -8426,9 +8472,9 @@
               '</div>' +
             '</div>' +
             '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;align-items:center">' +
-              '<input id="ho-dom" class="wis-in wis-mono" placeholder="目标域名 (如 blog.example.com)" style="width:200px;height:32px;box-sizing:border-box">' +
-              '<input id="ho-ips" class="wis-in wis-mono" placeholder="多个候选 IP 用逗号分隔（勾选 CF 优选时可留空）" style="flex:1;min-width:220px;height:32px;box-sizing:border-box">' +
-              '<input id="ho-port" type="number" class="wis-in wis-mono" value="443" placeholder="端口" style="width:76px;height:32px;box-sizing:border-box">' +
+              '<input id="ho-dom" class="wis-inp wis-mono" placeholder="目标域名 (如 blog.example.com)" style="width:200px;height:32px;box-sizing:border-box">' +
+              '<input id="ho-ips" class="wis-inp wis-mono" placeholder="多个候选 IP 用逗号分隔（勾选 CF 优选时可留空）" style="flex:1;min-width:220px;height:32px;box-sizing:border-box">' +
+              '<input id="ho-port" type="number" class="wis-inp wis-mono" value="443" placeholder="端口" style="width:76px;height:32px;box-sizing:border-box">' +
               '<label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer"><input type="checkbox" id="ho-cf"> ⚡ 采用 CF 最优 IP</label>' +
               '<button type="button" class="wis-btn sm" id="ho-add-btn" style="height:32px">+ 添加规则</button>' +
             '</div>' +
@@ -8538,8 +8584,8 @@
             '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px">' +
               '<select id="ddns-prov" class="wis-sel" style="width:140px;height:32px;box-sizing:border-box"><option value="cloudflare">Cloudflare</option><option value="dnspod">DNSPod</option><option value="webhook">Webhook URL</option></select>' +
               '<select id="ddns-stk" class="wis-sel" style="width:110px;height:32px;box-sizing:border-box"><option value="ipv4">公网 IPv4</option><option value="ipv6">公网 IPv6</option></select>' +
-              '<input id="ddns-dom" class="wis-in wis-mono" placeholder="完整域名 (如 home.example.com)" style="width:210px;height:32px;box-sizing:border-box">' +
-              '<input id="ddns-tok" type="password" class="wis-in wis-mono" placeholder="CF API Token / DNSPod ID,Token / Webhook" style="flex:1;min-width:210px;height:32px;box-sizing:border-box">' +
+              '<input id="ddns-dom" class="wis-inp wis-mono" placeholder="完整域名 (如 home.example.com)" style="width:210px;height:32px;box-sizing:border-box">' +
+              '<input id="ddns-tok" type="password" class="wis-inp wis-mono" placeholder="CF API Token / DNSPod ID,Token / Webhook" style="flex:1;min-width:210px;height:32px;box-sizing:border-box">' +
               '<button type="button" class="wis-btn sm" id="ddns-add">+ 添加 DDNS</button>' +
             '</div>' +
             '<div style="overflow-x:auto"><table class="wis-tbl" style="width:100%">' +
@@ -8591,15 +8637,15 @@
             '</div>' +
             '<div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,.38);border:1px solid rgba(148,163,184,.16);margin-bottom:12px;font-size:12.5px">' +
               '<label style="display:inline-flex;align-items:center;gap:6px;font-weight:700;cursor:pointer"><input type="checkbox" id="ext-rp-en" ' + (pl.enabled ? 'checked' : '') + '> 启用反向代理监听</label>' +
-              '<span>HTTP 端口 <input id="ext-rp-http" type="number" class="wis-in wis-mono" value="' + (pl.http_port || 8080) + '" style="width:82px;height:28px;box-sizing:border-box"></span>' +
-              '<span>HTTPS 端口 <input id="ext-rp-https" type="number" class="wis-in wis-mono" value="' + (pl.https_port || 8443) + '" style="width:82px;height:28px;box-sizing:border-box"></span>' +
+              '<span>HTTP 端口 <input id="ext-rp-http" type="number" class="wis-inp wis-mono" value="' + (pl.http_port || 8080) + '" style="width:82px;height:28px;box-sizing:border-box"></span>' +
+              '<span>HTTPS 端口 <input id="ext-rp-https" type="number" class="wis-inp wis-mono" value="' + (pl.https_port || 8443) + '" style="width:82px;height:28px;box-sizing:border-box"></span>' +
               '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="ext-rp-redir" ' + (pl.redirect_http ? 'checked' : '') + '> HTTP 自动 301 跳转 HTTPS</label>' +
             '</div>' +
             '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px">' +
-              '<input id="rp-dom" class="wis-in wis-mono" placeholder="前端域名 (如 nas.example.com)" style="width:190px;height:32px;box-sizing:border-box">' +
-              '<input id="rp-path" class="wis-in wis-mono" value="/" placeholder="路径前缀 /" style="width:95px;height:32px;box-sizing:border-box">' +
-              '<input id="rp-tgt" class="wis-in wis-mono" placeholder="内网目标 (如 http://192.168.0.211:8006)" style="flex:1;min-width:210px;height:32px;box-sizing:border-box">' +
-              '<input id="rp-acl" class="wis-in wis-mono" placeholder="白名单 CIDR（空=不限）" style="width:165px;height:32px;box-sizing:border-box">' +
+              '<input id="rp-dom" class="wis-inp wis-mono" placeholder="前端域名 (如 nas.example.com)" style="width:190px;height:32px;box-sizing:border-box">' +
+              '<input id="rp-path" class="wis-inp wis-mono" value="/" placeholder="路径前缀 /" style="width:95px;height:32px;box-sizing:border-box">' +
+              '<input id="rp-tgt" class="wis-inp wis-mono" placeholder="内网目标 (如 http://192.168.0.211:8006)" style="flex:1;min-width:210px;height:32px;box-sizing:border-box">' +
+              '<input id="rp-acl" class="wis-inp wis-mono" placeholder="白名单 CIDR（空=不限）" style="width:165px;height:32px;box-sizing:border-box">' +
               '<label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer"><input type="checkbox" id="rp-skip" checked> 忽略后端自签</label>' +
               '<button type="button" class="wis-btn sm" id="rp-add">+ 添加反代</button>' +
             '</div>' +
@@ -8624,17 +8670,17 @@
               '<div><div class="wis-card-t">🎯 端口映射管理（自动跟随局域网设备 MAC 换 IP + 实时流量统计）</div><div class="wis-muted" style="font-size:12px">绑定目标设备 MAC 地址后，即使内网设备 DHCP 租期到期换了新 IP，后台也会在 30 秒内无缝热切换转发目标</div></div>' +
             '</div>' +
             '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;align-items:center">' +
-              '<input id="pf-name" class="wis-in" placeholder="备注（如 NAS 远程）" style="width:140px;height:32px;box-sizing:border-box">' +
+              '<input id="pf-name" class="wis-inp" placeholder="备注（如 NAS 远程）" style="width:140px;height:32px;box-sizing:border-box">' +
               '<select id="pf-proto" class="wis-sel" style="width:105px;height:32px;box-sizing:border-box"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="both">TCP+UDP</option></select>' +
-              '<input id="pf-lport" type="number" class="wis-in wis-mono" placeholder="外部监听端口" style="width:118px;height:32px;box-sizing:border-box">' +
+              '<input id="pf-lport" type="number" class="wis-inp wis-mono" placeholder="外部监听端口" style="width:118px;height:32px;box-sizing:border-box">' +
               '<select id="pf-dev" class="wis-sel" style="width:190px;height:32px;box-sizing:border-box"><option value="">— 选设备自动绑 MAC —</option>' +
                 clients.filter(function (c) { return c.ip; }).map(function (c) {
                   return '<option value="' + esc((c.mac || '') + '|' + c.ip + '|' + (c.alias || c.ros_name || '')) + '">' + esc([c.alias || c.ros_name || '设备', c.ip, c.mac].filter(Boolean).join(' · ')) + '</option>';
                 }).join('') +
               '</select>' +
-              '<input id="pf-mac" class="wis-in wis-mono" placeholder="目标 MAC (可选)" style="width:155px;height:32px;box-sizing:border-box">' +
-              '<input id="pf-tip" class="wis-in wis-mono" placeholder="目标 IP" style="width:128px;height:32px;box-sizing:border-box">' +
-              '<input id="pf-tport" type="number" class="wis-in wis-mono" placeholder="内部端口" style="width:96px;height:32px;box-sizing:border-box">' +
+              '<input id="pf-mac" class="wis-inp wis-mono" placeholder="目标 MAC (可选)" style="width:155px;height:32px;box-sizing:border-box">' +
+              '<input id="pf-tip" class="wis-inp wis-mono" placeholder="目标 IP" style="width:128px;height:32px;box-sizing:border-box">' +
+              '<input id="pf-tport" type="number" class="wis-inp wis-mono" placeholder="内部端口" style="width:96px;height:32px;box-sizing:border-box">' +
               '<button type="button" class="wis-btn sm pri" id="pf-add">+ 添加映射</button>' +
             '</div>' +
             '<div style="overflow-x:auto"><table class="wis-tbl" style="width:100%">' +
@@ -8688,9 +8734,9 @@
         wrap.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(8,12,24,.75);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:16px';
         wrap.innerHTML = '<div style="width:100%;max-width:520px;background:#111827;border:1px solid rgba(148,163,184,.28);border-radius:16px;padding:20px;color:#e5e7eb;display:flex;flex-direction:column;gap:10px">' +
           '<div style="font-size:15px;font-weight:700">📥 导入自有 PEM 证书与私钥</div>' +
-          '<input id="ci-name" class="wis-in" placeholder="证书备注名（可选，留空自动取域名）" style="width:100%;box-sizing:border-box">' +
-          '<textarea id="ci-crt" class="wis-in wis-mono" rows="5" placeholder="粘贴完整证书链 (-----BEGIN CERTIFICATE----- ...)" style="width:100%;box-sizing:border-box;font-size:11px"></textarea>' +
-          '<textarea id="ci-key" class="wis-in wis-mono" rows="5" placeholder="粘贴私钥 (-----BEGIN PRIVATE KEY----- ...)" style="width:100%;box-sizing:border-box;font-size:11px"></textarea>' +
+          '<input id="ci-name" class="wis-inp" placeholder="证书备注名（可选，留空自动取域名）" style="width:100%;box-sizing:border-box">' +
+          '<textarea id="ci-crt" class="wis-inp wis-mono" rows="5" placeholder="粘贴完整证书链 (-----BEGIN CERTIFICATE----- ...)" style="width:100%;box-sizing:border-box;font-size:11px"></textarea>' +
+          '<textarea id="ci-key" class="wis-inp wis-mono" rows="5" placeholder="粘贴私钥 (-----BEGIN PRIVATE KEY----- ...)" style="width:100%;box-sizing:border-box;font-size:11px"></textarea>' +
           '<div style="display:flex;justify-content:flex-end;gap:8px"><button type="button" class="wis-btn sm" id="ci-cancel">取消</button><button type="button" class="wis-btn sm pri" id="ci-ok">验证并导入</button></div></div>';
         document.body.appendChild(wrap);
         document.getElementById('ci-cancel').onclick = function () { wrap.remove(); };
@@ -8828,9 +8874,9 @@
               '<button type="button" class="wis-btn sm pri" id="an-save-cfg">💾 保存存储预算</button>' +
             '</div>' +
             '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:12px">' +
-              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">存储容量预算上限 (KB)</div><input id="an-budget" type="number" class="wis-in wis-mono" value="' + cfg.budget_kb + '" style="width:100%;box-sizing:border-box"></div>' +
-              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">小时级明细保留天数</div><input id="an-hdays" type="number" class="wis-in wis-mono" value="' + cfg.hourly_keep_days + '" style="width:100%;box-sizing:border-box"></div>' +
-              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">按日长期趋势保留天数</div><input id="an-ddays" type="number" class="wis-in wis-mono" value="' + cfg.daily_keep_days + '" style="width:100%;box-sizing:border-box"></div>' +
+              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">存储容量预算上限 (KB)</div><input id="an-budget" type="number" class="wis-inp wis-mono" value="' + cfg.budget_kb + '" style="width:100%;box-sizing:border-box"></div>' +
+              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">小时级明细保留天数</div><input id="an-hdays" type="number" class="wis-inp wis-mono" value="' + cfg.hourly_keep_days + '" style="width:100%;box-sizing:border-box"></div>' +
+              '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">按日长期趋势保留天数</div><input id="an-ddays" type="number" class="wis-inp wis-mono" value="' + cfg.daily_keep_days + '" style="width:100%;box-sizing:border-box"></div>' +
             '</div>' +
             '<div style="display:flex;flex-wrap:wrap;gap:8px">' +
               '<button type="button" class="wis-btn sm" data-an-clean="hourly">清理小时级明细（保留按日总量）</button>' +
@@ -8873,12 +8919,196 @@
   }
 
   /* ==========================================================================
+   * 12.9 First-Run Interactive Onboarding Wizard (Match-style 4-Step Setup)
+   * ========================================================================== */
+  async function openOnboardingWizard(manual) {
+    var st = {};
+    try { st = await api('/onboarding/status'); } catch (e) { if (!manual) return; }
+    if (!manual && !st.needs_wizard) return;
+
+    var step = 1;
+    var ra = { type: st.router_type || 'routeros', base_url: st.router_url || 'http://192.168.0.1', username: 'admin', password: '', gateway_ip: st.gateway_ip || '', split_mode: 'fasttrack_minimal', set_dhcp_dns: true, sync_home_ports: true, skip_tls_verify: true };
+    try {
+      var rc = await api('/router-adapter/config');
+      if (rc && rc.config) Object.assign(ra, rc.config);
+    } catch (e) {}
+
+    function renderStep() {
+      var stepsBar = ['1. 主路由与回家端口', '2. 订阅与核心模式', '3. 面板安全锁', '4. 校验完成'].map(function (lbl, idx) {
+        var n = idx + 1;
+        var cls = n === step ? 'wis-pill acc' : (n < step ? 'wis-pill ok' : 'wis-pill');
+        return '<span class="' + cls + '" style="cursor:pointer" data-ob-step="' + n + '">' + (n < step ? '✓ ' : '') + lbl + '</span>';
+      }).join('');
+
+      var body = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid var(--w-line)">' + stepsBar + '</div>';
+      var foot = '';
+
+      if (step === 1) {
+        var hpList = st.home_ports || [];
+        body +=
+          '<div class="wis-muted" style="font-size:12.5px;margin-bottom:10px">选择你的主路由系统并测试连通性；m@m 将自动保留主路由 FastTrack 硬件加速，并同步回家入站端口（IPv4 DNAT + IPv6 放行）。</div>' +
+          '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px">' +
+            '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">主路由类型</div><select id="ob-rtype" class="wis-sel" style="width:100%;box-sizing:border-box">' +
+              [['routeros', 'MikroTik RouterOS v7'], ['openwrt', 'OpenWrt / ImmortalWrt'], ['ikuai', '爱快 iKuai v3/v4'], ['opnsense', 'OPNsense'], ['vyos', 'VyOS']].map(function (o) {
+                return '<option value="' + o[0] + '" ' + (ra.type === o[0] ? 'selected' : '') + '>' + o[1] + '</option>';
+              }).join('') +
+            '</select></div>' +
+            '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">主路由管理地址</div><input id="ob-rurl" class="wis-inp wis-mono" style="width:100%;box-sizing:border-box" value="' + esc(ra.base_url || 'http://192.168.0.1') + '"></div>' +
+            '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">管理员账号</div><input id="ob-ruser" class="wis-inp wis-mono" style="width:100%;box-sizing:border-box" value="' + esc(ra.username || 'admin') + '"></div>' +
+            '<div><div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">管理员密码</div><input id="ob-rpass" type="password" class="wis-inp wis-mono" style="width:100%;box-sizing:border-box" value="' + esc(ra.password || '') + '" placeholder="留空保持原密码"></div>' +
+          '</div>' +
+          '<div class="wis-tile" style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
+            '<div style="font-size:12px"><div>本机网关：<b>' + esc(ra.gateway_ip || '-') + '</b>' + (st.gateway_ipv6 ? (' · IPv6 <span class="wis-mono">' + esc(st.gateway_ipv6) + '</span>') : '') + '</div>' +
+            '<div class="wis-muted" style="margin-top:3px">待同步回家端口：' + (hpList.length ? hpList.map(function (p) { return esc(p.name) + ':' + p.port; }).join(' · ') : '暂无（可在入站页随时创建）') + '</div></div>' +
+            '<div style="display:flex;gap:6px"><button type="button" class="wis-btn sm" id="ob-test-r">测试连通</button><button type="button" class="wis-btn sm pri" id="ob-sync-hp" ' + (hpList.length ? '' : 'disabled') + '>同步回家端口</button></div>' +
+          '</div>' +
+          '<div id="ob-r-msg" class="wis-muted" style="font-size:12px;margin-top:8px"></div>';
+        foot = '<button type="button" class="wis-btn ghost" id="ob-skip">稍后配置</button><button type="button" class="wis-btn pri" id="ob-next">保存并下一步 →</button>';
+      } else if (step === 2) {
+        body +=
+          '<div class="wis-muted" style="font-size:12.5px;margin-bottom:10px">确认代理节点订阅与 MosDNS 分流模式（已导入订阅可直接下一步，新装机可在此粘贴订阅链接）。</div>' +
+          '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px">' +
+            '<div class="wis-tile"><div class="wis-muted" style="font-size:11.5px">当前激活核心</div><div style="font-weight:800;margin-top:4px">' + esc(st.active_core || 'mihomo') + ' <span class="wis-pill ok">运行中</span></div></div>' +
+            '<div class="wis-tile"><div class="wis-muted" style="font-size:11.5px">当前 DNS 模式 / 节点订阅</div><div style="font-weight:800;margin-top:4px">' + esc(st.dns_mode || 'realip-geoip') + ' · <span class="wis-pill ' + (st.provider_count > 0 ? 'ok' : 'warn') + '">订阅 ' + (st.provider_count || 0) + ' 个</span></div></div>' +
+          '</div>' +
+          '<div class="wis-tile">' +
+            '<div style="font-size:12.5px;font-weight:700;margin-bottom:8px">快速新增节点订阅（可选）</div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+              '<input id="ob-sub-name" class="wis-inp" style="max-width:160px" placeholder="订阅名称（如 主力机场）">' +
+              '<input id="ob-sub-url" class="wis-inp wis-mono" style="flex:1;min-width:220px" placeholder="粘贴 Clash / Mihomo 订阅 URL (https://...)">' +
+              '<button type="button" class="wis-btn sm pri" id="ob-sub-add">立即导入</button>' +
+            '</div>' +
+          '</div>';
+        foot = '<button type="button" class="wis-btn" id="ob-prev">← 上一步</button><button type="button" class="wis-btn pri" id="ob-next">下一步 →</button>';
+      } else if (step === 3) {
+        body +=
+          '<div class="wis-muted" style="font-size:12.5px;margin-bottom:10px">为防止局域网未授权设备或恶意网页篡改网关配置，建议开启面板登录密码保护（已内置 CSRF 跨站拦截与写操作审计）。</div>' +
+          '<div class="wis-tile">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><b>面板管理登录保护</b>' +
+              (st.auth_enabled ? '<span class="wis-pill ok">已开启保护</span>' : '<span class="wis-pill warn">尚未设置密码</span>') +
+            '</div>' +
+            (st.auth_enabled
+              ? '<div class="wis-muted" style="font-size:12px">当前面板已开启密码登录保护，如需修改密码可前往「设置 → 面板与外观」。</div>'
+              : '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px">' +
+                  '<input id="ob-au" class="wis-inp" value="admin" placeholder="管理员用户名">' +
+                  '<input id="ob-ap" type="password" class="wis-inp" placeholder="设置登录密码（至少 6 位，留空则跳过）">' +
+                '</div><div style="margin-top:10px"><button type="button" class="wis-btn sm pri" id="ob-auth-save">🔒 立即启用登录保护</button></div>') +
+          '</div>';
+        foot = '<button type="button" class="wis-btn" id="ob-prev">← 上一步</button><button type="button" class="wis-btn pri" id="ob-next">下一步 →</button>';
+      } else {
+        body +=
+          '<div style="text-align:center;padding:12px 6px">' +
+            '<div style="font-size:32px;margin-bottom:8px">🎉</div>' +
+            '<div style="font-size:16px;font-weight:800;margin-bottom:6px">m@m Gateway 接入就绪</div>' +
+            '<div class="wis-muted" style="font-size:12.5px;margin-bottom:14px">所有基础项已核验完毕，现在可以前往分流雷达验货或直接享受零泄漏透明代理与回家通道。</div>' +
+            '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;text-align:left">' +
+              '<div class="wis-tile"><div class="wis-muted" style="font-size:11.5px">主路由对接</div><div style="font-weight:700;margin-top:4px">' + esc(ra.type) + ' · ' + esc(ra.base_url) + '</div></div>' +
+              '<div class="wis-tile"><div class="wis-muted" style="font-size:11.5px">代理与 DNS 核心</div><div style="font-weight:700;margin-top:4px">' + esc(st.active_core || 'mihomo') + ' + MosDNS (' + esc(st.dns_mode || 'realip') + ')</div></div>' +
+              '<div class="wis-tile"><div class="wis-muted" style="font-size:11.5px">回家入站端口</div><div style="font-weight:700;margin-top:4px">' + ((st.home_ports || []).length) + ' 个通道已识别</div></div>' +
+              '<div class="wis-tile"><div class="wis-muted" style="font-size:11.5px">面板安全锁</div><div style="font-weight:700;margin-top:4px">' + (st.auth_enabled ? '<span class="wis-pill ok">已开启</span>' : '<span class="wis-pill warn">未开启</span>') + '</div></div>' +
+            '</div>' +
+          '</div>';
+        foot = '<button type="button" class="wis-btn" id="ob-prev">← 上一步</button><button type="button" class="wis-btn pri" id="ob-done">完成并开始使用</button>';
+      }
+
+      openModal('🚀 m@m Gateway 快速接入引导 (' + step + '/4)', body, foot);
+      document.querySelectorAll('[data-ob-step]').forEach(function (el) {
+        el.onclick = function () { step = Number(el.dataset.obStep) || 1; renderStep(); };
+      });
+      var bSkip = document.getElementById('ob-skip');
+      if (bSkip) bSkip.onclick = async function () {
+        await api('/onboarding/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ skipped: true }) }).catch(function () {});
+        closeModal();
+      };
+      var bPrev = document.getElementById('ob-prev');
+      if (bPrev) bPrev.onclick = function () { step = Math.max(1, step - 1); renderStep(); };
+      var bNext = document.getElementById('ob-next');
+      if (bNext) bNext.onclick = async function () {
+        if (step === 1) {
+          ra.type = document.getElementById('ob-rtype').value;
+          ra.base_url = document.getElementById('ob-rurl').value.trim();
+          ra.username = document.getElementById('ob-ruser').value.trim();
+          ra.password = document.getElementById('ob-rpass').value;
+          await api('/router-adapter/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ra) }).catch(function () {});
+        }
+        step = Math.min(4, step + 1);
+        renderStep();
+      };
+      var bTest = document.getElementById('ob-test-r');
+      if (bTest) bTest.onclick = async function () {
+        ra.type = document.getElementById('ob-rtype').value;
+        ra.base_url = document.getElementById('ob-rurl').value.trim();
+        ra.username = document.getElementById('ob-ruser').value.trim();
+        ra.password = document.getElementById('ob-rpass').value;
+        bTest.disabled = true; bTest.textContent = '测试中…';
+        try {
+          var r = await api('/router-adapter/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ra) });
+          var msg = document.getElementById('ob-r-msg');
+          if (!r.ok) throw new Error(r.error || '连通失败');
+          if (msg) msg.innerHTML = '<span style="color:#34d399">✅ ' + esc(r.summary) + '</span>';
+        } catch (e) {
+          var msg2 = document.getElementById('ob-r-msg');
+          if (msg2) msg2.innerHTML = '<span style="color:#f87171">❌ ' + esc(e.message) + '</span>';
+        } finally { bTest.disabled = false; bTest.textContent = '测试连通'; }
+      };
+      var bSyncHp = document.getElementById('ob-sync-hp');
+      if (bSyncHp) bSyncHp.onclick = async function () {
+        bSyncHp.disabled = true; bSyncHp.textContent = '同步中…';
+        try {
+          ra.type = document.getElementById('ob-rtype').value;
+          ra.base_url = document.getElementById('ob-rurl').value.trim();
+          ra.username = document.getElementById('ob-ruser').value.trim();
+          ra.password = document.getElementById('ob-rpass').value;
+          await api('/router-adapter/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ra) });
+          var r = await api('/router-adapter/sync-inbounds', { method: 'POST' });
+          if (!r.ok) throw new Error(r.error || '同步失败');
+          toast(r.message || '回家端口已同步');
+        } catch (e) { toast(e.message, true); } finally { bSyncHp.disabled = false; bSyncHp.textContent = '同步回家端口'; }
+      };
+      var bSubAdd = document.getElementById('ob-sub-add');
+      if (bSubAdd) bSubAdd.onclick = async function () {
+        var nm = (document.getElementById('ob-sub-name').value || '').trim() || '主力订阅';
+        var u = (document.getElementById('ob-sub-url').value || '').trim();
+        if (!u) return toast('请先粘贴订阅链接', true);
+        bSubAdd.disabled = true; bSubAdd.textContent = '导入中…';
+        try {
+          await api('/providers/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: nm, url: u, mount: true }) });
+          st.provider_count = (st.provider_count || 0) + 1;
+          toast('订阅导入成功');
+          renderStep();
+        } catch (e) { toast('导入失败：' + e.message, true); bSubAdd.disabled = false; bSubAdd.textContent = '立即导入'; }
+      };
+      var bAuthSave = document.getElementById('ob-auth-save');
+      if (bAuthSave) bAuthSave.onclick = async function () {
+        var u = (document.getElementById('ob-au').value || '').trim() || 'admin';
+        var p = (document.getElementById('ob-ap').value || '').trim();
+        if (p.length < 6) return toast('密码长度至少 6 位', true);
+        try {
+          var r = await api('/auth/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: p }) });
+          if (!r.ok) throw new Error(r.error || '设置失败');
+          st.auth_enabled = true;
+          toast('面板登录保护已开启');
+          renderStep();
+        } catch (e) { toast(e.message, true); }
+      };
+      var bDone = document.getElementById('ob-done');
+      if (bDone) bDone.onclick = async function () {
+        await api('/onboarding/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ skipped: false }) }).catch(function () {});
+        toast('接入引导已完成！');
+        closeModal();
+      };
+    }
+    renderStep();
+  }
+
+  /* ==========================================================================
    * 13. Bootstrapping (Wait until MosDNS DOM is ready)
    * ========================================================================== */
   function tryMount() {
     if (document.getElementById('page-content') && document.getElementById('side-nav')) {
       mountShell();
       initPanelAuthGuard();
+      setTimeout(function () { openOnboardingWizard(false); }, 900);
       return true;
     }
     return false;
