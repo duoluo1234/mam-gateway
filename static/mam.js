@@ -8151,14 +8151,15 @@
             '</div>' +
             '<div class="wis-tile" style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">' +
               '<div>' +
-                '<div style="font-size:12.5px;font-weight:700">自动识别到的回家入站端口（共 ' + homePorts.length + ' 项）</div>' +
+                '<div style="font-size:12.5px;font-weight:700">自动识别到的外网入口端口（回家 + 反代 + 端口映射 · 共 ' + homePorts.length + ' 项）</div>' +
                 '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' +
                   (homePorts.length ? homePorts.map(function (hp) {
-                    return '<span class="wis-pill acc wis-mono">' + esc(hp.name) + ' · ' + esc((hp.net_protos || []).join('/').toUpperCase()) + '/' + hp.port + '</span>';
-                  }).join('') : '<span class="wis-muted" style="font-size:12px">暂未启用任何代理入站或 WireGuard 回家通道</span>') +
+                    var tag = hp.source === 'reverse_proxy' ? '反代' : (hp.source === 'port_forward' ? '映射' : '回家');
+                    return '<span class="wis-pill acc wis-mono">[' + tag + '] ' + esc(hp.name) + ' · ' + esc((hp.net_protos || []).join('/').toUpperCase()) + '/' + hp.port + '</span>';
+                  }).join('') : '<span class="wis-muted" style="font-size:12px">暂未启用任何回家入站、反代或端口映射</span>') +
                 '</div>' +
               '</div>' +
-              '<button type="button" class="wis-btn sm pri" id="ra-sync-home-btn" ' + (homePorts.length ? '' : 'disabled') + '>⚡ 一键同步回家端口到主路由</button>' +
+              '<button type="button" class="wis-btn sm pri" id="ra-sync-home-btn" ' + (homePorts.length ? '' : 'disabled') + '>⚡ 一键同步入口端口到主路由</button>' +
             '</div>' +
           '</div>' +
           '<div class="wis-card">' +
@@ -8633,7 +8634,10 @@
           '<div class="wis-card">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
               '<div><div class="wis-card-t">🔀 多域名 SNI &amp; 路径反向代理（内置轻量 Lucky / WebSocket 透传）</div><div class="wis-muted" style="font-size:12px">双栈监听，支持 *.example.com 泛域名、子路径分流与客户端 CIDR 白名单访问控制</div></div>' +
-              '<button type="button" class="wis-btn sm pri" id="ext-rp-save">💾 保存反向代理设置</button>' +
+              '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+                '<button type="button" class="wis-btn sm" id="ext-sync-router-rp">⚡ 同步端口到主路由</button>' +
+                '<button type="button" class="wis-btn sm pri" id="ext-rp-save">💾 保存反向代理设置</button>' +
+              '</div>' +
             '</div>' +
             '<div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,.38);border:1px solid rgba(148,163,184,.16);margin-bottom:12px;font-size:12.5px">' +
               '<label style="display:inline-flex;align-items:center;gap:6px;font-weight:700;cursor:pointer"><input type="checkbox" id="ext-rp-en" ' + (pl.enabled ? 'checked' : '') + '> 启用反向代理监听</label>' +
@@ -8667,7 +8671,8 @@
           /* 4. MAC-Following Port Forwards */
           '<div class="wis-card">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
-              '<div><div class="wis-card-t">🎯 端口映射管理（自动跟随局域网设备 MAC 换 IP + 实时流量统计）</div><div class="wis-muted" style="font-size:12px">绑定目标设备 MAC 地址后，即使内网设备 DHCP 租期到期换了新 IP，后台也会在 30 秒内无缝热切换转发目标</div></div>' +
+              '<div><div class="wis-card-t">🎯 端口映射管理（自动跟随局域网设备 MAC 换 IP + 实时流量统计）</div><div class="wis-muted" style="font-size:12px">本机统一监听并按 MAC 追踪内网设备换 IP；点击右侧按钮可将外部入口端口一键同步到主路由（RouterOS / OpenWrt / 爱快通用）</div></div>' +
+              '<button type="button" class="wis-btn sm pri" id="ext-sync-router-pf">⚡ 一键同步端口到主路由</button>' +
             '</div>' +
             '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;align-items:center">' +
               '<input id="pf-name" class="wis-inp" placeholder="备注（如 NAS 远程）" style="width:140px;height:32px;box-sizing:border-box">' +
@@ -8765,6 +8770,30 @@
           toast('证书已删除'); loadExternalAccessPage();
         };
       });
+
+      async function syncExtPortsToRouter(btn) {
+        if (btn) { btn.disabled = true; btn.textContent = '同步中…'; }
+        try {
+          var res = await api('/router-adapter/sync-inbounds', { method: 'POST' });
+          if (!res.ok) throw new Error(res.error || '同步失败');
+          if (res.manual && res.script) {
+            openModal('主路由端口映射同步脚本',
+              '<div class="wis-muted" style="font-size:12px;margin-bottom:8px">' + esc(res.message || '请复制下方命令到主路由终端执行') + '</div>' +
+              '<pre class="wis-mono" style="margin:0;padding:12px;border-radius:10px;background:var(--w-fill);font-size:11.5px;max-height:360px;overflow:auto;white-space:pre-wrap">' + esc(res.script) + '</pre>',
+              '<button type="button" class="wis-btn pri" id="ext-cp-sync-script">复制脚本</button>'
+            );
+            var cp = document.getElementById('ext-cp-sync-script');
+            if (cp) cp.onclick = function () { copyText(res.script); };
+          } else {
+            toast(res.message || '入口端口已同步到主路由');
+          }
+        } catch (e) { toast('同步失败：' + e.message, true); }
+        finally { if (btn) { btn.disabled = false; btn.textContent = '⚡ 一键同步端口到主路由'; } }
+      }
+      var bSyncRP = document.getElementById('ext-sync-router-rp');
+      if (bSyncRP) bSyncRP.onclick = function () { syncExtPortsToRouter(bSyncRP); };
+      var bSyncPF = document.getElementById('ext-sync-router-pf');
+      if (bSyncPF) bSyncPF.onclick = function () { syncExtPortsToRouter(bSyncPF); };
 
       document.getElementById('ext-rp-save').onclick = function () { saveExtState('反向代理监听配置已更新'); };
       document.getElementById('rp-add').onclick = function () {

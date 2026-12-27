@@ -554,6 +554,54 @@ func collectHomeInboundPorts() []HomeInboundPortSpec {
 			Source:    "wireguard",
 		})
 	}
+	// Also include enabled reverse proxy listener ports & MAC-following port forwards
+	ext := loadExternalAccessState()
+	if ext.ProxyListener.Enabled {
+		if ext.ProxyListener.HTTPPort > 0 && !seen[ext.ProxyListener.HTTPPort] {
+			seen[ext.ProxyListener.HTTPPort] = true
+			out = append(out, HomeInboundPortSpec{
+				Name:      "反向代理 HTTP",
+				Protocol:  "http",
+				Port:      ext.ProxyListener.HTTPPort,
+				NetProtos: []string{"tcp"},
+				Source:    "reverse_proxy",
+			})
+		}
+		if ext.ProxyListener.HTTPSPort > 0 && !seen[ext.ProxyListener.HTTPSPort] {
+			seen[ext.ProxyListener.HTTPSPort] = true
+			out = append(out, HomeInboundPortSpec{
+				Name:      "反向代理 HTTPS",
+				Protocol:  "https",
+				Port:      ext.ProxyListener.HTTPSPort,
+				NetProtos: []string{"tcp"},
+				Source:    "reverse_proxy",
+			})
+		}
+	}
+	for _, pf := range ext.PortForwards {
+		if !pf.Enabled || pf.ListenPort <= 0 || seen[pf.ListenPort] {
+			continue
+		}
+		seen[pf.ListenPort] = true
+		protos := []string{"tcp"}
+		switch strings.ToLower(strings.TrimSpace(pf.Protocol)) {
+		case "udp":
+			protos = []string{"udp"}
+		case "both", "tcp+udp":
+			protos = []string{"tcp", "udp"}
+		}
+		name := strings.TrimSpace(pf.Name)
+		if name == "" {
+			name = fmt.Sprintf("端口映射-%d", pf.ListenPort)
+		}
+		out = append(out, HomeInboundPortSpec{
+			Name:      name,
+			Protocol:  pf.Protocol,
+			Port:      pf.ListenPort,
+			NetProtos: protos,
+			Source:    "port_forward",
+		})
+	}
 	return out
 }
 
@@ -994,6 +1042,7 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			existV6Nat := map[string]bool{}
+			existV6Flt := map[string]bool{}
 			if gwV6 != "" {
 				if b, err := rosAdapterReq(cfg, "GET", "/rest/ipv6/firewall/nat", nil); err == nil {
 					var rows []map[string]any
@@ -1005,6 +1054,20 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 							ta, _ := r0["to-address"].(string)
 							if strings.HasPrefix(ta, gwV6) && dp != "" {
 								existV6Nat[strings.ToLower(proto)+":"+dp] = true
+							}
+						}
+					}
+				}
+				if b, err := rosAdapterReq(cfg, "GET", "/rest/ipv6/firewall/filter", nil); err == nil {
+					var rows []map[string]any
+					_ = json.Unmarshal(b, &rows)
+					for _, r0 := range rows {
+						if r0["chain"] == "forward" && r0["action"] == "accept" {
+							proto, _ := r0["protocol"].(string)
+							dp, _ := r0["dst-port"].(string)
+							da, _ := r0["dst-address"].(string)
+							if strings.HasPrefix(da, gwV6) && dp != "" {
+								existV6Flt[strings.ToLower(proto)+":"+dp] = true
 							}
 						}
 					}
@@ -1024,7 +1087,7 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 							"action":            "dst-nat",
 							"to-addresses":      gw,
 							"to-ports":          portStr,
-							"comment":           fmt.Sprintf("【m@m回家】%s %s/%d → %s", hp.Name, strings.ToUpper(np), hp.Port, gw),
+							"comment":           fmt.Sprintf("【m@m入口】%s %s/%d → %s", hp.Name, strings.ToUpper(np), hp.Port, gw),
 						})
 						if err == nil {
 							addedV4++
@@ -1039,11 +1102,22 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 							"action":            "dst-nat",
 							"to-address":        gwV6 + "/128",
 							"to-ports":          portStr,
-							"comment":           fmt.Sprintf("【m@m回家IPv6】%s %s/%d → %s", hp.Name, strings.ToUpper(np), hp.Port, gwV6),
+							"comment":           fmt.Sprintf("【m@m入口IPv6】%s %s/%d → %s", hp.Name, strings.ToUpper(np), hp.Port, gwV6),
 						})
 						if err == nil {
 							addedV6++
 						}
+					}
+					if gwV6 != "" && !existV6Flt[key] {
+						_, _ = rosAdapterReq(cfg, "PUT", "/rest/ipv6/firewall/filter", map[string]any{
+							"chain":             "forward",
+							"in-interface-list": "WAN",
+							"protocol":          np,
+							"dst-address":       gwV6 + "/128",
+							"dst-port":          portStr,
+							"action":            "accept",
+							"comment":           fmt.Sprintf("【m@m入口IPv6放行】%s %s/%d", hp.Name, strings.ToUpper(np), hp.Port),
+						})
 					}
 				}
 			}
