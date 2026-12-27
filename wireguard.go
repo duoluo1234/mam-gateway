@@ -325,11 +325,14 @@ func applyWGState(st WGState, hotSync bool) error {
 		iface = "wg0"
 	}
 	if !st.Enabled {
-		_, _ = exec.Command("systemctl", "disable", "--now", "wg-quick@"+iface).CombinedOutput()
+		disOut, disErr := exec.Command("systemctl", "disable", "--now", "wg-quick@"+iface).CombinedOutput()
 		if isWGInterfaceUp(iface) {
 			if out, err := exec.Command("wg-quick", "down", iface).CombinedOutput(); err != nil && isWGInterfaceUp(iface) {
 				return fmt.Errorf("停止 WireGuard 接口 %s 失败: %s", iface, strings.TrimSpace(string(out)))
 			}
+		}
+		if disErr != nil && !strings.Contains(strings.ToLower(string(disOut)), "not-found") && !strings.Contains(strings.ToLower(string(disOut)), "no such file") {
+			return fmt.Errorf("禁用 wg-quick@%s 自启失败: %s", iface, strings.TrimSpace(string(disOut)))
 		}
 		return nil
 	}
@@ -351,7 +354,9 @@ func applyWGState(st WGState, hotSync bool) error {
 	if out, err := exec.Command("wg-quick", "up", iface).CombinedOutput(); err != nil {
 		return fmt.Errorf("启动 WireGuard 失败: %s", strings.TrimSpace(string(out)))
 	}
-	_, _ = exec.Command("systemctl", "enable", "wg-quick@"+iface).CombinedOutput()
+	if enOut, enErr := exec.Command("systemctl", "enable", "wg-quick@"+iface).CombinedOutput(); enErr != nil {
+		return fmt.Errorf("WireGuard 已启动但配置开机自启失败: %s", strings.TrimSpace(string(enOut)))
+	}
 	return nil
 }
 

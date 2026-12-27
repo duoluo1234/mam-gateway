@@ -781,13 +781,29 @@ func formatPayloadYAML(domains []string) string {
 	var b strings.Builder
 	b.WriteString("payload:\n")
 	seen := map[string]bool{}
-	for _, d := range domains {
-		d = strings.TrimSpace(strings.TrimPrefix(d, "+."))
-		if d == "" || strings.HasPrefix(d, "#") || seen[d] || hasUnsafeLineChars(d) || strings.ContainsAny(d, "'\"\\ ") {
+	for _, raw := range domains {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || strings.HasPrefix(raw, "#") || hasUnsafeLineChars(raw) || strings.ContainsAny(raw, "'\"\\ ") {
 			continue
 		}
-		seen[d] = true
-		b.WriteString("  - '+." + d + "'\n")
+		exact := false
+		if strings.HasPrefix(raw, "exact:") {
+			exact = true
+			raw = strings.TrimSpace(strings.TrimPrefix(raw, "exact:"))
+		}
+		d := strings.TrimPrefix(raw, "+.")
+		if d == "" {
+			continue
+		}
+		entry := "+." + d
+		if exact {
+			entry = d
+		}
+		if seen[entry] {
+			continue
+		}
+		seen[entry] = true
+		b.WriteString("  - '" + entry + "'\n")
 	}
 	return b.String()
 }

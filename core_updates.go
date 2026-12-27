@@ -190,7 +190,7 @@ func buildPanelUpdateItem() CoreUpdateItem {
 		if arch != "amd64" && arch != "arm64" {
 			arch = "amd64"
 		}
-		item.DownloadURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/mam-gateway-%s-linux-%s.tar.gz", mamGitHubRepo, pl, pl, arch)
+		item.DownloadURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/mam-panel-%s-linux-%s.tar.gz", mamGitHubRepo, pl, pl, arch)
 		item.ReleaseURL = fmt.Sprintf("https://github.com/%s/releases/tag/%s", mamGitHubRepo, pl)
 	}
 	return item

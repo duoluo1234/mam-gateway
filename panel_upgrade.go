@@ -4,10 +4,14 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,6 +141,9 @@ for i in $(seq 1 24); do
 done
 
 if [[ "$OK" -eq 1 ]]; then
+  if systemctl is-active --quiet mam-ecmp.service 2>/dev/null || systemctl is-enabled --quiet mam-ecmp.service 2>/dev/null; then
+    systemctl restart mam-ecmp.service >> "$LOG" 2>&1 || true
+  fi
   VER=$("$BIN" -version 2>/dev/null | head -n 1 || echo "ok")
   echo "[$(date +%%F_%%T)] SUCCESS: %s 完成，新版本探活通过 ($VER)" >> "$LOG"
   exit 0
@@ -146,6 +153,9 @@ echo "[$(date +%%F_%%T)] FAILED: 新版本 12s 内探活失败，触发自动回
 if [[ -f "$BAK" ]]; then
   cp -f "$BAK" "${BIN}.rollback" && chmod 0755 "${BIN}.rollback" && mv -f "${BIN}.rollback" "$BIN"
   systemctl restart "$SVC" >> "$LOG" 2>&1 || true
+  if systemctl is-active --quiet mam-ecmp.service 2>/dev/null || systemctl is-enabled --quiet mam-ecmp.service 2>/dev/null; then
+    systemctl restart mam-ecmp.service >> "$LOG" 2>&1 || true
+  fi
   sleep 1
   echo "[$(date +%%F_%%T)] ROLLBACK_DONE: 已自动回退至旧版并重启面板" >> "$LOG"
 else
@@ -259,7 +269,12 @@ func handlePanelUpgrade(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "请提供有效的下载直链 URL"})
 			return
 		}
-		resp, err := downloadViaProxy(strings.TrimSpace(body.URL))
+		dlURL := strings.TrimSpace(body.URL)
+		if err := validateUpgradeURL(dlURL); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		resp, err := downloadViaProxy(dlURL)
 		if err != nil {
 			writeJSON(w, 502, map[string]any{"ok": false, "error": "下载失败: " + err.Error()})
 			return
@@ -269,7 +284,16 @@ func handlePanelUpgrade(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 502, map[string]any{"ok": false, "error": fmt.Sprintf("下载返回 HTTP %d", resp.StatusCode)})
 			return
 		}
-		if err := unpackPanelBinary(resp.Body, tmpBin); err != nil {
+		rawPkg, err := io.ReadAll(io.LimitReader(resp.Body, 180*1024*1024))
+		if err != nil {
+			writeJSON(w, 502, map[string]any{"ok": false, "error": "读取安装包失败: " + err.Error()})
+			return
+		}
+		if err := verifyGitHubReleaseSHA256(dlURL, rawPkg); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if err := unpackPanelBinary(bytes.NewReader(rawPkg), tmpBin); err != nil {
 			_ = os.Remove(tmpBin)
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -315,4 +339,72 @@ func handlePanelRollback(w http.ResponseWriter, r *http.Request) {
 		"version": bakVer,
 		"msg":     "正在回滚至旧版面板并重启…",
 	})
+}
+
+func validateUpgradeURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return fmt.Errorf("升级下载地址必须为有效的 https:// 公网 URL")
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return fmt.Errorf("禁止从本机回环地址下载升级包")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if !isAllowedHostsProbeIP(ip) {
+			return fmt.Errorf("禁止从私网、回环或链路本地 IP 下载升级包 (%s)", host)
+		}
+	}
+	return nil
+}
+
+// verifyGitHubReleaseSHA256 verifies the downloaded archive against SHA256SUMS.txt
+// when upgrading from an official GitHub Release URL.
+func verifyGitHubReleaseSHA256(dlURL string, rawPkg []byte) error {
+	u, err := url.Parse(dlURL)
+	if err != nil || !strings.EqualFold(u.Hostname(), "github.com") {
+		return nil
+	}
+	if !strings.Contains(u.Path, "/releases/download/") {
+		return nil
+	}
+	assetName := filepath.Base(u.Path)
+	lastSlash := strings.LastIndex(dlURL, "/")
+	if lastSlash <= 0 {
+		return nil
+	}
+	sumsURL := dlURL[:lastSlash+1] + "SHA256SUMS.txt"
+	resp, err := downloadViaProxy(sumsURL)
+	if err != nil {
+		return fmt.Errorf("拉取官方 SHA256SUMS.txt 失败，已中止更新: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 404 {
+		// Older releases before SHA256SUMS.txt was published
+		return nil
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("拉取 SHA256SUMS.txt 返回 HTTP %d，已中止更新", resp.StatusCode)
+	}
+	sumsBytes, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return fmt.Errorf("读取 SHA256SUMS.txt 失败: %w", err)
+	}
+	expected := ""
+	for _, line := range strings.Split(string(sumsBytes), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && filepath.Base(strings.TrimPrefix(fields[1], "*")) == assetName {
+			expected = strings.ToLower(strings.TrimSpace(fields[0]))
+			break
+		}
+	}
+	if expected == "" {
+		return fmt.Errorf("SHA256SUMS.txt 中未找到 %s 的校验值，已中止更新", assetName)
+	}
+	sum := sha256.Sum256(rawPkg)
+	got := hex.EncodeToString(sum[:])
+	if got != expected {
+		return fmt.Errorf("安装包 SHA-256 校验不匹配（期望 %s，实际 %s），已中止更新", expected, got)
+	}
+	return nil
 }

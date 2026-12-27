@@ -349,11 +349,17 @@ func inspectNetOpt(tierOverride string) NetOptStatus {
 		Note:        "巨帧 MTU 9000 + GSO 大幅降低内核态/用户态切包 CPU 开销",
 	})
 
-	// Fake-IP UDP/443 ICMP Port Unreachable fast-fallback check
+	// Fake-IP UDP/443 ICMP Port Unreachable fast-fallback check (only required in Fake-IP mode when QUIC block is enabled)
+	mosMode := loadMosDNSConfig().Mode
+	needFakeIPQUIC := (mosMode == "" || mosMode == "fakeip") && isProxyQUICBlockConfigured()
 	quicCur := "未配置"
 	quicStatus := "warn"
 	if hasFakeIPQUICRejectRule() {
 		quicCur = "ICMP Reject (<1ms 秒退 TCP)"
+		quicStatus = "optimal"
+		optimalCnt++
+	} else if !needFakeIPQUIC {
+		quicCur = "当前模式无需配置"
 		quicStatus = "optimal"
 		optimalCnt++
 	}
@@ -634,7 +640,13 @@ func ensureMasqRules(iface string) []string {
 		if !hasMasqRule(false, iface) {
 			_ = exec.Command(ipt, "-t", "nat", "-A", "POSTROUTING", "-o", iface, "-j", "MASQUERADE").Run()
 		}
-		_ = exec.Command(ipt, "-P", "FORWARD", "ACCEPT").Run()
+		// Add targeted FORWARD rules instead of weakening global FORWARD policy to ACCEPT
+		if exec.Command(ipt, "-C", "FORWARD", "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT").Run() != nil {
+			_ = exec.Command(ipt, "-I", "FORWARD", "1", "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT").Run()
+		}
+		if exec.Command(ipt, "-C", "FORWARD", "-o", iface, "-j", "ACCEPT").Run() != nil {
+			_ = exec.Command(ipt, "-A", "FORWARD", "-o", iface, "-j", "ACCEPT").Run()
+		}
 		cmds = append(cmds, fmt.Sprintf("%s -t nat -C POSTROUTING -o %s -j MASQUERADE 2>/dev/null || %s -t nat -A POSTROUTING -o %s -j MASQUERADE", ipt, iface, ipt, iface))
 	}
 	if ip6t, err := exec.LookPath("ip6tables"); err == nil {

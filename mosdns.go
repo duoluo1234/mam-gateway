@@ -1428,7 +1428,7 @@ func syncMosDNSListToProxyCustom(kind, content string) (bool, error) {
 		if strings.HasPrefix(t, "full:") {
 			d := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(t, "full:")))
 			if d != "" && strings.Contains(d, ".") {
-				proxyEntry = d
+				proxyEntry = "exact:" + d
 			}
 		} else {
 			d := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(t, "domain:")))
