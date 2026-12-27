@@ -586,8 +586,9 @@
     window.addEventListener('orientationchange', function () { setTimeout(syncResponsiveMode, 80); });
     syncResponsiveMode();
 
-    // Screenshot Privacy / Redaction Mode (一键截图脱敏)
-    var PRIV_RE = /(\b(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2}|:\d+)?\b|(?:[0-9a-fA-F]{0,4}:){3,7}[0-9a-fA-F]{0,4}|\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b|(?:https?|vless|vmess|trojan|ss|socks5):\/\/\S+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|pbk\s+[A-Za-z0-9_-]{6,}|sid\s+[0-9a-fA-F]{4,})/i;
+    // Screenshot Privacy / Anti-AI Irreversible Redaction Mode (一键抗 AI 还原强脱敏)
+    var PRIV_RE = /(\b(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2}|:\d+)?\b|(?:[0-9a-fA-F]{0,4}:){3,7}[0-9a-fA-F]{0,4}|\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b|(?:https?|vless|vmess|trojan|ss|socks5|hy2|hysteria2|tuic|wg):\/\/\S+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|pbk\s+[A-Za-z0-9_-]{6,}|sid\s+[0-9a-fA-F]{4,}|(?:^|[\s"':=])[A-Za-z0-9+/_-]{42,44}={1,2}(?:$|[\s"',;])|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:^|[\s"'(\[/@:,=])(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|xyz|cn|top|cc|me|io|de|jp|hk|tw|sg|uk|us|ru|tv|co|dev|app|site|online|cloud|vip|pro|info|biz|icu|ltd|fun|pub|ink|la|gg|to|ai|sh|im|pw|eu|fr|nl|au|ca|kr|in|br|ch|se|no|fi|pl|it|es|be|at|cz|dk|nz|za|mx|ar|cl|vn|th|id|my|ph|arpa)\b)/i;
+    var PRIV_INPUT_HINT_RE = /(host|domain|ep|endpoint|url|addr|ip|mac|pass|pwd|secret|token|key|pbk|sid|sni|uuid|sub|proxy|target|gateway|cert|crt)/i;
     var privOn = false;
     try { privOn = localStorage.getItem('ldm.privacy') === '1'; } catch (e) {}
     var privScanTimer = null;
@@ -596,18 +597,37 @@
       var roots = [document.getElementById('wis-stage'), document.getElementById('wis-modal-bg')];
       roots.forEach(function (root) {
         if (!root) return;
-        root.querySelectorAll('td, .wis-mono, pre, code, input[type="text"], input[type="url"], textarea').forEach(function (el) {
-          if (el.closest('header.wis-topbar') || el.closest('.wis-subbar') || el.closest('#ik-traffic-bar')) return;
-          if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-            var v = el.value || '';
-            if (PRIV_RE.test(v)) el.classList.add('ldm-auto-mask');
-            else el.classList.remove('ldm-auto-mask');
-            return;
+        // 1. All text-like inputs & textareas (including inputs omitting type="text")
+        root.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="file"]):not([type="range"]):not([type="color"]), textarea').forEach(function (el) {
+          if (el.closest('header.wis-topbar') || el.closest('.wis-subbar')) return;
+          var v = (el.value || '').trim();
+          var idOrPh = (el.id || '') + ' ' + (el.name || '') + ' ' + (el.placeholder || '');
+          if ((v && (PRIV_RE.test(v) || el.type === 'password' || PRIV_INPUT_HINT_RE.test(idOrPh)))) {
+            el.classList.add('ldm-auto-mask');
+          } else {
+            el.classList.remove('ldm-auto-mask');
           }
-          if (el.children.length > 3) return;
+        });
+        // 2. All QR code containers / canvases / data-URL images
+        root.querySelectorAll('canvas, img[src^="data:image"], [id*="qr"], [class*="qr"]').forEach(function (el) {
+          if (el.closest('header.wis-topbar') || el.closest('#ov-nebula-canvas') || el.id === 'ov-nebula-canvas') return;
+          if (el.tagName === 'CANVAS' && el.width > 320) return; // keep traffic charts visible
+          var box = (el.tagName === 'CANVAS' || el.tagName === 'IMG') ? (el.parentElement || el) : el;
+          box.classList.add('ldm-qr-mask');
+        });
+        // 3. All text/code/table/badge elements containing domains, IPs, MACs, URLs, keys, tokens
+        root.querySelectorAll('td, .wis-mono, pre, code, span, b, div, p, a').forEach(function (el) {
+          if (el.closest('header.wis-topbar') || el.closest('.wis-subbar') || el.closest('#ik-traffic-bar')) return;
+          if (el.classList.contains('ldm-qr-mask') || el.closest('.ldm-qr-mask')) return;
+          var isCodeBlock = (el.tagName === 'PRE' || el.tagName === 'CODE');
+          if (!isCodeBlock && el.children.length > 2) return;
+          if (el.parentElement && el.parentElement.classList.contains('ldm-auto-mask')) return;
           var txt = (el.textContent || '').trim();
-          if (!txt || txt.length > 600) return;
-          if (PRIV_RE.test(txt)) el.classList.add('ldm-auto-mask');
+          if (!txt) return;
+          if (!isCodeBlock && txt.length > 800) return;
+          if (PRIV_RE.test(txt)) {
+            el.classList.add('ldm-auto-mask');
+          }
         });
       });
     }
@@ -631,8 +651,9 @@
         scanPrivacyNodes();
       } else {
         document.querySelectorAll('.ldm-auto-mask').forEach(function (el) { el.classList.remove('ldm-auto-mask'); });
+        document.querySelectorAll('.ldm-qr-mask').forEach(function (el) { el.classList.remove('ldm-qr-mask'); });
       }
-      if (!silent) toast(privOn ? '已开启截图脱敏模式（IP / 域名 / 订阅 / 密钥 / 二维码已打码）' : '已关闭截图脱敏模式');
+      if (!silent) toast(privOn ? '已开启抗 AI 强脱敏（域名 / IP / 密钥 / 订阅 / 二维码已实心遮盖，零像素泄露）' : '已关闭截图脱敏模式');
     }
     var privBtn = document.getElementById('wis-privacy-btn');
     if (privBtn) privBtn.onclick = function () { applyPrivacyMode(!privOn); };

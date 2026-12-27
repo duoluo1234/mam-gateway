@@ -1560,23 +1560,150 @@ body.wis-mounted #page-content .panel {
   color: var(--w-accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--w-accent) 18%, transparent);
 }
+/* ===== Anti-AI Irreversible Redaction (Zero-Pixel-Leak Solid Mask) ===== */
 body.ldm-privacy .ldm-auto-mask,
 body.ldm-privacy [data-ldm-sensitive],
 body.ldm-privacy #ex-host,
 body.ldm-privacy #ex-uri,
-body.ldm-privacy #ex-qr,
 body.ldm-privacy #ex-yaml,
 body.ldm-privacy #ex-sb,
-body.ldm-privacy #ex-v2r-qr,
 body.ldm-privacy #ex-v2r,
 body.ldm-privacy #ie-secret,
 body.ldm-privacy #ie-pbk,
 body.ldm-privacy #ie-sid,
 body.ldm-privacy #ie-sni,
-body.ldm-privacy #inb-ros-cmd {
-  filter: blur(5.5px) !important;
+body.ldm-privacy #inb-ros-cmd,
+body.ldm-privacy #wg-ep,
+body.ldm-privacy #wg-pub,
+body.ldm-privacy #wg-priv,
+body.ldm-privacy #ra-url,
+body.ldm-privacy #ra-pass,
+body.ldm-privacy #ra-gw,
+body.ldm-privacy #ra-prev-code,
+body.ldm-privacy #ddns-dom,
+body.ldm-privacy #ddns-tok,
+body.ldm-privacy #rp-dom,
+body.ldm-privacy #rp-tgt,
+body.ldm-privacy #ci-crt,
+body.ldm-privacy #ci-key {
+  position: relative !important;
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  text-shadow: none !important;
+  caret-color: transparent !important;
   user-select: none !important;
-  transition: filter .15s ease;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(15, 23, 42, 0.96) 0px,
+    rgba(15, 23, 42, 0.96) 6px,
+    rgba(30, 41, 59, 0.96) 6px,
+    rgba(30, 41, 59, 0.96) 12px
+  ) !important;
+  border-color: rgba(56, 189, 248, 0.35) !important;
+  border-radius: 6px !important;
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.16) !important;
+}
+body.ldm-privacy .ldm-auto-mask *,
+body.ldm-privacy [data-ldm-sensitive] * {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  text-shadow: none !important;
+  background: transparent !important;
+  border-color: transparent !important;
+}
+body.ldm-privacy .ldm-auto-mask::placeholder,
+body.ldm-privacy [data-ldm-sensitive]::placeholder {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+}
+body.ldm-privacy .ldm-auto-mask:not(input):not(textarea):not(select):not(canvas):not(img)::after,
+body.ldm-privacy [data-ldm-sensitive]:not(input):not(textarea):not(select):not(canvas):not(img)::after,
+body.ldm-privacy #ex-yaml::after,
+body.ldm-privacy #ex-sb::after,
+body.ldm-privacy #ex-v2r::after,
+body.ldm-privacy #inb-ros-cmd::after,
+body.ldm-privacy #ra-prev-code::after {
+  content: "🔒 已脱敏";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--w-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(148, 163, 184, 0.92);
+  -webkit-text-fill-color: rgba(148, 163, 184, 0.92);
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(11, 18, 32, 0.97) 0px,
+    rgba(11, 18, 32, 0.97) 7px,
+    rgba(24, 36, 58, 0.97) 7px,
+    rgba(24, 36, 58, 0.97) 14px
+  );
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+}
+body.ldm-privacy .ldm-qr-mask,
+body.ldm-privacy #ex-qr,
+body.ldm-privacy #ex-v2r-qr {
+  position: relative !important;
+  overflow: hidden !important;
+  border-radius: 10px !important;
+}
+body.ldm-privacy .ldm-qr-mask > *,
+body.ldm-privacy #ex-qr > *,
+body.ldm-privacy #ex-v2r-qr > * {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+body.ldm-privacy .ldm-qr-mask::after,
+body.ldm-privacy #ex-qr::after,
+body.ldm-privacy #ex-v2r-qr::after {
+  content: "🔒 二维码已脱敏";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #e2e8f0;
+  background: repeating-linear-gradient(
+    -45deg,
+    #0b1220 0px,
+    #0b1220 8px,
+    #1e293b 8px,
+    #1e293b 16px
+  );
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  border-radius: inherit;
+  z-index: 5;
+}
+html[data-theme="light"] body.ldm-privacy .ldm-auto-mask,
+html[data-theme="light"] body.ldm-privacy [data-ldm-sensitive] {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #cbd5e1 0px,
+    #cbd5e1 6px,
+    #e2e8f0 6px,
+    #e2e8f0 12px
+  ) !important;
+}
+html[data-theme="light"] body.ldm-privacy .ldm-auto-mask:not(input):not(textarea):not(select)::after,
+html[data-theme="light"] body.ldm-privacy [data-ldm-sensitive]:not(input):not(textarea):not(select)::after {
+  color: #334155;
+  -webkit-text-fill-color: #334155;
+  background: repeating-linear-gradient(
+    -45deg,
+    #cbd5e1 0px,
+    #cbd5e1 7px,
+    #e2e8f0 7px,
+    #e2e8f0 14px
+  );
 }
 
 /* ===== Nebula Core Tri-Line Hero Card ===== */
