@@ -37,7 +37,7 @@ type ECMPItem struct {
 	TargetHost    string         `json:"target_host"`  // Upstream host or IP, e.g. "198.51.100.1" or "node.example.com"
 	TargetPort    int            `json:"target_port"`  // Upstream port, e.g. 55558
 	LocalPort     int            `json:"local_port"`   // Local loopback listen port, e.g. 55588
-	RaceCount     int            `json:"race_count"`   // Concurrent TCP legs (1-4, default 2)
+	RaceCount     int            `json:"race_count"`   // Concurrent TCP legs (1-8, default 2)
 	FastMs        int            `json:"fast_ms"`      // RTT threshold counted as fast path (ms)
 	BindIP        string         `json:"bind_ip"`      // Source IPv4 to bind (bypass utun), auto-detected if empty
 	Enabled       bool           `json:"enabled"`
@@ -322,8 +322,8 @@ func ecmpRaceDial(ctx context.Context, target, bindIP string, raceCount int, tim
 	if raceCount < 1 {
 		raceCount = 1
 	}
-	if raceCount > 4 {
-		raceCount = 4
+	if raceCount > 8 {
+		raceCount = 8
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -438,8 +438,8 @@ func startECMPRuntime(it ECMPItem) (*ecmpRuntime, error) {
 	if race < 1 {
 		race = 2
 	}
-	if race > 4 {
-		race = 4
+	if race > 8 {
+		race = 8
 	}
 	rt.addEventLocked("info", fmt.Sprintf("通道已启动：本地 %s → 目标 %s（%d 路并发，快路阈值 ≤%dms）", addr, target, race, it.FastMs))
 	go func() {
@@ -1391,7 +1391,7 @@ func handleECMP(w http.ResponseWriter, r *http.Request) {
 			port = allocateECMPPort(st)
 		}
 		race := req.RaceCount
-		if race < 1 || race > 4 {
+		if race < 1 || race > 8 {
 			race = 2
 		}
 		fastMs := req.FastMs
@@ -1536,7 +1536,7 @@ func handleECMP(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(req.Name) != "" {
 			it.Name = strings.TrimSpace(req.Name)
 		}
-		if req.RaceCount >= 1 && req.RaceCount <= 4 {
+		if req.RaceCount >= 1 && req.RaceCount <= 8 {
 			it.RaceCount = req.RaceCount
 		}
 		if req.FastMs >= 10 && req.FastMs <= 1000 {
