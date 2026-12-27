@@ -425,19 +425,26 @@ func syncOptimizedHostsToMosDNS(st DNSHostsOptState) error {
 	block.WriteString(mosdnsHostsOptBegin + "\n")
 	for _, h := range st.Hosts {
 		dom := strings.TrimSpace(h.Domain)
-		if !h.Enabled || dom == "" {
+		if !h.Enabled || dom == "" || !isSafeHostsDomain(dom) {
 			continue
 		}
-		ips := h.RankedIPs
+		var ips []string
+		for _, ipStr := range h.RankedIPs {
+			if p := net.ParseIP(strings.TrimSpace(ipStr)); p != nil {
+				ips = append(ips, p.String())
+			}
+		}
 		if len(ips) == 0 {
 			for _, c := range h.Candidates {
-				if net.ParseIP(strings.TrimSpace(c)) != nil {
-					ips = append(ips, strings.TrimSpace(c))
+				if p := net.ParseIP(strings.TrimSpace(c)); p != nil {
+					ips = append(ips, p.String())
 				}
 			}
 		}
 		if len(ips) == 0 && h.UseCFOpt && len(st.CFRanked) > 0 {
-			ips = []string{st.CFRanked[0].IP}
+			if p := net.ParseIP(strings.TrimSpace(st.CFRanked[0].IP)); p != nil {
+				ips = []string{p.String()}
+			}
 		}
 		if len(ips) == 0 {
 			continue
@@ -468,6 +475,16 @@ func syncOptimizedHostsToMosDNS(st DNSHostsOptState) error {
 	defer cancel()
 	_ = exec.CommandContext(ctx, "systemctl", "restart", "mosdns.service").Run()
 	return nil
+}
+
+func isSafeHostsDomain(dom string) bool {
+	if dom == "" || len(dom) > 253 || hasUnsafeLineChars(dom) {
+		return false
+	}
+	if strings.ContainsAny(dom, " \t#;\"'\\") {
+		return false
+	}
+	return true
 }
 
 func startDNSHostsOptScheduler() {
@@ -516,6 +533,25 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&incoming); err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "JSON 无效"})
 			return
+		}
+		for i := range incoming.Hosts {
+			dom := strings.TrimSpace(incoming.Hosts[i].Domain)
+			if dom != "" && !isSafeHostsDomain(dom) {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "Hosts 域名格式非法或包含控制/空白/注释字符"})
+				return
+			}
+			for _, ipStr := range incoming.Hosts[i].RankedIPs {
+				if strings.TrimSpace(ipStr) != "" && net.ParseIP(strings.TrimSpace(ipStr)) == nil {
+					writeJSON(w, 400, map[string]any{"ok": false, "error": "RankedIPs 包含非法 IP 地址"})
+					return
+				}
+			}
+			for _, ipStr := range incoming.Hosts[i].Candidates {
+				if strings.TrimSpace(ipStr) != "" && net.ParseIP(strings.TrimSpace(ipStr)) == nil {
+					writeJSON(w, 400, map[string]any{"ok": false, "error": "候选列表包含非法 IP 地址"})
+					return
+				}
+			}
 		}
 		dnsHostsOptMu.Lock()
 		prev := loadDNSHostsOptState()

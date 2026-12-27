@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -735,18 +736,67 @@ func detectPrimaryIPv6ULA() string {
 
 // --- 4. Configuration Generator & Safe Auto-Apply ---
 
+func sanitizeRouterScriptComment(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '\'' || r == '\\' || r == '`' || r == '$' || r == ';' || r == '|' || r == '&' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	res := strings.TrimSpace(b.String())
+	if res == "" {
+		return "port"
+	}
+	return res
+}
+
+func isSafeRouterIface(s string) bool {
+	if len(s) == 0 || len(s) > 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func validateRouterBaseURL(raw string) error {
+	u, err := url.Parse(normalizeBaseURL(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("主路由地址必须为有效的 http:// 或 https:// URL")
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return fmt.Errorf("禁止将主路由地址指向本机回环地址")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return fmt.Errorf("禁止将主路由地址指向回环或链路本地地址 (%s)", host)
+		}
+	}
+	return nil
+}
+
 func generateRouterIntegrationScript(cfg RouterAdapterConfig) (title string, script string) {
 	gw := strings.TrimSpace(cfg.GatewayIP)
-	if gw == "" {
+	if net.ParseIP(gw) == nil {
 		gw = "192.168.0.251"
 	}
 	gwV6 := detectPrimaryIPv6ULA()
 	lanIf := strings.TrimSpace(cfg.LANInterface)
-	if lanIf == "" {
+	if !isSafeRouterIface(lanIf) {
 		lanIf = "bridge-lan"
 	}
 	cidrs := collectSelectedProxyCIDRs(cfg)
 	homePorts := collectHomeInboundPorts()
+	for i := range homePorts {
+		homePorts[i].Name = sanitizeRouterScriptComment(homePorts[i].Name)
+	}
 
 	switch cfg.Type {
 	case "routeros":
@@ -992,6 +1042,10 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 				body.Username = cfg.Username
 			}
 			cfg = body
+		}
+		if err := validateRouterBaseURL(cfg.BaseURL); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
 		}
 		var summary string
 		var err error
@@ -1647,7 +1701,9 @@ func syncOpenWrtDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarge
 	changed := false
 	for mac, sec := range existing {
 		if _, keep := want[mac]; !keep {
-			_, _ = openwrtUbusCall(cfg, tok, "uci", "delete", map[string]any{"config": "firewall", "section": sec})
+			if _, derr := openwrtUbusCall(cfg, tok, "uci", "delete", map[string]any{"config": "firewall", "section": sec}); derr != nil {
+				return fmt.Errorf("OpenWrt 删除旧封禁规则 %s 失败: %v", sec, derr)
+			}
 			changed = true
 		}
 	}
@@ -1729,7 +1785,13 @@ func syncIKuaiDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarget)
 		}
 	}
 	if len(delIDs) > 0 {
-		_, _ = ikuaiCall(base, cli, ck, "acl_mac", "del", map[string]any{"id": strings.Join(delIDs, ",")})
+		delRaw, derr := ikuaiCall(base, cli, ck, "acl_mac", "del", map[string]any{"id": strings.Join(delIDs, ",")})
+		if derr != nil {
+			return fmt.Errorf("爱快删除旧封禁规则失败: %v", derr)
+		}
+		if ok, msg := ikuaiRespOK(delRaw); !ok {
+			return fmt.Errorf("爱快删除旧封禁规则被拒绝: %s", msg)
+		}
 	}
 	iface := cfg.LANInterface
 	if iface == "" || iface == "bridge-lan" || iface == "br-lan" {

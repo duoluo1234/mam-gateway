@@ -247,7 +247,7 @@ func isRemoteRuleKind(kind string) bool {
 func resolveRuleProviderSpec(it RuleItem) (format, behavior, ext string) {
 	u := strings.ToLower(strings.TrimSpace(it.URL))
 	format = strings.ToLower(strings.TrimSpace(it.Format))
-	if format == "" {
+	if format != "mrs" && format != "yaml" && format != "text" {
 		switch {
 		case strings.HasSuffix(u, ".mrs"):
 			format = "mrs"
@@ -337,21 +337,21 @@ func buildRulesSectionYAMLWithPinned(st RulesState, pinnedTargets map[string]str
 		case "mrs_domain", "yaml_domain", "yaml_classical":
 			key := sanitizeKey(it.Key)
 			if key != "" && seenKeys[key] {
-				rl.WriteString(fmt.Sprintf("  - RULE-SET,%s,%s\n", key, tgt))
+				rl.WriteString(fmt.Sprintf("  - %q\n", fmt.Sprintf("RULE-SET,%s,%s", key, tgt)))
 			}
 		case "mrs_ipcidr", "yaml_ipcidr":
 			key := sanitizeKey(it.Key)
 			if key != "" && seenKeys[key] {
-				rl.WriteString(fmt.Sprintf("  - RULE-SET,%s,%s,no-resolve\n", key, tgt))
+				rl.WriteString(fmt.Sprintf("  - %q\n", fmt.Sprintf("RULE-SET,%s,%s,no-resolve", key, tgt)))
 			}
 		case "custom":
 			expr := strings.TrimSpace(it.Key)
 			if expr != "" {
 				// e.g. "DOMAIN-SUFFIX,example.com" or "IP-CIDR,1.2.3.4/32"
 				if strings.HasPrefix(strings.ToUpper(expr), "IP-CIDR") && !strings.Contains(expr, "no-resolve") {
-					rl.WriteString(fmt.Sprintf("  - %s,%s,no-resolve\n", expr, tgt))
+					rl.WriteString(fmt.Sprintf("  - %q\n", fmt.Sprintf("%s,%s,no-resolve", expr, tgt)))
 				} else {
-					rl.WriteString(fmt.Sprintf("  - %s,%s\n", expr, tgt))
+					rl.WriteString(fmt.Sprintf("  - %q\n", fmt.Sprintf("%s,%s", expr, tgt)))
 				}
 			}
 		}
@@ -433,7 +433,7 @@ func syncPinnedNodeGroups(cfgText string, st RulesState) (string, map[string]str
 		gName := pinnedMap[node]
 		escaped := strings.ReplaceAll(regexp.QuoteMeta(node), `\`, `\\`)
 		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
-		blk.WriteString(fmt.Sprintf("  - name: \"%s\"\n", gName))
+		blk.WriteString(fmt.Sprintf("  - name: %q\n", gName))
 		blk.WriteString("    type: select\n")
 		blk.WriteString("    hidden: true\n")
 		blk.WriteString("    use: [" + strings.Join(provNames, ", ") + "]\n")
@@ -892,6 +892,11 @@ func handleProviderMountToggle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "name required"})
 		return
 	}
+	body.Name = strings.TrimSpace(body.Name)
+	if !validIdentRe.MatchString(body.Name) {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "订阅名称只能包含字母、数字、横线或下划线"})
+		return
+	}
 	raw, err := os.ReadFile(*mihomoCfgPath)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
@@ -965,7 +970,8 @@ func handleManagedRulesSave(w http.ResponseWriter, r *http.Request) {
 	}
 	// Save rules-state before apply so sing-box compiler sees the new state; rollback state on apply failure
 	rulesMu.Lock()
-	prevStateBytes, _ := os.ReadFile(*rulesStatePath)
+	prevStateBytes, prevStateErr := os.ReadFile(*rulesStatePath)
+	hadPrevState := (prevStateErr == nil)
 	err = saveRulesStateFile(body)
 	rulesMu.Unlock()
 	if err != nil {
@@ -973,11 +979,13 @@ func handleManagedRulesSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := applyConfigWithRollbackOpts(updated, closeConns); err != nil {
-		if len(prevStateBytes) > 0 {
-			rulesMu.Lock()
+		rulesMu.Lock()
+		if hadPrevState {
 			_ = atomicWriteFile(*rulesStatePath, prevStateBytes, 0o600)
-			rulesMu.Unlock()
+		} else {
+			_ = os.Remove(*rulesStatePath)
 		}
+		rulesMu.Unlock()
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -1318,19 +1326,35 @@ func handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 			reassigned = true
 		}
 	}
+	var prevStateBytes []byte
+	hadPrevState := false
 	if reassigned {
 		if updated2, err := replaceRulesSectionInConfig(updated, st); err == nil {
 			updated = updated2
 		}
+		rulesMu.Lock()
+		var prevErr error
+		prevStateBytes, prevErr = os.ReadFile(*rulesStatePath)
+		hadPrevState = (prevErr == nil)
+		saveErr := saveRulesStateFile(st)
+		rulesMu.Unlock()
+		if saveErr != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": saveErr.Error()})
+			return
+		}
 	}
 	if err := applyConfigWithRollback(updated); err != nil {
+		if reassigned {
+			rulesMu.Lock()
+			if hadPrevState {
+				_ = atomicWriteFile(*rulesStatePath, prevStateBytes, 0o600)
+			} else {
+				_ = os.Remove(*rulesStatePath)
+			}
+			rulesMu.Unlock()
+		}
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
-	}
-	if reassigned {
-		rulesMu.Lock()
-		_ = saveRulesStateFile(st)
-		rulesMu.Unlock()
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "reassigned": reassigned})
 }

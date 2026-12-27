@@ -198,7 +198,7 @@ func unpackOrCopyBinary(src io.Reader, dstPath string) error {
 	if written < 1024*1024 {
 		return fmt.Errorf("解压后文件仅 %d 字节，疑似不是有效的 mihomo 二进制", written)
 	}
-	return nil
+	return os.Chmod(dstPath, 0o755)
 }
 
 func validateAndSwapMihomo(tmpBin string) (string, error) {
@@ -354,16 +354,20 @@ func handleKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tmpPath := "/tmp/mihomo.new"
-	_ = os.Remove(tmpPath)
+	tf, err := os.CreateTemp("", "mam-mihomo-new-*")
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "创建临时文件失败: " + err.Error()})
+		return
+	}
+	tmpPath := tf.Name()
+	_ = tf.Close()
+	defer os.Remove(tmpPath)
 	if err := unpackOrCopyBinary(resp.Body, tmpPath); err != nil {
-		_ = os.Remove(tmpPath)
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	ver, err := validateAndSwapMihomo(tmpPath)
 	if err != nil {
-		_ = os.Remove(tmpPath)
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -392,16 +396,20 @@ func handleKernelUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	tmpPath := "/tmp/mihomo.upload"
-	_ = os.Remove(tmpPath)
+	tf, err := os.CreateTemp("", "mam-mihomo-upload-*")
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "创建临时文件失败: " + err.Error()})
+		return
+	}
+	tmpPath := tf.Name()
+	_ = tf.Close()
+	defer os.Remove(tmpPath)
 	if err := unpackOrCopyBinary(file, tmpPath); err != nil {
-		_ = os.Remove(tmpPath)
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	ver, err := validateAndSwapMihomo(tmpPath)
 	if err != nil {
-		_ = os.Remove(tmpPath)
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -424,14 +432,21 @@ func handleKernelRollback(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"ok": false, "error": "没有可回滚的旧版内核备份"})
 		return
 	}
-	tmpPath := "/tmp/mihomo.rollback"
+	tf, err := os.CreateTemp("", "mam-mihomo-rollback-*")
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "创建临时文件失败: " + err.Error()})
+		return
+	}
+	tmpPath := tf.Name()
+	_ = tf.Close()
+	defer os.Remove(tmpPath)
 	if err := os.WriteFile(tmpPath, bakBytes, 0o755); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	_ = os.Chmod(tmpPath, 0o755)
 	ver, err := validateAndSwapMihomo(tmpPath)
 	if err != nil {
-		_ = os.Remove(tmpPath)
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}

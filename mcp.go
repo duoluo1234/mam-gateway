@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -381,7 +382,21 @@ func handleMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 			writeJSONRPCError(w, req.ID, -32602, "invalid tools/call params")
 			return
 		}
+		t0 := time.Now()
 		out, isErr := executeMCPTool(p.Name, p.Arguments, cfg.AllowWrite)
+		status := 200
+		if isErr {
+			status = 500
+		}
+		appendAuditLog(AuditLogEntry{
+			Time:       t0.Format("2006-01-02 15:04:05"),
+			TS:         t0.Unix(),
+			IP:         clientRemoteIP(r),
+			Method:     "MCP",
+			Path:       "/mcp/" + strings.NewReplacer("\r", "", "\n", "").Replace(p.Name),
+			Status:     status,
+			DurationMs: time.Since(t0).Milliseconds(),
+		})
 		txtBytes, _ := json.MarshalIndent(out, "", "  ")
 		writeJSONRPCResult(w, req.ID, map[string]any{
 			"content": []map[string]any{

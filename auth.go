@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -53,6 +54,46 @@ func getAuthConfigPath() string {
 		return authPathOverride
 	}
 	return authConfigPath
+}
+
+func getBootstrapTokenPath() string {
+	return filepath.Join(filepath.Dir(getAuthConfigPath()), ".bootstrap-token")
+}
+
+// ensureBootstrapTokenLocked returns the one-time setup token for fresh installations
+// where auth.json does not yet exist. Can be overridden via MAM_BOOTSTRAP_TOKEN env.
+func ensureBootstrapTokenLocked() string {
+	if envTok := strings.TrimSpace(os.Getenv("MAM_BOOTSTRAP_TOKEN")); envTok != "" {
+		return envTok
+	}
+	p := getBootstrapTokenPath()
+	if b, err := os.ReadFile(p); err == nil {
+		if tok := strings.TrimSpace(string(b)); len(tok) >= 12 {
+			return tok
+		}
+	}
+	tok := randomHex(12)
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := atomicWriteFile(p, []byte(tok+"\n"), 0o600); err == nil {
+		log.Printf("[auth] 首次启动尚未设置管理员密码，一次性引导码已写入 %s (权限 0600): %s", p, tok)
+	}
+	return tok
+}
+
+func checkAuthRateLimitLocked(ip string) bool {
+	if rec, ok := authFails[ip]; ok && time.Now().Before(rec.Until) && rec.Count >= authMaxFailCount {
+		return false
+	}
+	return true
+}
+
+func recordAuthFailureLocked(ip string) {
+	rec := authFails[ip]
+	if rec == nil || time.Now().After(rec.Until) {
+		rec = &authFailRecord{Count: 0, Until: time.Now().Add(authFailWindow)}
+		authFails[ip] = rec
+	}
+	rec.Count++
 }
 
 func loadAuthConfigLocked() panelAuthConfig {
@@ -364,6 +405,9 @@ func authMiddleware(next http.Handler) http.Handler {
 		}
 		authMu.Lock()
 		missing := isAuthFileMissingLocked()
+		if missing {
+			ensureBootstrapTokenLocked()
+		}
 		cfg := loadAuthConfigLocked()
 		authMu.Unlock()
 		if missing {
@@ -415,14 +459,29 @@ func setSessionCookie(w http.ResponseWriter, token string, maxAge int) {
 
 func handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	authMu.Lock()
+	missing := isAuthFileMissingLocked()
+	if missing {
+		ensureBootstrapTokenLocked()
+	}
 	cfg := loadAuthConfigLocked()
 	authMu.Unlock()
+	if missing {
+		writeJSON(w, 200, map[string]any{
+			"ok":             true,
+			"enabled":        false,
+			"logged_in":      false,
+			"setup_required": true,
+			"username":       "admin",
+		})
+		return
+	}
 	loggedIn := isRequestAuthenticated(r, cfg)
 	writeJSON(w, 200, map[string]any{
-		"ok":        true,
-		"enabled":   cfg.Enabled,
-		"logged_in": loggedIn,
-		"username":  cfg.Username,
+		"ok":             true,
+		"enabled":        cfg.Enabled,
+		"logged_in":      loggedIn,
+		"setup_required": false,
+		"username":       cfg.Username,
 	})
 }
 
@@ -433,13 +492,23 @@ func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientRemoteIP(r)
 	authMu.Lock()
-	if rec, ok := authFails[ip]; ok && time.Now().Before(rec.Until) && rec.Count >= authMaxFailCount {
+	if !checkAuthRateLimitLocked(ip) {
 		authMu.Unlock()
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "登录失败次数过多，请 10 分钟后再试"})
 		return
 	}
+	missing := isAuthFileMissingLocked()
 	cfg := loadAuthConfigLocked()
 	authMu.Unlock()
+
+	if missing {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"ok":             false,
+			"error":          "首次使用请先设置管理员密码",
+			"setup_required": true,
+		})
+		return
+	}
 
 	var body struct {
 		Username string `json:"username"`
@@ -521,9 +590,10 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Username    string `json:"username"`
-		OldPassword string `json:"old_password"`
-		Password    string `json:"password"`
+		Username       string `json:"username"`
+		OldPassword    string `json:"old_password"`
+		Password       string `json:"password"`
+		BootstrapToken string `json:"bootstrap_token"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -534,10 +604,28 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "密码长度至少 6 位"})
 		return
 	}
+	ip := clientRemoteIP(r)
 	authMu.Lock()
 	defer authMu.Unlock()
+	if !checkAuthRateLimitLocked(ip) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "失败次数过多，请 10 分钟后再试"})
+		return
+	}
+	missing := isAuthFileMissingLocked()
 	cfg := loadAuthConfigLocked()
-	if cfg.Enabled {
+	if missing {
+		expected := ensureBootstrapTokenLocked()
+		got := strings.TrimSpace(body.BootstrapToken)
+		if got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(expected)) != 1 {
+			recordAuthFailureLocked(ip)
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"ok":             false,
+				"error":          "首次初始化需要提供有效引导码（查看 /etc/mam/.bootstrap-token 或 journalctl -u mam-panel）",
+				"setup_required": true,
+			})
+			return
+		}
+	} else if cfg.Enabled {
 		if !isRequestAuthenticated(r, cfg) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "请先登录后再修改密码"})
 			return
@@ -548,6 +636,7 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		}
 		oldH := derivePasswordHash(body.OldPassword, cfg.PasswordSalt)
 		if subtle.ConstantTimeCompare([]byte(oldH), []byte(cfg.PasswordHash)) != 1 {
+			recordAuthFailureLocked(ip)
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "原密码不正确"})
 			return
 		}
@@ -576,6 +665,10 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	delete(authFails, ip)
+	if missing {
+		_ = os.Remove(getBootstrapTokenPath())
+	}
 	exp := time.Now().Add(authSessionTTL).Unix()
 	tok := signSessionToken(cfg.Username, cfg.SessionSecret, exp)
 	setSessionCookie(w, tok, int(authSessionTTL.Seconds()))
@@ -593,8 +686,21 @@ func handleAuthDisable(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 	_ = json.NewDecoder(r.Body).Decode(&body)
+	ip := clientRemoteIP(r)
 	authMu.Lock()
 	defer authMu.Unlock()
+	if !checkAuthRateLimitLocked(ip) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "失败次数过多，请 10 分钟后再试"})
+		return
+	}
+	if isAuthFileMissingLocked() {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":             false,
+			"error":          "尚未初始化管理员密码，禁止在未初始化状态下关闭鉴权",
+			"setup_required": true,
+		})
+		return
+	}
 	cfg := loadAuthConfigLocked()
 	if cfg.Enabled {
 		if !isRequestAuthenticated(r, cfg) {
@@ -611,6 +717,7 @@ func handleAuthDisable(w http.ResponseWriter, r *http.Request) {
 		}
 		oldH := derivePasswordHash(pw, cfg.PasswordSalt)
 		if subtle.ConstantTimeCompare([]byte(oldH), []byte(cfg.PasswordHash)) != 1 {
+			recordAuthFailureLocked(ip)
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "当前管理员密码不正确"})
 			return
 		}
@@ -621,6 +728,7 @@ func handleAuthDisable(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	delete(authFails, ip)
 	setSessionCookie(w, "", -1)
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": false})
 }

@@ -617,14 +617,31 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 		}
 	}
 	if blockQuic {
-		qRule := map[string]any{"network": "udp", "port": 443, "action": "reject"}
 		if blockQuicExcludeCN {
-			// Exclude domestic CN IPs so domestic HTTP/3 remains direct
-			qRule["ip_is_private"] = false
-			qRule["rule_set"] = []string{}
-			delete(qRule, "rule_set")
+			if !seenRS["geoip-cn"] {
+				seenRS["geoip-cn"] = true
+				ruleSets = append(ruleSets, map[string]any{
+					"tag":             "geoip-cn",
+					"type":            "remote",
+					"format":          "binary",
+					"url":             "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs",
+					"download_detour": "DIRECT",
+					"update_interval": "24h",
+				})
+			}
+			routeRules = append(routeRules, map[string]any{
+				"type": "logical",
+				"mode": "and",
+				"rules": []map[string]any{
+					{"network": "udp", "port": 443},
+					{"ip_is_private": true, "invert": true},
+					{"rule_set": []string{"geoip-cn"}, "invert": true},
+				},
+				"action": "reject",
+			})
+		} else {
+			routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "action": "reject"})
 		}
-		routeRules = append(routeRules, qRule)
 	}
 
 	// 2. Custom direct / proxy domains
@@ -864,11 +881,23 @@ func validateSingBoxConfig(cfgBytes []byte) (string, error) {
 	if _, err := os.Stat(singboxBinPath); err != nil {
 		return "", fmt.Errorf("未安装 sing-box 二进制 (%s)", singboxBinPath)
 	}
-	tmpPath := "/tmp/ldm-singbox-check.json"
-	if err := os.WriteFile(tmpPath, cfgBytes, 0o600); err != nil {
+	tf, err := os.CreateTemp("", "mam-sb-check-*.json")
+	if err != nil {
+		return "", fmt.Errorf("创建临时校验文件失败: %v", err)
+	}
+	tmpPath := tf.Name()
+	defer os.Remove(tmpPath)
+	if err := tf.Chmod(0o600); err != nil {
+		_ = tf.Close()
 		return "", err
 	}
-	defer os.Remove(tmpPath)
+	if _, err := tf.Write(cfgBytes); err != nil {
+		_ = tf.Close()
+		return "", err
+	}
+	if err := tf.Close(); err != nil {
+		return "", err
+	}
 	out, err := exec.Command(singboxBinPath, "check", "-c", tmpPath).CombinedOutput()
 	if err != nil {
 		return strings.TrimSpace(string(out)), fmt.Errorf("sing-box check 失败: %s", strings.TrimSpace(string(out)))
@@ -1157,7 +1186,10 @@ func unpackSingBoxBinary(src io.Reader, dstPath string) error {
 	if len(binBytes) < 1024*1024 {
 		return fmt.Errorf("解压后文件仅 %d 字节，疑似不是有效的 sing-box 二进制", len(binBytes))
 	}
-	return os.WriteFile(dstPath, binBytes, 0o755)
+	if err := os.WriteFile(dstPath, binBytes, 0o755); err != nil {
+		return err
+	}
+	return os.Chmod(dstPath, 0o755)
 }
 
 func validateAndSwapSingBox(tmpBin string) (string, error) {
@@ -1166,20 +1198,30 @@ func validateAndSwapSingBox(tmpBin string) (string, error) {
 	if ver == "" {
 		return "", fmt.Errorf("新内核无法执行 (sing-box version 校验失败)")
 	}
-	// 2. Validate against compiled config (check) using private 0600 temp file
+	// 2. Validate against compiled config (check) using private 0600 temp file; never skip check on error
 	cfgBytes, _, err := compileSingBoxConfig()
-	if err == nil {
-		tf, terr := os.CreateTemp("", "mam-sb-check-*.json")
-		if terr == nil {
-			tmpCfg := tf.Name()
-			_ = tf.Chmod(0o600)
-			_, _ = tf.Write(cfgBytes)
-			_ = tf.Close()
-			defer os.Remove(tmpCfg)
-			if out, cerr := exec.Command(tmpBin, "check", "-c", tmpCfg).CombinedOutput(); cerr != nil {
-				return "", fmt.Errorf("新 sing-box 校验现网配置失败: %s", strings.TrimSpace(string(out)))
-			}
-		}
+	if err != nil {
+		return "", fmt.Errorf("编译现网 sing-box 配置失败，已中止换核: %v", err)
+	}
+	tf, terr := os.CreateTemp("", "mam-sb-check-*.json")
+	if terr != nil {
+		return "", fmt.Errorf("创建临时校验文件失败，已中止换核: %v", terr)
+	}
+	tmpCfg := tf.Name()
+	defer os.Remove(tmpCfg)
+	if cerr := tf.Chmod(0o600); cerr != nil {
+		_ = tf.Close()
+		return "", fmt.Errorf("设置临时校验文件权限失败: %v", cerr)
+	}
+	if _, werr := tf.Write(cfgBytes); werr != nil {
+		_ = tf.Close()
+		return "", fmt.Errorf("写入临时校验配置失败: %v", werr)
+	}
+	if cerr := tf.Close(); cerr != nil {
+		return "", fmt.Errorf("关闭临时校验配置失败: %v", cerr)
+	}
+	if out, cerr := exec.Command(tmpBin, "check", "-c", tmpCfg).CombinedOutput(); cerr != nil {
+		return "", fmt.Errorf("新 sing-box 校验现网配置失败: %s", strings.TrimSpace(string(out)))
 	}
 	// 3. Backup current binary
 	if oldBytes, err := os.ReadFile(singboxBinPath); err == nil && len(oldBytes) > 0 {
@@ -1316,7 +1358,13 @@ func handleSingBoxKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 502, map[string]any{"ok": false, "error": fmt.Sprintf("下载返回 HTTP %d", resp.StatusCode)})
 		return
 	}
-	tmpBin := "/tmp/sing-box-new.bin"
+	tfBin, err := os.CreateTemp("", "mam-sing-box-new-*.bin")
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "创建临时文件失败: " + err.Error()})
+		return
+	}
+	tmpBin := tfBin.Name()
+	_ = tfBin.Close()
 	defer os.Remove(tmpBin)
 	if err := unpackSingBoxBinary(resp.Body, tmpBin); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
@@ -1352,7 +1400,13 @@ func handleSingBoxKernelUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
-	tmpBin := "/tmp/sing-box-upload.bin"
+	tfBin, err := os.CreateTemp("", "mam-sing-box-upload-*.bin")
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "创建临时文件失败: " + err.Error()})
+		return
+	}
+	tmpBin := tfBin.Name()
+	_ = tfBin.Close()
 	defer os.Remove(tmpBin)
 	if err := unpackSingBoxBinary(f, tmpBin); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})

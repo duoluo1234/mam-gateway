@@ -7244,25 +7244,29 @@
    * 12.5 Panel Auth Guard & Security Lock Modal
    * ========================================================================== */
   var authOverlayOpen = false;
-  function showAuthModal(mode, username) {
+  function showAuthModal(mode, username, opts) {
     if (authOverlayOpen) return;
     authOverlayOpen = true;
+    var requiredSetup = !!(opts && opts.required);
     var wrap = document.createElement('div');
     wrap.id = 'ldm-auth-overlay';
     wrap.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(8,12,24,.78);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;padding:16px';
     var isLogin = mode === 'login';
     var isManage = mode === 'manage';
+    var titleText = isLogin ? '🔐 登录 m@m 网关面板' : (isManage ? '🔒 面板安全锁设置' : (requiredSetup ? '🛡️ 首次启动：设置管理员密码' : '🛡️ 开启面板登录保护'));
+    var subText = isLogin ? '请输入管理员账号与密码以访问管理接口' : (requiredSetup ? '请在网关终端查看 /etc/mam/.bootstrap-token 或日志中的一次性引导码完成初始化' : '开启后所有管理 API、凭据与升级入口均需登录验证');
     wrap.innerHTML =
       '<div style="width:100%;max-width:360px;background:#111827;border:1px solid rgba(148,163,184,.25);border-radius:16px;padding:24px;color:#e5e7eb;box-shadow:0 24px 64px rgba(0,0,0,.55);font-family:inherit">' +
-        '<div style="font-size:17px;font-weight:700;margin-bottom:6px">' + (isLogin ? '🔐 登录 m@m 网关面板' : (isManage ? '🔒 面板安全锁设置' : '🛡️ 开启面板登录保护')) + '</div>' +
-        '<div style="font-size:12px;color:#94a3b8;margin-bottom:16px">' + (isLogin ? '请输入管理员账号与密码以访问管理接口' : '开启后所有管理 API、凭据与升级入口均需登录验证') + '</div>' +
+        '<div style="font-size:17px;font-weight:700;margin-bottom:6px">' + titleText + '</div>' +
+        '<div style="font-size:12px;color:#94a3b8;margin-bottom:16px">' + subText + '</div>' +
         '<div style="display:flex;flex-direction:column;gap:10px">' +
+          (requiredSetup ? '<input id="ldm-auth-boot" class="wis-inp" placeholder="首次引导码 (/etc/mam/.bootstrap-token)" />' : '') +
           '<input id="ldm-auth-u" class="wis-inp" placeholder="用户名" value="' + esc(username || 'admin') + '" />' +
           (isManage ? '<input id="ldm-auth-old" class="wis-inp" type="password" placeholder="原密码（改密时填写）" />' : '') +
           '<input id="ldm-auth-p" class="wis-inp" type="password" placeholder="' + (isLogin ? '密码' : '设置新密码（至少 6 位）') + '" />' +
           '<div id="ldm-auth-err" style="font-size:12px;color:#f87171;min-height:16px"></div>' +
           '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">' +
-            (!isLogin ? '<button type="button" id="ldm-auth-cancel" class="wis-btn sm">取消</button>' : '') +
+            ((!isLogin && !requiredSetup) ? '<button type="button" id="ldm-auth-cancel" class="wis-btn sm">取消</button>' : '') +
             (isManage ? '<button type="button" id="ldm-auth-logout" class="wis-btn sm">退出登录</button>' : '') +
             '<button type="button" id="ldm-auth-ok" class="wis-btn sm pri">' + (isLogin ? '登录' : '保存并启用') + '</button>' +
           '</div>' +
@@ -7281,10 +7285,11 @@
       var u = (document.getElementById('ldm-auth-u').value || 'admin').trim();
       var p = document.getElementById('ldm-auth-p').value || '';
       var oldEl = document.getElementById('ldm-auth-old');
+      var bootEl = document.getElementById('ldm-auth-boot');
       var errEl = document.getElementById('ldm-auth-err');
       errEl.textContent = '';
       var ep = isLogin ? '/api/mam/auth/login' : '/api/mam/auth/setup';
-      var payload = isLogin ? { username: u, password: p } : { username: u, password: p, old_password: oldEl ? oldEl.value : '' };
+      var payload = isLogin ? { username: u, password: p } : { username: u, password: p, old_password: oldEl ? oldEl.value : '', bootstrap_token: bootEl ? bootEl.value.trim() : '' };
       try {
         var r = await fetch(ep, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
         var j = await r.json();
@@ -7295,7 +7300,7 @@
     }
     document.getElementById('ldm-auth-ok').onclick = submit;
     document.getElementById('ldm-auth-p').onkeydown = function (e) { if (e.key === 'Enter') submit(); };
-    setTimeout(function () { var el = document.getElementById('ldm-auth-p'); if (el) el.focus(); }, 30);
+    setTimeout(function () { var el = document.getElementById(requiredSetup ? 'ldm-auth-boot' : 'ldm-auth-p'); if (el) el.focus(); }, 30);
   }
 
   function initPanelAuthGuard() {
@@ -7303,11 +7308,22 @@
     if (origFetch && !window.__LDM_AUTH_PATCHED__) {
       window.__LDM_AUTH_PATCHED__ = true;
       window.fetch = function () {
+        var reqArg = arguments[0];
         return origFetch.apply(this, arguments).then(function (resp) {
           if (resp && resp.status === 401) {
-            var u = (typeof arguments[0] === 'string') ? arguments[0] : (arguments[0] && arguments[0].url || '');
+            var u = (typeof reqArg === 'string') ? reqArg : (reqArg && reqArg.url || '');
             if (u.indexOf('/api/mam/auth/') === -1 && (u.indexOf('/api/mam/') >= 0 || u.indexOf('/api/v1/') >= 0)) {
-              showAuthModal('login', 'admin');
+              try {
+                resp.clone().json().then(function (j) {
+                  if (j && j.setup_required) {
+                    showAuthModal('setup', 'admin', { required: true });
+                  } else {
+                    showAuthModal('login', 'admin');
+                  }
+                }).catch(function () { showAuthModal(window.__LDM_SETUP_REQUIRED__ ? 'setup' : 'login', 'admin', { required: !!window.__LDM_SETUP_REQUIRED__ }); });
+              } catch (_) {
+                showAuthModal(window.__LDM_SETUP_REQUIRED__ ? 'setup' : 'login', 'admin', { required: !!window.__LDM_SETUP_REQUIRED__ });
+              }
             }
           }
           return resp;
@@ -7316,6 +7332,11 @@
     }
     fetch('/api/mam/auth/status').then(function (r) { return r.json(); }).then(function (st) {
       if (!st || !st.ok) return;
+      if (st.setup_required) {
+        window.__LDM_SETUP_REQUIRED__ = true;
+        showAuthModal('setup', st.username || 'admin', { required: true });
+        return;
+      }
       if (st.enabled && !st.logged_in) {
         showAuthModal('login', st.username);
         return;
@@ -8738,7 +8759,7 @@
             '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px">' +
               '<input id="rp-dom" class="wis-inp wis-mono" placeholder="前端域名 (如 nas.example.com)" style="width:190px;height:32px;box-sizing:border-box">' +
               '<input id="rp-path" class="wis-inp wis-mono" value="/" placeholder="路径前缀 /" style="width:95px;height:32px;box-sizing:border-box">' +
-              '<input id="rp-tgt" class="wis-inp wis-mono" placeholder="内网目标 (如 http://192.168.0.211:8006)" style="flex:1;min-width:210px;height:32px;box-sizing:border-box">' +
+              '<input id="rp-tgt" class="wis-inp wis-mono" placeholder="内网目标 (如 http://192.168.1.10:8006)" style="flex:1;min-width:210px;height:32px;box-sizing:border-box">' +
               '<input id="rp-acl" class="wis-inp wis-mono" placeholder="白名单 CIDR（空=不限）" style="width:165px;height:32px;box-sizing:border-box">' +
               '<label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer"><input type="checkbox" id="rp-skip" checked> 忽略后端自签</label>' +
               '<button type="button" class="wis-btn sm" id="rp-add">+ 添加反代</button>' +

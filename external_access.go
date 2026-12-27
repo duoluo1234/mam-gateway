@@ -93,7 +93,7 @@ type ReverseProxyRule struct {
 	Enabled        bool     `json:"enabled"`
 	Domain         string   `json:"domain"`          // e.g. nas.example.com 或 *.example.com
 	PathPrefix     string   `json:"path_prefix"`     // 默认 "/"
-	TargetURL      string   `json:"target_url"`      // e.g. http://192.168.0.211:8006
+	TargetURL      string   `json:"target_url"`      // e.g. http://192.168.1.10:8006
 	SkipBackendTLS bool     `json:"skip_backend_tls"`
 	AllowedCIDRs   []string `json:"allowed_cidrs"`   // 空代表允许全部，可填 ["192.168.0.0/16", "10.0.0.0/8"]
 }

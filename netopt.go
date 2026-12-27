@@ -703,11 +703,10 @@ func loadNetOptAutoState() {
 
 func saveNetOptAutoState() {
 	netoptAutoMu.Lock()
-	st := netoptAutoState
-	netoptAutoMu.Unlock()
+	defer netoptAutoMu.Unlock()
 	_ = os.MkdirAll(filepath.Dir(netoptAutoCfgPath), 0o755)
-	if b, err := json.MarshalIndent(st, "", "  "); err == nil {
-		_ = os.WriteFile(netoptAutoCfgPath, append(b, '\n'), 0o644)
+	if b, err := json.MarshalIndent(netoptAutoState, "", "  "); err == nil {
+		_ = atomicWriteFile(netoptAutoCfgPath, append(b, '\n'), 0o600)
 	}
 }
 
