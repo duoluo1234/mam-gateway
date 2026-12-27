@@ -455,6 +455,7 @@ func handleDeviceGroupsAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		lastAppliedGroupMapMu.Lock()
 		lastAppliedGroupSig = ""
+		lastAppliedGroupInited = false
 		lastAppliedGroupMapMu.Unlock()
 		reconcileDeviceGroupsAndForwards()
 		writeJSON(w, 200, map[string]any{"ok": true})
@@ -517,6 +518,7 @@ func handleDeviceGroupsAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		lastAppliedGroupMapMu.Lock()
 		lastAppliedGroupSig = ""
+		lastAppliedGroupInited = false
 		lastAppliedGroupMapMu.Unlock()
 		reconcileDeviceGroupsAndForwards()
 		writeJSON(w, 200, map[string]any{"ok": true})
@@ -524,6 +526,7 @@ func handleDeviceGroupsAPI(w http.ResponseWriter, r *http.Request) {
 	case sub == "reconcile" && r.Method == http.MethodPost:
 		lastAppliedGroupMapMu.Lock()
 		lastAppliedGroupSig = ""
+		lastAppliedGroupInited = false
 		lastAppliedGroupMapMu.Unlock()
 		reconcileDeviceGroupsAndForwards()
 		writeJSON(w, 200, map[string]any{"ok": true})
