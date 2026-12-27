@@ -1162,7 +1162,7 @@ func createConfigSnapshot(prefix string) (snapshotMeta, error) {
 		return snapshotMeta{}, err
 	}
 	if prefix == "" {
-		prefix = "ldm-snap"
+		prefix = "mam-snap"
 	}
 	name := fmt.Sprintf("%s-%s.tar.gz", prefix, time.Now().Format("20060102-150405"))
 	dst := filepath.Join(ldmSnapshotDir, name)
@@ -1287,7 +1287,7 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
 			return
 		}
-		meta, err := createConfigSnapshot("ldm-snap")
+		meta, err := createConfigSnapshot("mam-snap")
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return

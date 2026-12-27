@@ -511,7 +511,7 @@
               '<span class="wis-dot ok"></span>' +
               '<span id="wis-panel-up-txt" style="font-weight:700;color:var(--w-ok)">m@m 新版</span>' +
             '</button>' +
-            '<button type="button" class="wis-priv-btn" id="wis-privacy-btn" title="一键截图脱敏：模糊 IP、域名、订阅链接、密钥、MAC 与二维码"><span class="wis-priv-ico">👁</span><span class="wis-priv-txt">脱敏</span></button>' +
+            '<button type="button" class="wis-priv-btn" id="wis-privacy-btn" title="一键截图强脱敏：以不可逆实心封条遮盖 IP、域名、订阅链接、密钥、MAC 与二维码"><span class="wis-priv-ico">👁</span><span class="wis-priv-txt">脱敏</span></button>' +
             '<button type="button" class="wis-ico-btn" id="wis-dark-btn" title="切换深浅色">' + ICONS.moon + '</button>' +
             '<button type="button" class="wis-ico-btn" id="wis-appear-btn" title="外观与布局设置">' + ICONS.palette + '</button>' +
           '</div>' +
@@ -4900,7 +4900,7 @@
       var bPnlFile = document.getElementById('pnl-up-file');
       if (bPnlFile) bPnlFile.onclick = async function () {
         var fi = document.getElementById('pnl-file');
-        if (!fi || !fi.files || !fi.files.length) return toast('请先选择 ldm-panel 或 allinone.tar.gz 文件', true);
+        if (!fi || !fi.files || !fi.files.length) return toast('请先选择 mam-panel 或 mam-gateway-*.tar.gz 文件', true);
         if (!confirm('确认上传「' + fi.files[0].name + '」并安全更新面板？（失败将自动回退）')) return;
         bPnlFile.disabled = true; bPnlFile.textContent = '上传预检中…';
         try {
@@ -5079,11 +5079,11 @@
     var st = window.__LDM_GUIDE_CFG__ || { gw: defaultIP, bak: prefix + '.252', lan: prefix + '.0/24' };
     window.__LDM_GUIDE_CFG__ = st;
     var ros = ':local mamIP "' + st.gw + '"\n:local bakDNS "' + st.bak + '"\n/ip route remove [find comment="m@m-FakeIP静态路由"]\n/ip route add dst-address=198.18.0.0/15 gateway=$mamIP check-gateway=ping distance=1 comment="m@m-FakeIP静态路由"\n/ip dhcp-server network set [find address="' + st.lan + '"] dns-server="$mamIP,$bakDNS"';
-    var ow = 'MAM_IP="' + st.gw + '"\nBAK_DNS="' + st.bak + '"\nuci set network.mam_fakeip=route\nuci set network.mam_fakeip.interface=lan\nuci set network.mam_fakeip.target=198.18.0.0/15\nuci set network.mam_fakeip.gateway="$MAM_IP"\nuci commit network && /etc/init.d/network reload';
+    var ow = 'MAM_IP="' + st.gw + '"\nBAK_DNS="' + st.bak + '"\nuci -q del dhcp.lan.dhcp_option || true\nuci add_list dhcp.lan.dhcp_option="6,$MAM_IP,$BAK_DNS"\nuci commit dhcp && /etc/init.d/dnsmasq reload\nuci set network.mam_fakeip=route\nuci set network.mam_fakeip.interface=lan\nuci set network.mam_fakeip.target=198.18.0.0/15\nuci set network.mam_fakeip.gateway="$MAM_IP"\nuci commit network && /etc/init.d/network reload';
     var ver = 'dig @' + st.gw + ' www.youtube.com A +short\ndig @' + st.gw + ' www.baidu.com A +short';
     root.innerHTML =
       '<div class="wis-card" style="margin-bottom:14px">' +
-        '<div class="wis-card-hd"><div class="wis-card-t">主路由静态回流参数</div><span class="wis-pill ok">Fake-IP 198.18.0.0/15</span></div>' +
+        '<div class="wis-card-hd"><div class="wis-card-t">主路由无损分流牵引参数</div><span class="wis-pill ok">Fake-IP 198.18.0.0/15</span></div>' +
         '<div class="wis-row">' +
           '<input class="wis-inp" id="g-gw" value="' + esc(st.gw) + '" placeholder="网关 IP" />' +
           '<input class="wis-inp" id="g-bak" value="' + esc(st.bak) + '" placeholder="备 DNS" />' +
@@ -5270,7 +5270,7 @@
         } catch (e) { toast('同步 ROS 失败：' + e.message, true); }
       };
       document.getElementById('wg-rm-ros').onclick = async function () {
-        if (!confirm('确认从 ROS 移除【LDM自动】创建的 WireGuard 端口映射？')) return;
+        if (!confirm('确认从主路由移除自动创建的 WireGuard 端口映射？')) return;
         try {
           var r = await api('/ros/nat/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'remove', name: 'WireGuard', protocol: 'udp', ext_port: Number(extPort), int_port: Number(cfg.port || 51820) }) });
           toast((r.changes || ['已移除']).join('；'), 'ok');
@@ -5494,7 +5494,7 @@
                 '<td>' + (it.enabled ? '<span class="wis-pill ok">监听中</span>' : '<span class="wis-pill">已停用</span>') + ' <span class="wis-pill" data-inb-live-badge="' + esc(it.id) + '" style="display:none"></span></td>' +
                 '<td style="text-align:right"><div class="wis-row" style="justify-content:flex-end;gap:6px;flex-wrap:wrap">' +
                   '<button type="button" class="wis-btn sm pri" data-inb-exp="' + idx + '">扫码 / 导出</button>' +
-                  (it.enabled ? '<button type="button" class="wis-btn sm" data-inb-ros-sync="' + idx + '" style="display:none" title="自动在 ROS 写入带【LDM自动】中文注释的 NAT 与 WAN 放行规则">同步 ROS</button>' : '') +
+                  (it.enabled ? '<button type="button" class="wis-btn sm" data-inb-ros-sync="' + idx + '" style="display:none" title="自动在主路由写入带规范中文注释的 NAT 与 WAN 放行规则">同步 ROS</button>' : '') +
                   '<button type="button" class="wis-btn sm" data-inb-tog="' + idx + '">' + (it.enabled ? '停用' : '启用') + '</button>' +
                   '<button type="button" class="wis-btn sm" data-inb-edit="' + idx + '">编辑</button>' +
                   '<button type="button" class="wis-btn sm danger" data-inb-del="' + idx + '">删除</button>' +
@@ -6079,7 +6079,7 @@
         var token = d.token || '';
         var mcpJson = JSON.stringify({
           mcpServers: {
-            'ldm-gateway': {
+            'mam-gateway': {
               serverUrl: endpointUrl,
               headers: {
                 Authorization: 'Bearer ' + token

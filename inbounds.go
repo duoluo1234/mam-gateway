@@ -155,7 +155,7 @@ func ensureSelfSignedCert(id, sni string) (string, string, error) {
 	}
 	cn := strings.TrimSpace(sni)
 	if cn == "" {
-		cn = "home.ldm.local"
+		cn = "home.mam.local"
 	}
 	out, err := exec.Command("openssl", "req", "-x509", "-newkey", "ec",
 		"-pkeyopt", "ec_paramgen_curve:prime256v1",

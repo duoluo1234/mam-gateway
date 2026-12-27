@@ -46,9 +46,9 @@ type mcpToolDef struct {
 func generateMCPToken() string {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
-		return "ldm-mcp-fallback-token-change-me"
+		return "mam-mcp-fallback-token-change-me"
 	}
-	return "ldm_" + hex.EncodeToString(b)
+	return "mam_" + hex.EncodeToString(b)
 }
 
 func loadMCPConfigLocked() MCPConfig {
@@ -80,19 +80,19 @@ func saveMCPConfigLocked(cfg MCPConfig) error {
 func allMCPTools() []mcpToolDef {
 	return []mcpToolDef{
 		{
-			Name:        "ldm_overview",
+			Name:        "mam_overview",
 			Category:    "诊断查询",
 			Description: "获取 m@m 网关总览：运行状态、分核 CPU/内存占用、实时全屋流量与网络优化健康分",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
-			Name:        "ldm_list_groups_and_nodes",
+			Name:        "mam_list_groups_and_nodes",
 			Category:    "诊断查询",
 			Description: "列出所有地区策略组、当前选中节点、实时延迟及候选节点清单（强制脱敏密钥与订阅）",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
-			Name:        "ldm_query_dns_logs",
+			Name:        "mam_query_dns_logs",
 			Category:    "诊断查询",
 			Description: "按域名或客户端 IP 检索最近 DNS 解析审计日志（完整 IPv4 自动精确匹配，残缺网段模糊匹配）",
 			InputSchema: map[string]any{
@@ -104,7 +104,7 @@ func allMCPTools() []mcpToolDef {
 			},
 		},
 		{
-			Name:        "ldm_get_dns_rankings",
+			Name:        "mam_get_dns_rankings",
 			Category:    "诊断查询",
 			Description: "获取 DNS 审计排行：热门域名(domain)、活跃设备(client) 或最慢查询(slowest)",
 			InputSchema: map[string]any{
@@ -116,7 +116,7 @@ func allMCPTools() []mcpToolDef {
 			},
 		},
 		{
-			Name:        "ldm_query_connections",
+			Name:        "mam_query_connections",
 			Category:    "诊断查询",
 			Description: "按主机域名、来源设备 IP 或出口节点筛选 Mihomo 实时活跃连接",
 			InputSchema: map[string]any{
@@ -128,19 +128,19 @@ func allMCPTools() []mcpToolDef {
 			},
 		},
 		{
-			Name:        "ldm_ecmp_status",
+			Name:        "mam_ecmp_status",
 			Category:    "诊断查询",
 			Description: "查看原生 ECMP 4 路快路竞速通道的实时快路命中率、最小/均/最大 RTT 与活跃连接数",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
-			Name:        "ldm_list_clients",
+			Name:        "mam_list_clients",
 			Category:    "诊断查询",
 			Description: "列出局域网设备 IP、备注名、在线状态、活跃连接、累计流量与当前设备分流策略",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
-			Name:        "ldm_switch_node",
+			Name:        "mam_switch_node",
 			Category:    "受控操作",
 			WriteOp:     true,
 			Description: "切换指定策略组（如 🇯🇵 日本节点）当前使用的落地节点",
@@ -154,7 +154,7 @@ func allMCPTools() []mcpToolDef {
 			},
 		},
 		{
-			Name:        "ldm_ecmp_probe",
+			Name:        "mam_ecmp_probe",
 			Category:    "受控操作",
 			WriteOp:     true,
 			Description: "对指定节点发起双峰延迟 + 自动路由分叉复核 ECMP 探测，判断是否值得启用 ECMP 竞速",
@@ -168,7 +168,7 @@ func allMCPTools() []mcpToolDef {
 			},
 		},
 		{
-			Name:        "ldm_set_client_policy",
+			Name:        "mam_set_client_policy",
 			Category:    "受控操作",
 			WriteOp:     true,
 			Description: "为指定局域网 IPv4 设备设置独立分流策略（DIRECT / 地区组名，留空恢复默认规则分流）并热重载",
@@ -332,7 +332,7 @@ func handleMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet {
 		writeJSON(w, 200, map[string]any{
-			"name":            "ldm-gateway-mcp",
+			"name":            "mam-gateway-mcp",
 			"version":         "1.0.0",
 			"protocolVersion": mcpProtocolVersion,
 			"allow_write":     cfg.AllowWrite,
@@ -364,7 +364,7 @@ func handleMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 				"tools": map[string]any{"listChanged": false},
 			},
 			"serverInfo": map[string]any{
-				"name":    "ldm-gateway-mcp",
+				"name":    "mam-gateway-mcp",
 				"version": "1.0.0",
 			},
 		})
@@ -448,7 +448,7 @@ func mcpArgInt(args map[string]any, key string, def, minV, maxV int) int {
 
 func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, bool) {
 	switch name {
-	case "ldm_overview":
+	case "mam_overview", "ldm_overview":
 		totalMB, usedMB := readMemInfo()
 		load1, uptimeSec := readLoadAndUptime()
 		cpuPct, procs := readCoreProcessStats(totalMB, load1)
@@ -472,7 +472,7 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 			"netopt_score": netopt.Score,
 		}, false
 
-	case "ldm_list_groups_and_nodes":
+	case "mam_list_groups_and_nodes", "ldm_list_groups_and_nodes":
 		b, code, err := mihomoReq("GET", "/proxies", nil)
 		if err != nil || code >= 400 {
 			return map[string]any{"error": fmt.Sprintf("mihomo /proxies failed: %v (%d)", err, code)}, true
@@ -509,7 +509,7 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 		sort.Slice(groups, func(i, j int) bool { return groups[i]["group"].(string) < groups[j]["group"].(string) })
 		return map[string]any{"groups": groups, "count": len(groups)}, false
 
-	case "ldm_query_dns_logs":
+	case "mam_query_dns_logs", "ldm_query_dns_logs":
 		return map[string]any{
 			"engine":  "mosdns",
 			"active":  readMosDNSActiveCached() == "active",
@@ -517,13 +517,13 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 			"config":  loadMosDNSConfig(),
 		}, false
 
-	case "ldm_get_dns_rankings":
+	case "mam_get_dns_rankings", "ldm_get_dns_rankings":
 		return map[string]any{
 			"engine":  "mosdns",
 			"metrics": getMosDNSMetrics(),
 		}, false
 
-	case "ldm_query_connections":
+	case "mam_query_connections", "ldm_query_connections":
 		q := mcpArgString(args, "query")
 		limit := mcpArgInt(args, "limit", 30, 1, 100)
 		b, code, err := mihomoReq("GET", "/connections", nil)
@@ -567,7 +567,7 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 			"connections":    out,
 		}, false
 
-	case "ldm_ecmp_status":
+	case "mam_ecmp_status", "ldm_ecmp_status":
 		ecmpMu.Lock()
 		st := loadECMPState()
 		items := make([]map[string]any, 0, len(st.Items))
@@ -594,7 +594,7 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 		ecmpMu.Unlock()
 		return map[string]any{"active_conns": totalActive, "items": items}, false
 
-	case "ldm_list_clients":
+	case "mam_list_clients", "ldm_list_clients":
 		aliases := loadClientAliases()
 		policies := loadClientPolicies()
 		liveAgg := sampleClientProxyTrafficOnce()
@@ -643,7 +643,7 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 		sort.Slice(list, func(i, j int) bool { return list[i]["active_conns"].(int) > list[j]["active_conns"].(int) })
 		return map[string]any{"count": len(list), "clients": list, "policy_options": availableClientPolicyOptions()}, false
 
-	case "ldm_switch_node":
+	case "mam_switch_node", "ldm_switch_node":
 		if !allowWrite {
 			return map[string]any{"error": "write operations are disabled in MCP config"}, true
 		}
@@ -660,7 +660,7 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 		flushProxyConnectionsAsync()
 		return map[string]any{"ok": true, "group": grp, "switched_to": node, "conns_flushed": true}, false
 
-	case "ldm_ecmp_probe":
+	case "mam_ecmp_probe", "ldm_ecmp_probe":
 		if !allowWrite {
 			return map[string]any{"error": "write operations are disabled in MCP config"}, true
 		}
@@ -683,7 +683,7 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 		res := probeNodeECMP(*target, detectPrimaryIPv4(), rounds)
 		return res, false
 
-	case "ldm_set_client_policy":
+	case "mam_set_client_policy", "ldm_set_client_policy":
 		if !allowWrite {
 			return map[string]any{"error": "write operations are disabled in MCP config"}, true
 		}

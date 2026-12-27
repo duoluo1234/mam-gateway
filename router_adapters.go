@@ -749,6 +749,8 @@ func generateRouterIntegrationScript(cfg RouterAdapterConfig) (title string, scr
 			title = "RouterOS v7 全量非 CN 智能牵引模式（支持 Real-IP 零泄漏 + 防回环）"
 			sb.WriteString("# ============================================================\n")
 			sb.WriteString("# m@m Gateway × RouterOS v7 全量非 CN 智能牵引配置（带防回环豁免）\n")
+			sb.WriteString("# 前置说明：需先在 ROS 导入中国大陆 IP 列表（名称 CN），\n")
+			sb.WriteString("#           若未维护 CN 列表请改用推荐的「极简 FastTrack 模式」。\n")
 			sb.WriteString("# ============================================================\n\n")
 			sb.WriteString("/routing table add name=to-mam fib comment=\"【m@m自动对接】旁路由牵引路由表\"\n")
 			fmt.Fprintf(&sb, "/ip route add dst-address=0.0.0.0/0 gateway=%s routing-table=to-mam comment=\"【m@m自动对接】默认牵引下一跳\"\n", gw)
@@ -760,16 +762,22 @@ func generateRouterIntegrationScript(cfg RouterAdapterConfig) (title string, scr
 			}
 		}
 		if cfg.SyncHomePorts && len(homePorts) > 0 {
-			sb.WriteString("\n# --- 回家入站端口自动映射（IPv4 DNAT + IPv6 放行）---\n")
+			sb.WriteString("\n# --- 外网入口端口自动映射（回家 / 反代 / 端口映射 · IPv4 DNAT + IPv6 放行）---\n")
 			for _, hp := range homePorts {
+				tag := "m@m回家"
+				if hp.Source == "reverse_proxy" {
+					tag = "m@m反代"
+				} else if hp.Source == "port_forward" {
+					tag = "m@m映射"
+				}
 				for _, np := range hp.NetProtos {
-					fmt.Fprintf(&sb, "/ip firewall nat add chain=dstnat in-interface-list=WAN protocol=%s dst-port=%d action=dst-nat to-addresses=%s to-ports=%d comment=\"【m@m回家】%s %s/%d\"\n",
-						np, hp.Port, gw, hp.Port, hp.Name, strings.ToUpper(np), hp.Port)
+					fmt.Fprintf(&sb, "/ip firewall nat add chain=dstnat in-interface-list=WAN protocol=%s dst-port=%d action=dst-nat to-addresses=%s to-ports=%d comment=\"【%s】%s %s/%d\"\n",
+						np, hp.Port, gw, hp.Port, tag, hp.Name, strings.ToUpper(np), hp.Port)
 					if gwV6 != "" {
-						fmt.Fprintf(&sb, "/ipv6 firewall nat add chain=dstnat in-interface-list=WAN protocol=%s dst-port=%d action=dst-nat to-address=%s/128 to-ports=%d comment=\"【m@m回家IPv6】%s %s/%d\"\n",
-							np, hp.Port, gwV6, hp.Port, hp.Name, strings.ToUpper(np), hp.Port)
-						fmt.Fprintf(&sb, "/ipv6 firewall filter add chain=forward in-interface-list=WAN protocol=%s dst-address=%s/128 dst-port=%d action=accept comment=\"【m@m回家IPv6放行】%s %s/%d\"\n",
-							np, gwV6, hp.Port, hp.Name, strings.ToUpper(np), hp.Port)
+						fmt.Fprintf(&sb, "/ipv6 firewall nat add chain=dstnat in-interface-list=WAN protocol=%s dst-port=%d action=dst-nat to-address=%s/128 to-ports=%d comment=\"【%sIPv6】%s %s/%d\"\n",
+							np, hp.Port, gwV6, hp.Port, tag, hp.Name, strings.ToUpper(np), hp.Port)
+						fmt.Fprintf(&sb, "/ipv6 firewall filter add chain=forward in-interface-list=WAN protocol=%s dst-address=%s/128 dst-port=%d action=accept comment=\"【%sIPv6放行】%s %s/%d\"\n",
+							np, gwV6, hp.Port, tag, hp.Name, strings.ToUpper(np), hp.Port)
 					}
 				}
 			}
@@ -793,7 +801,7 @@ func generateRouterIntegrationScript(cfg RouterAdapterConfig) (title string, scr
 		}
 		sb.WriteString("uci commit network\n/etc/init.d/network reload\n")
 		if cfg.SyncHomePorts && len(homePorts) > 0 {
-			sb.WriteString("\n# 3. 回家入站端口自动转发（WAN → m@m）\n")
+			sb.WriteString("\n# 3. 外网入口端口自动转发（回家 / 反代 / 端口映射，WAN → m@m）\n")
 			for _, hp := range homePorts {
 				protoStr := strings.Join(hp.NetProtos, " ")
 				key := fmt.Sprintf("mam_home_%d", hp.Port)
@@ -807,8 +815,8 @@ func generateRouterIntegrationScript(cfg RouterAdapterConfig) (title string, scr
 
 	case "ikuai":
 		var sb strings.Builder
-		title = "爱快 iKuai v4 极简静态路由无损对接清单（保留爱快硬件多线分流）"
-		sb.WriteString("# 爱快 iKuai 极简无损对接（可通过本页「一键自动写入主路由」直接经 API 下发）：\n")
+		title = "爱快 iKuai v3/v4 通用极简静态路由无损对接清单（保留爱快硬件多线分流）"
+		sb.WriteString("# 爱快 iKuai v3/v4 极简无损对接（点击上方「一键自动下发主路由」即可经 API 幂等写入，自动适配 4.0 HTTPS）：\n")
 		if cfg.SetDHCPDNS {
 			fmt.Fprintf(&sb, "# [步骤 1] 网络设置 → DHCP 服务端 → 首选 DNS 填入：%s\n\n", gw)
 		}
