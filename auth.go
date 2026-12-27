@@ -59,11 +59,16 @@ func loadAuthConfigLocked() panelAuthConfig {
 	p := getAuthConfigPath()
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return panelAuthConfig{Username: "admin"}
+		if os.IsNotExist(err) {
+			return panelAuthConfig{Username: "admin"}
+		}
+		// Fail-closed: if auth.json exists but cannot be read, lock down access instead of failing open
+		return panelAuthConfig{Enabled: true, Username: "admin"}
 	}
 	var cfg panelAuthConfig
 	if json.Unmarshal(b, &cfg) != nil {
-		return panelAuthConfig{Username: "admin"}
+		// Fail-closed: corrupted auth.json must not disable authentication
+		return panelAuthConfig{Enabled: true, Username: "admin"}
 	}
 	if cfg.Username == "" {
 		cfg.Username = "admin"
@@ -81,7 +86,7 @@ func saveAuthConfigLocked(cfg panelAuthConfig) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, b, 0o600)
+	return atomicWriteFile(p, b, 0o600)
 }
 
 func randomHex(nBytes int) string {
@@ -268,10 +273,30 @@ func handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "entries": out, "count": len(out)})
 }
 
+func sanitizeAuditField(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	if len(s) > 256 {
+		s = s[:256]
+	}
+	return s
+}
+
 func authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Baseline security headers for panel UI & APIs
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "same-origin")
+
 		p := r.URL.Path
+		cleanPath := sanitizeAuditField(p)
 		isWrite := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
+
+		// Enforce 4 MiB body limit on all non-multipart write requests to prevent OOM
+		if isWrite && !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+			r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+		}
 
 		// CSRF protection on all state-changing API calls (except /mcp which enforces its own Bearer token)
 		if isWrite && p != "/mcp" && (strings.HasPrefix(p, "/api/mam/") || strings.HasPrefix(p, "/api/v1/")) {
@@ -281,7 +306,7 @@ func authMiddleware(next http.Handler) http.Handler {
 					TS:     time.Now().Unix(),
 					IP:     clientRemoteIP(r),
 					Method: r.Method,
-					Path:   p,
+					Path:   cleanPath,
 					Status: http.StatusForbidden,
 				})
 				writeJSON(w, http.StatusForbidden, map[string]any{
@@ -292,7 +317,11 @@ func authMiddleware(next http.Handler) http.Handler {
 			}
 		}
 
-		// Always allow auth endpoints, MCP (has own bearer token), and static UI assets
+		// Always allow health probe, auth endpoints, MCP (has own bearer token), and static UI assets
+		if p == "/api/mam/healthz" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if strings.HasPrefix(p, "/api/mam/auth/") || p == "/mcp" {
 			if isWrite && strings.HasPrefix(p, "/api/mam/") {
 				t0 := time.Now()
@@ -303,7 +332,7 @@ func authMiddleware(next http.Handler) http.Handler {
 					TS:         t0.Unix(),
 					IP:         clientRemoteIP(r),
 					Method:     r.Method,
-					Path:       p,
+					Path:       cleanPath,
 					Status:     sw.status,
 					DurationMs: time.Since(t0).Milliseconds(),
 				})
@@ -337,7 +366,7 @@ func authMiddleware(next http.Handler) http.Handler {
 				TS:         t0.Unix(),
 				IP:         clientRemoteIP(r),
 				Method:     r.Method,
-				Path:       p,
+				Path:       cleanPath,
 				Status:     sw.status,
 				DurationMs: time.Since(t0).Milliseconds(),
 			})
@@ -390,6 +419,7 @@ func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
 		return
@@ -424,7 +454,37 @@ func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "logged_in": true, "username": cfg.Username})
 }
 
+func isValidAuthUsername(u string) bool {
+	if len(u) == 0 || len(u) > 64 {
+		return false
+	}
+	for i := 0; i < len(u); i++ {
+		c := u[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '@'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
+		return
+	}
+	// Rotate session secret on authenticated logout to revoke outstanding tokens server-side
+	authMu.Lock()
+	cfg := loadAuthConfigLocked()
+	if cfg.Enabled && isRequestAuthenticated(r, cfg) {
+		cfg.SessionSecret = randomHex(32)
+		if err := saveAuthConfigLocked(cfg); err != nil {
+			authMu.Unlock()
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "吊销会话失败: " + err.Error()})
+			return
+		}
+	}
+	authMu.Unlock()
 	setSessionCookie(w, "", -1)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
@@ -439,6 +499,7 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		OldPassword string `json:"old_password"`
 		Password    string `json:"password"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
 		return
@@ -455,12 +516,14 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "请先登录后再修改密码"})
 			return
 		}
-		if body.OldPassword != "" {
-			oldH := derivePasswordHash(body.OldPassword, cfg.PasswordSalt)
-			if subtle.ConstantTimeCompare([]byte(oldH), []byte(cfg.PasswordHash)) != 1 {
-				writeJSON(w, 400, map[string]any{"ok": false, "error": "原密码不正确"})
-				return
-			}
+		if body.OldPassword == "" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "修改密码必须提供原密码"})
+			return
+		}
+		oldH := derivePasswordHash(body.OldPassword, cfg.PasswordSalt)
+		if subtle.ConstantTimeCompare([]byte(oldH), []byte(cfg.PasswordHash)) != 1 {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "原密码不正确"})
+			return
 		}
 	}
 	u := strings.TrimSpace(body.Username)
@@ -469,6 +532,10 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		if u == "" {
 			u = "admin"
 		}
+	}
+	if !isValidAuthUsername(u) {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "用户名仅支持英文字母、数字及 ._@- 字符，且不超过 64 位"})
+		return
 	}
 	salt := randomHex(16)
 	secret := randomHex(32)
@@ -494,14 +561,36 @@ func handleAuthDisable(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
 		return
 	}
+	var body struct {
+		OldPassword string `json:"old_password"`
+		Password    string `json:"password"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+	_ = json.NewDecoder(r.Body).Decode(&body)
 	authMu.Lock()
 	defer authMu.Unlock()
 	cfg := loadAuthConfigLocked()
-	if cfg.Enabled && !isRequestAuthenticated(r, cfg) {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "请先登录后再关闭鉴权"})
-		return
+	if cfg.Enabled {
+		if !isRequestAuthenticated(r, cfg) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "请先登录后再关闭鉴权"})
+			return
+		}
+		pw := body.OldPassword
+		if pw == "" {
+			pw = body.Password
+		}
+		if pw == "" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "关闭鉴权必须提供当前管理员密码"})
+			return
+		}
+		oldH := derivePasswordHash(pw, cfg.PasswordSalt)
+		if subtle.ConstantTimeCompare([]byte(oldH), []byte(cfg.PasswordHash)) != 1 {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "当前管理员密码不正确"})
+			return
+		}
 	}
 	cfg.Enabled = false
+	cfg.SessionSecret = randomHex(32)
 	if err := saveAuthConfigLocked(cfg); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return

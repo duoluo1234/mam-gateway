@@ -32,6 +32,6 @@ COPY docker/mihomo-default.yaml /opt/mam-defaults/mihomo-config.yaml
 VOLUME ["/etc/mosdns", "/etc/mihomo", "/etc/sing-box", "/etc/wireguard", "/etc/mam"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -sf "http://127.0.0.1:${MAM_PORT:-80}/api/mam/overview" >/dev/null || exit 1
+  CMD curl -sf "http://127.0.0.1:${MAM_PORT:-80}/api/mam/healthz" >/dev/null || exit 1
 
 ENTRYPOINT ["/usr/local/bin/mam-entrypoint.sh"]

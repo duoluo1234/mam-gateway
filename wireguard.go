@@ -165,6 +165,12 @@ func allocateNextWGPeerIP(st WGState) (string, error) {
 	return "", fmt.Errorf("隧道子网 IP 已分配完")
 }
 
+func sanitizeWGLine(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	return strings.TrimSpace(s)
+}
+
 func buildWGServerConfig(st WGState, outIface string) (string, error) {
 	if outIface == "" {
 		outIface = "eth0"
@@ -192,13 +198,13 @@ func buildWGServerConfig(st WGState, outIface string) (string, error) {
 		if !p.Enabled {
 			continue
 		}
-		b.WriteString(fmt.Sprintf("\n# Peer: %s (%s)\n", p.Name, p.ID))
+		b.WriteString(fmt.Sprintf("\n# Peer: %s (%s)\n", sanitizeWGLine(p.Name), sanitizeWGLine(p.ID)))
 		b.WriteString("[Peer]\n")
-		b.WriteString(fmt.Sprintf("PublicKey = %s\n", p.PublicKey))
+		b.WriteString(fmt.Sprintf("PublicKey = %s\n", sanitizeWGLine(p.PublicKey)))
 		if p.PresharedKey != "" {
-			b.WriteString(fmt.Sprintf("PresharedKey = %s\n", p.PresharedKey))
+			b.WriteString(fmt.Sprintf("PresharedKey = %s\n", sanitizeWGLine(p.PresharedKey)))
 		}
-		b.WriteString(fmt.Sprintf("AllowedIPs = %s\n", p.Address))
+		b.WriteString(fmt.Sprintf("AllowedIPs = %s\n", sanitizeWGLine(p.Address)))
 	}
 	return b.String(), nil
 }
@@ -208,13 +214,15 @@ func buildWGClientConfig(st WGState, p WGPeer, endpoint string, extPort int, hom
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(endpoint) == "" {
+	endpoint = sanitizeWGLine(endpoint)
+	if endpoint == "" {
 		endpoint = "your-ddns.example.com"
 	}
 	if extPort <= 0 || extPort > 65535 {
 		extPort = st.Port
 	}
-	if strings.TrimSpace(homeCIDR) == "" {
+	homeCIDR = sanitizeWGLine(homeCIDR)
+	if homeCIDR == "" {
 		homeCIDR = "192.168.0.0/24"
 	}
 	allowed := fmt.Sprintf("%s, %s", netCIDR, homeCIDR)
@@ -223,14 +231,14 @@ func buildWGClientConfig(st WGState, p WGPeer, endpoint string, extPort int, hom
 	}
 	var b strings.Builder
 	b.WriteString("[Interface]\n")
-	b.WriteString(fmt.Sprintf("PrivateKey = %s\n", p.PrivateKey))
-	b.WriteString(fmt.Sprintf("Address = %s\n", p.Address))
-	b.WriteString(fmt.Sprintf("DNS = %s\n", srvIP))
+	b.WriteString(fmt.Sprintf("PrivateKey = %s\n", sanitizeWGLine(p.PrivateKey)))
+	b.WriteString(fmt.Sprintf("Address = %s\n", sanitizeWGLine(p.Address)))
+	b.WriteString(fmt.Sprintf("DNS = %s\n", sanitizeWGLine(srvIP)))
 	b.WriteString(fmt.Sprintf("MTU = %d\n", st.MTU))
 	b.WriteString("\n[Peer]\n")
-	b.WriteString(fmt.Sprintf("PublicKey = %s\n", st.PublicKey))
+	b.WriteString(fmt.Sprintf("PublicKey = %s\n", sanitizeWGLine(st.PublicKey)))
 	if p.PresharedKey != "" {
-		b.WriteString(fmt.Sprintf("PresharedKey = %s\n", p.PresharedKey))
+		b.WriteString(fmt.Sprintf("PresharedKey = %s\n", sanitizeWGLine(p.PresharedKey)))
 	}
 	b.WriteString(fmt.Sprintf("Endpoint = %s:%d\n", endpoint, extPort))
 	b.WriteString(fmt.Sprintf("AllowedIPs = %s\n", allowed))
@@ -319,7 +327,9 @@ func applyWGState(st WGState, hotSync bool) error {
 	if !st.Enabled {
 		_, _ = exec.Command("systemctl", "disable", "--now", "wg-quick@"+iface).CombinedOutput()
 		if isWGInterfaceUp(iface) {
-			_, _ = exec.Command("wg-quick", "down", iface).CombinedOutput()
+			if out, err := exec.Command("wg-quick", "down", iface).CombinedOutput(); err != nil && isWGInterfaceUp(iface) {
+				return fmt.Errorf("停止 WireGuard 接口 %s 失败: %s", iface, strings.TrimSpace(string(out)))
+			}
 		}
 		return nil
 	}

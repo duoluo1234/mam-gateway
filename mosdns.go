@@ -243,10 +243,10 @@ func loadMosDNSConfig() MosDNSConfig {
 		}
 	}
 	cfg.DropForeignAAAA = cfg.IPv6Policy == "drop_foreign" || cfg.IPv6Policy == "drop_all"
-	if cfg.ListenPort <= 0 {
+	if cfg.ListenPort <= 0 || cfg.ListenPort > 65535 {
 		cfg.ListenPort = 53
 	}
-	if cfg.APIPort <= 0 {
+	if cfg.APIPort <= 0 || cfg.APIPort > 65535 {
 		cfg.APIPort = 9099
 	}
 	if cfg.CacheSize <= 0 {
@@ -850,7 +850,10 @@ func probeSingleMosDNSUpstream(u MosDNSUpstream) (ok bool, rttMs float64, detail
 			}
 		}
 		client := &http.Client{Timeout: 3500 * time.Millisecond, Transport: tr}
-		req, _ := http.NewRequest(http.MethodGet, addr+"?dns=AAABAAABAAAAAAAAA2FwaQR0ZXN0AAABAAE", nil)
+		req, err := http.NewRequest(http.MethodGet, addr+"?dns=AAABAAABAAAAAAAAA2FwaQR0ZXN0AAABAAE", nil)
+		if err != nil {
+			return false, 0, "无效的 DoH URL: " + err.Error()
+		}
 		req.Header.Set("Accept", "application/dns-message")
 		resp, err := client.Do(req)
 		rttMs = float64(int(float64(time.Since(start).Microseconds())/100.0)) / 10.0
@@ -997,10 +1000,10 @@ func handleMosDNSConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cfg.DropForeignAAAA = cfg.IPv6Policy == "drop_foreign" || cfg.IPv6Policy == "drop_all"
-	if cfg.ListenPort <= 0 {
+	if cfg.ListenPort <= 0 || cfg.ListenPort > 65535 {
 		cfg.ListenPort = 53
 	}
-	if cfg.APIPort <= 0 {
+	if cfg.APIPort <= 0 || cfg.APIPort > 65535 {
 		cfg.APIPort = 9099
 	}
 	if cfg.CacheSize < 1000 || cfg.CacheSize > 500000 {

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -251,7 +252,7 @@ func inspectNetOpt(tierOverride string) NetOptStatus {
 		TSO:                 tso,
 		HasMasqV4:           hasMasqRule(false, iface),
 		HasMasqV6:           hasMasqRule(true, iface),
-		AutoHeal:            netoptAutoState,
+		AutoHeal:            snapshotNetOptAutoState(),
 	}
 
 	targets := tierSysctlTargets(tier, isContainer)
@@ -678,7 +679,17 @@ func applyServiceResourceTuning(proxyMemLimit string) string {
 	return ""
 }
 
+var netoptAutoMu sync.Mutex
+
+func snapshotNetOptAutoState() NetOptAutoState {
+	netoptAutoMu.Lock()
+	defer netoptAutoMu.Unlock()
+	return netoptAutoState
+}
+
 func loadNetOptAutoState() {
+	netoptAutoMu.Lock()
+	defer netoptAutoMu.Unlock()
 	if b, err := os.ReadFile(netoptAutoCfgPath); err == nil {
 		var st NetOptAutoState
 		if json.Unmarshal(b, &st) == nil {
@@ -691,8 +702,11 @@ func loadNetOptAutoState() {
 }
 
 func saveNetOptAutoState() {
+	netoptAutoMu.Lock()
+	st := netoptAutoState
+	netoptAutoMu.Unlock()
 	_ = os.MkdirAll(filepath.Dir(netoptAutoCfgPath), 0o755)
-	if b, err := json.MarshalIndent(netoptAutoState, "", "  "); err == nil {
+	if b, err := json.MarshalIndent(st, "", "  "); err == nil {
 		_ = os.WriteFile(netoptAutoCfgPath, append(b, '\n'), 0o644)
 	}
 }
@@ -700,7 +714,8 @@ func saveNetOptAutoState() {
 func runNetOptAutoHealOnce() []string {
 	iface := detectPrimaryIface()
 	var fixes []string
-	if !hasFakeIPQUICRejectRule() {
+	// Respect user's QUIC block preference: only heal QUIC reject rule when explicitly enabled
+	if isProxyQUICBlockConfigured() && !hasFakeIPQUICRejectRule() {
 		if _, err := ensureFakeIPQUICRejectRule(); err == nil {
 			fixes = append(fixes, "Fake-IP QUIC 秒退")
 		}
@@ -719,11 +734,13 @@ func runNetOptAutoHealOnce() []string {
 		_ = exec.Command("sysctl", "-w", "net.ipv6.conf."+iface+".accept_ra=2").Run()
 		fixes = append(fixes, iface+" accept_ra=2")
 	}
+	netoptAutoMu.Lock()
 	netoptAutoState.LastRun = time.Now().Format("2006-01-02 15:04:05")
 	if len(fixes) > 0 {
 		netoptAutoState.FixedCount += len(fixes)
 		netoptAutoState.LastFixes = strings.Join(fixes, ", ")
 	}
+	netoptAutoMu.Unlock()
 	return fixes
 }
 
@@ -733,10 +750,13 @@ func startNetOptAutoHealLoop() {
 		// 启动后 15 秒执行首次静默自检，之后每 5 分钟巡检一次
 		time.Sleep(15 * time.Second)
 		for {
-			if netoptAutoState.Enabled {
+			netoptAutoMu.Lock()
+			enabled := netoptAutoState.Enabled
+			iv := netoptAutoState.IntervalM
+			netoptAutoMu.Unlock()
+			if enabled {
 				runNetOptAutoHealOnce()
 			}
-			iv := netoptAutoState.IntervalM
 			if iv < 1 {
 				iv = 5
 			}
@@ -756,16 +776,21 @@ func handleNetOptAutoHeal(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	if req.Enabled != nil {
+		netoptAutoMu.Lock()
 		netoptAutoState.Enabled = *req.Enabled
+		netoptAutoMu.Unlock()
 		saveNetOptAutoState()
 	}
 	var fixes []string
 	if req.RunNow {
 		fixes = runNetOptAutoHealOnce()
 	}
+	netoptAutoMu.Lock()
+	snap := netoptAutoState
+	netoptAutoMu.Unlock()
 	writeJSON(w, 200, map[string]any{
 		"ok":        true,
-		"auto_heal": netoptAutoState,
+		"auto_heal": snap,
 		"fixes":     fixes,
 		"message":   "自动化数据面自愈守护状态已更新",
 	})

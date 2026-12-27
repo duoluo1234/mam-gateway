@@ -740,7 +740,10 @@ func reconcileReverseProxyServers() {
 		httpsPort := st.ProxyListener.HTTPSPort
 		redir := st.ProxyListener.RedirectHTTP && httpsPort > 0
 		srv := &http.Server{
-			Addr: fmt.Sprintf(":%d", httpPort),
+			Addr:              fmt.Sprintf(":%d", httpPort),
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    64 << 10,
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if redir {
 					h := r.Host
@@ -763,8 +766,11 @@ func reconcileReverseProxyServers() {
 
 	if st.ProxyListener.HTTPSPort > 0 {
 		srv := &http.Server{
-			Addr:    fmt.Sprintf(":%d", st.ProxyListener.HTTPSPort),
-			Handler: http.HandlerFunc(serveDynamicReverseProxy),
+			Addr:              fmt.Sprintf(":%d", st.ProxyListener.HTTPSPort),
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    64 << 10,
+			Handler:           http.HandlerFunc(serveDynamicReverseProxy),
 			TLSConfig: &tls.Config{
 				GetCertificate: selectSNICertificate,
 				MinVersion:     tls.VersionTLS12,

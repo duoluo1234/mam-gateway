@@ -139,19 +139,6 @@ func saveDeviceGroupsState(st DeviceGroupsState) error {
 }
 
 func isWithinScheduleWindow(now time.Time, window string, days []int) bool {
-	if len(days) > 0 {
-		wd := int(now.Weekday())
-		matchedDay := false
-		for _, d := range days {
-			if d == wd || (d == 7 && wd == 0) {
-				matchedDay = true
-				break
-			}
-		}
-		if !matchedDay {
-			return false
-		}
-	}
 	parts := strings.Split(strings.TrimSpace(window), "-")
 	if len(parts) != 2 {
 		return false
@@ -173,15 +160,34 @@ func isWithinScheduleWindow(now time.Time, window string, days []int) bool {
 	if !ok1 || !ok2 {
 		return false
 	}
+	matchDay := func(t time.Time) bool {
+		if len(days) == 0 {
+			return true
+		}
+		wd := int(t.Weekday())
+		for _, d := range days {
+			if d == wd || (d == 7 && wd == 0) {
+				return true
+			}
+		}
+		return false
+	}
 	curMin := now.Hour()*60 + now.Minute()
 	if startMin == endMin {
-		return true
+		return matchDay(now)
 	}
 	if startMin < endMin {
-		return curMin >= startMin && curMin < endMin
+		return matchDay(now) && curMin >= startMin && curMin < endMin
 	}
-	// Cross-midnight window (e.g. 22:30-07:00)
-	return curMin >= startMin || curMin < endMin
+	// Cross-midnight window (e.g. 22:30-07:00):
+	// late-night portion belongs to today's schedule day; early-morning portion belongs to yesterday's schedule day.
+	if curMin >= startMin {
+		return matchDay(now)
+	}
+	if curMin < endMin {
+		return matchDay(now.AddDate(0, 0, -1))
+	}
+	return false
 }
 
 func effectiveGroupTarget(g DeviceGroupDef, now time.Time) (target string, inSchedule bool) {

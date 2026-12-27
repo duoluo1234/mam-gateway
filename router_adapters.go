@@ -943,10 +943,18 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		routerAdapterMu.Lock()
 		prev := loadRouterAdapterConfig()
+		incoming.BaseURL = normalizeBaseURL(incoming.BaseURL)
+		sameTarget := incoming.BaseURL == normalizeBaseURL(prev.BaseURL) &&
+			(incoming.Type == "" || incoming.Type == prev.Type) &&
+			(incoming.Username == "" || incoming.Username == prev.Username)
 		if incoming.Password == "" || incoming.Password == "********" {
+			if prev.Password != "" && !sameTarget {
+				routerAdapterMu.Unlock()
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "修改主路由地址、类型或账号时必须重新输入密码（防止已保存凭据外泄）"})
+				return
+			}
 			incoming.Password = prev.Password
 		}
-		incoming.BaseURL = normalizeBaseURL(incoming.BaseURL)
 		if incoming.GatewayIP == "" {
 			incoming.GatewayIP = prev.GatewayIP
 		}
@@ -967,8 +975,21 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 		cfg := loadRouterAdapterConfig()
 		var body RouterAdapterConfig
 		if json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&body) == nil && body.BaseURL != "" {
+			sameTarget := normalizeBaseURL(body.BaseURL) == normalizeBaseURL(cfg.BaseURL) &&
+				(body.Type == "" || body.Type == cfg.Type) &&
+				(body.Username == "" || body.Username == cfg.Username)
 			if body.Password == "" || body.Password == "********" {
+				if !sameTarget {
+					writeJSON(w, 400, map[string]any{"ok": false, "error": "修改主路由地址、类型或账号进行测试时，请重新输入密码（防止已保存凭据外泄）"})
+					return
+				}
 				body.Password = cfg.Password
+			}
+			if body.Type == "" {
+				body.Type = cfg.Type
+			}
+			if body.Username == "" {
+				body.Username = cfg.Username
 			}
 			cfg = body
 		}

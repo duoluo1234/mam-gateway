@@ -644,7 +644,19 @@ func extractProviderURLs(cfgText string) map[string]string {
 	return res
 }
 
+func hasUnsafeLineChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == 0x85 || r == 0x2028 || r == 0x2029 {
+			return true
+		}
+	}
+	return false
+}
+
 func updateProviderURLInConfig(cfgText, name, newURL string) (string, error) {
+	if hasUnsafeLineChars(newURL) {
+		return "", fmt.Errorf("订阅 URL 包含非法控制符或换行符")
+	}
 	lines := strings.Split(cfgText, "\n")
 	inProviders := false
 	curName := ""
@@ -665,7 +677,7 @@ func updateProviderURLInConfig(cfgText, name, newURL string) (string, error) {
 		}
 		if curName == name && strings.HasPrefix(raw, "    ") && !strings.HasPrefix(raw, "      ") && strings.HasPrefix(trim, "url:") {
 			indent := raw[:len(raw)-len(strings.TrimLeft(raw, " "))]
-			lines[i] = fmt.Sprintf(`%surl: "%s"`, indent, newURL)
+			lines[i] = fmt.Sprintf(`%surl: %q`, indent, newURL)
 			updated = true
 			break
 		}
@@ -780,7 +792,7 @@ func formatPayloadYAML(domains []string) string {
 	seen := map[string]bool{}
 	for _, d := range domains {
 		d = strings.TrimSpace(strings.TrimPrefix(d, "+."))
-		if d == "" || strings.HasPrefix(d, "#") || seen[d] {
+		if d == "" || strings.HasPrefix(d, "#") || seen[d] || hasUnsafeLineChars(d) || strings.ContainsAny(d, "'\"\\ ") {
 			continue
 		}
 		seen[d] = true
@@ -1367,6 +1379,9 @@ func main() {
 	mux.HandleFunc("/api/mam/diag/inspect", handleDiagInspect)
 	mux.HandleFunc("/api/mam/snapshots", handleSnapshots)
 	mux.HandleFunc("/api/mam/snapshots/", handleSnapshots)
+	mux.HandleFunc("/api/mam/healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"ok": true})
+	})
 	mux.HandleFunc("/api/mam/ecmp", handleECMP)
 	mux.HandleFunc("/api/mam/ecmp/", handleECMP)
 	mux.HandleFunc("/api/mam/system/timezone", handleSystemTimezone)
@@ -1409,7 +1424,15 @@ func main() {
 	startDNSHostsOptScheduler()
 	startExternalAccessManager()
 	log.Printf("m@m Panel listening on %s (MosDNS=%s, ProxyAPI=%s)", *listenAddr, *mosdnsAPI, *mihomoAPI)
-	if err := http.ListenAndServe(*listenAddr, authMiddleware(mux)); err != nil {
+	panelListenAddr = *listenAddr
+	srv := &http.Server{
+		Addr:              *listenAddr,
+		Handler:           authMiddleware(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
 }

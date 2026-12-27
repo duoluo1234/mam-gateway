@@ -1133,6 +1133,34 @@ func applyECMPAndSave(st ECMPState) error {
 	return applyConfigWithRollback(next)
 }
 
+func maskECMPMap(m map[string]any) map[string]any {
+	if len(m) == 0 {
+		return m
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		kl := strings.ToLower(k)
+		if kl == "uuid" || kl == "password" || kl == "private-key" || kl == "token" || kl == "secret" || kl == "psk" || kl == "auth-str" || kl == "auth_str" || kl == "short-id" {
+			out[k] = "********"
+			continue
+		}
+		if sub, ok := v.(map[string]any); ok {
+			out[k] = maskECMPMap(sub)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func maskECMPItem(it ECMPItem) ECMPItem {
+	safe := it
+	if len(it.ProxyTemplate) > 0 {
+		safe.ProxyTemplate = maskECMPMap(it.ProxyTemplate)
+	}
+	return safe
+}
+
 func handleECMP(w http.ResponseWriter, r *http.Request) {
 	sub := strings.TrimPrefix(r.URL.Path, "/api/mam/ecmp")
 	sub = strings.TrimPrefix(sub, "/")
@@ -1173,7 +1201,7 @@ func handleECMP(w http.ResponseWriter, r *http.Request) {
 			totalFast += stat.FastHits
 			totalFailed += stat.FailedDials
 			totalActive += stat.ActiveConns
-			items = append(items, itemWithStats{ECMPItem: it, Stats: stat})
+			items = append(items, itemWithStats{ECMPItem: maskECMPItem(it), Stats: stat})
 		}
 		ecmpMu.Unlock()
 
@@ -1382,7 +1410,7 @@ func handleECMP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "item": item})
+		writeJSON(w, 200, map[string]any{"ok": true, "item": maskECMPItem(item)})
 		return
 	}
 
@@ -1501,7 +1529,7 @@ func handleECMP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "item": it})
+		writeJSON(w, 200, map[string]any{"ok": true, "item": maskECMPItem(it)})
 		return
 	}
 

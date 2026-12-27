@@ -548,6 +548,12 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 		if body.Listen == "" {
 			body.Listen = "0.0.0.0"
 		}
+		for _, fld := range []string{body.Name, body.Listen, body.Secret, body.SNI, body.Flow, body.WSPath, body.Cipher, body.CertPath, body.KeyPath} {
+			if hasUnsafeLineChars(fld) {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "入站配置字段包含非法控制符或换行符"})
+				return
+			}
+		}
 		st := loadInboundsState()
 		if err := validateInboundPortConflict(st, "", body.Port); err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})

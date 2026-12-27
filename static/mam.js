@@ -2462,6 +2462,7 @@
     }
 
     await refreshOverviewData();
+    if (connAutoTimer) { clearInterval(connAutoTimer); connAutoTimer = null; }
     connAutoTimer = setInterval(refreshOverviewData, 5000);
   }
 

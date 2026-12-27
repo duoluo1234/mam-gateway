@@ -1158,16 +1158,17 @@ type snapshotMeta struct {
 }
 
 func createConfigSnapshot(prefix string) (snapshotMeta, error) {
-	if err := os.MkdirAll(ldmSnapshotDir, 0755); err != nil {
+	if err := os.MkdirAll(ldmSnapshotDir, 0o700); err != nil {
 		return snapshotMeta{}, err
 	}
+	_ = os.Chmod(ldmSnapshotDir, 0o700)
 	if prefix == "" {
 		prefix = "mam-snap"
 	}
 	name := fmt.Sprintf("%s-%s.tar.gz", prefix, time.Now().Format("20060102-150405"))
 	dst := filepath.Join(ldmSnapshotDir, name)
 
-	f, err := os.Create(dst)
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return snapshotMeta{}, err
 	}

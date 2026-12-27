@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -43,7 +44,7 @@ const (
 func presetRuleCatalog() []RuleItem {
 	return []RuleItem{
 		// L1: 私有/拦截
-		{ID: "block-quic", Name: "🚫 禁用代理 QUIC (UDP/443)", Kind: "custom", Key: "AND,((DST-PORT,443),(NETWORK,udp))", Target: "REJECT", Enabled: true, Desc: "强制 YouTube 等海外站点走 TCP，消除 UDP/QUIC 限速与断流"},
+		{ID: "block-quic", Name: "🚫 禁用代理 QUIC (UDP/443)", Kind: "custom", Key: "AND,((DST-PORT,443),(NETWORK,udp),(NOT,((GEOIP,CN))))", Target: "REJECT", Enabled: true, Desc: "强制海外站点走 TCP（保留国内 HTTP/3 直连），消除跨境 UDP/QUIC 限速与断流"},
 		{ID: "private-dom", Name: "🏠 私有域名直连 (Private)", Kind: "mrs_domain", Key: "mrs-private", URL: mrsDomainBase + "private.mrs", Target: "DIRECT", Enabled: true, Desc: "局域网 / .local / 路由器域名直连"},
 		{ID: "ads", Name: "🚫 广告拦截", Kind: "mrs_domain", Key: "mrs-ads", URL: mrsDomainBase + "category-ads-all.mrs", Target: "REJECT", Enabled: false, Desc: "常见广告与追踪域名"},
 		// L2: 游戏下载 / BT / 国内 AI 优先直连
@@ -192,17 +193,23 @@ func loadRulesState() RulesState {
 				dirty = true
 			}
 			hasQuic := false
-			for _, it := range st.Items {
-				if it.ID == "block-quic" || (strings.Contains(it.Key, "DST-PORT,443") && strings.Contains(strings.ToLower(it.Key), "udp")) {
+			for i := range st.Items {
+				if st.Items[i].ID == "block-quic" || (strings.Contains(st.Items[i].Key, "DST-PORT,443") && strings.Contains(strings.ToLower(st.Items[i].Key), "udp")) {
 					hasQuic = true
+					// Migrate legacy global UDP/443 REJECT to foreign-only (exclude GEOIP,CN)
+					if st.Items[i].Key == "AND,((DST-PORT,443),(NETWORK,udp))" {
+						st.Items[i].Key = "AND,((DST-PORT,443),(NETWORK,udp),(NOT,((GEOIP,CN))))"
+						st.Items[i].Desc = "强制海外站点走 TCP（保留国内 HTTP/3 直连），消除跨境 UDP/QUIC 限速与断流"
+						dirty = true
+					}
 					break
 				}
 			}
 			if !hasQuic {
 				quicItem := RuleItem{
 					ID: "block-quic", Name: "🚫 禁用代理 QUIC (UDP/443)", Kind: "custom",
-					Key: "AND,((DST-PORT,443),(NETWORK,udp))", Target: "REJECT", Enabled: true,
-					Desc: "强制 YouTube 等海外站点走 TCP，消除 UDP/QUIC 限速与断流",
+					Key: "AND,((DST-PORT,443),(NETWORK,udp),(NOT,((GEOIP,CN))))", Target: "REJECT", Enabled: true,
+					Desc: "强制海外站点走 TCP（保留国内 HTTP/3 直连），消除跨境 UDP/QUIC 限速与断流",
 				}
 				st.Items = append([]RuleItem{quicItem}, st.Items...)
 				dirty = true
@@ -583,40 +590,84 @@ func sanitizeKey(s string) string {
 	return b.String()
 }
 
+var mihomoCfgMu sync.Mutex
+
+func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".mam-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
 func applyConfigWithRollback(newCfg string) error {
 	return applyConfigWithRollbackOpts(newCfg, true)
 }
 
 func applyConfigWithRollbackOpts(newCfg string, flushConns bool) error {
+	mihomoCfgMu.Lock()
+	defer mihomoCfgMu.Unlock()
+
 	oldBytes, err := os.ReadFile(*mihomoCfgPath)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(*mihomoCfgPath, []byte(newCfg), 0o644); err != nil {
+	if err := atomicWriteFile(*mihomoCfgPath, []byte(newCfg), 0o600); err != nil {
 		return err
 	}
 	if getBackendInfo().Active == "sing-box" {
+		oldSB, _ := os.ReadFile(singboxCfgPath)
 		cfgBytes, _, cerr := compileSingBoxConfig()
 		if cerr != nil {
-			_ = os.WriteFile(*mihomoCfgPath, oldBytes, 0o644)
+			_ = atomicWriteFile(*mihomoCfgPath, oldBytes, 0o600)
 			return cerr
 		}
 		if _, verr := validateSingBoxConfig(cfgBytes); verr != nil {
-			_ = os.WriteFile(*mihomoCfgPath, oldBytes, 0o644)
+			_ = atomicWriteFile(*mihomoCfgPath, oldBytes, 0o600)
 			return verr
 		}
-		if werr := os.WriteFile(singboxCfgPath, cfgBytes, 0o644); werr != nil {
-			_ = os.WriteFile(*mihomoCfgPath, oldBytes, 0o644)
+		if werr := atomicWriteFile(singboxCfgPath, cfgBytes, 0o600); werr != nil {
+			_ = atomicWriteFile(*mihomoCfgPath, oldBytes, 0o600)
 			return werr
 		}
-		_ = runCmd("systemctl", "restart", singboxSvcName)
+		if out, err := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); err != nil {
+			_ = atomicWriteFile(*mihomoCfgPath, oldBytes, 0o600)
+			if len(oldSB) > 0 {
+				_ = atomicWriteFile(singboxCfgPath, oldSB, 0o600)
+				_ = runCmd("systemctl", "restart", singboxSvcName)
+			}
+			return fmt.Errorf("sing-box 重启失败已回滚: %s (%w)", strings.TrimSpace(string(out)), err)
+		}
 		flushLocalDNSCache()
 		return nil
 	}
 	payload, _ := json.Marshal(map[string]string{"path": *mihomoCfgPath})
 	b, code, err := mihomoReq("PUT", "/configs?force=true", payload)
 	if err != nil || code >= 400 {
-		_ = os.WriteFile(*mihomoCfgPath, oldBytes, 0o644)
+		_ = atomicWriteFile(*mihomoCfgPath, oldBytes, 0o600)
 		if err != nil {
 			return err
 		}
@@ -885,6 +936,12 @@ func handleManagedRulesSave(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
 		return
+	}
+	for _, it := range payload.Items {
+		if hasUnsafeLineChars(it.Key) || hasUnsafeLineChars(it.Target) || hasUnsafeLineChars(it.URL) || hasUnsafeLineChars(it.Format) || hasUnsafeLineChars(it.Name) {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "规则字段包含非法控制符或换行符"})
+			return
+		}
 	}
 	body := RulesState{Items: payload.Items}
 	body.Items, _ = repairKnownGhostRules(body.Items)

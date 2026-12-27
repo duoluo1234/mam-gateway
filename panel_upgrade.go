@@ -16,6 +16,18 @@ import (
 )
 
 var panelVersion = "dev"
+var panelListenAddr = ":80"
+
+func panelProbePort() string {
+	addr := strings.TrimSpace(panelListenAddr)
+	if idx := strings.LastIndex(addr, ":"); idx >= 0 && idx+1 < len(addr) {
+		p := strings.TrimSpace(addr[idx+1:])
+		if p != "" {
+			return p
+		}
+	}
+	return "80"
+}
 
 const (
 	panelBinPath     = "/usr/local/bin/mam-panel"
@@ -81,10 +93,14 @@ func unpackPanelBinary(src io.Reader, dstPath string) error {
 	if len(binBytes) < 2*1024*1024 || !bytes.HasPrefix(binBytes, []byte{0x7f, 'E', 'L', 'F'}) {
 		return fmt.Errorf("无效的 Linux ELF 面板二进制（大小 %d 字节）", len(binBytes))
 	}
-	return os.WriteFile(dstPath, binBytes, 0o755)
+	if err := os.WriteFile(dstPath, binBytes, 0o755); err != nil {
+		return err
+	}
+	return os.Chmod(dstPath, 0o755)
 }
 
 func launchPanelSwapWatchdog(newBinPath, actionLabel string) error {
+	probePort := panelProbePort()
 	script := fmt.Sprintf(`#!/usr/bin/env bash
 set -u
 LOG=%q
@@ -92,6 +108,9 @@ NEW=%q
 BIN=%q
 BAK=%q
 SVC=%q
+PORT=%q
+SELF="$0"
+trap 'rm -f "$SELF"' EXIT
 echo "[$(date +%%F_%%T)] 开始 %s ..." > "$LOG"
 
 if [[ -f "$BIN" && "$NEW" != "$BAK" ]]; then
@@ -111,7 +130,7 @@ systemctl restart "$SVC" >> "$LOG" 2>&1 || true
 OK=0
 for i in $(seq 1 24); do
   sleep 0.5
-  if curl -sf --max-time 2 http://127.0.0.1/api/mam/panel/status | grep -q '"ok":true'; then
+  if curl -sf --max-time 2 "http://127.0.0.1:${PORT}/api/mam/healthz" | grep -q '"ok":true'; then
     OK=1
     break
   fi
@@ -132,10 +151,21 @@ if [[ -f "$BAK" ]]; then
 else
   echo "[$(date +%%F_%%T)] ROLLBACK_ERR: 未找到备份文件 $BAK" >> "$LOG"
 fi
-`, panelUpgradeLog, newBinPath, panelBinPath, panelBakPath, panelServiceName, actionLabel, actionLabel)
+`, panelUpgradeLog, newBinPath, panelBinPath, panelBakPath, panelServiceName, probePort, actionLabel, actionLabel)
 
-	scriptPath := "/tmp/mam-panel-watchdog.sh"
-	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+	sf, err := os.CreateTemp("", "mam-panel-watchdog-*.sh")
+	if err != nil {
+		return err
+	}
+	scriptPath := sf.Name()
+	if _, err := sf.WriteString(script); err != nil {
+		_ = sf.Close()
+		_ = os.Remove(scriptPath)
+		return err
+	}
+	_ = sf.Close()
+	if err := os.Chmod(scriptPath, 0o700); err != nil {
+		_ = os.Remove(scriptPath)
 		return err
 	}
 	// Run detached via systemd-run if available so restarting mam-panel.service won't kill the watchdog
@@ -191,7 +221,19 @@ func handlePanelUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	defer panelUpgradeMu.Unlock()
 
-	tmpBin := "/tmp/mam-panel-staged.bin"
+	tf, err := os.CreateTemp("", "mam-panel-staged-*.bin")
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "创建临时文件失败: " + err.Error()})
+		return
+	}
+	tmpBin := tf.Name()
+	_ = tf.Close()
+	launched := false
+	defer func() {
+		if !launched {
+			_ = os.Remove(tmpBin)
+		}
+	}()
 	ct := r.Header.Get("Content-Type")
 	if strings.HasPrefix(ct, "multipart/form-data") {
 		if err := r.ParseMultipartForm(180 << 20); err != nil {
@@ -243,10 +285,10 @@ func handlePanelUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := launchPanelSwapWatchdog(tmpBin, "面板更新("+newVer+")"); err != nil {
-		_ = os.Remove(tmpBin)
 		writeJSON(w, 500, map[string]any{"ok": false, "error": "启动更新看门狗失败: " + err.Error()})
 		return
 	}
+	launched = true
 	writeJSON(w, 200, map[string]any{
 		"ok":          true,
 		"new_version": newVer,

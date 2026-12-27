@@ -117,6 +117,15 @@ func saveClientPolicies(m map[string]string) error {
 	return os.WriteFile(clientPoliciesFile, append(b, '\n'), 0o600)
 }
 
+func isSafeYAMLRuleValue(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == 0x85 || r == 0x2028 || r == 0x2029 || r == ',' {
+			return false
+		}
+	}
+	return true
+}
+
 func buildClientPolicyBlock(policies map[string]string) string {
 	if len(policies) == 0 {
 		return ""
@@ -134,7 +143,12 @@ func buildClientPolicyBlock(policies map[string]string) string {
 	var sb strings.Builder
 	sb.WriteString(clientPolicyBeginMark + "\n")
 	for _, ip := range ips {
-		sb.WriteString(fmt.Sprintf("  - SRC-IP-CIDR,%s/32,%s\n", ip, policies[ip]))
+		tgt := strings.TrimSpace(policies[ip])
+		if !isSafeYAMLRuleValue(tgt) || net.ParseIP(ip) == nil {
+			continue
+		}
+		// Quote YAML string safely so special characters/quotes cannot break YAML structure
+		sb.WriteString(fmt.Sprintf("  - %q\n", fmt.Sprintf("SRC-IP-CIDR,%s/32,%s", ip, tgt)))
 	}
 	sb.WriteString(clientPolicyEndMark + "\n")
 	return sb.String()
@@ -194,6 +208,10 @@ func handleClientPolicySave(w http.ResponseWriter, r *http.Request) {
 	}
 	req.IP = strings.TrimSpace(req.IP)
 	req.Target = strings.TrimSpace(req.Target)
+	if req.Target != "" && !isSafeYAMLRuleValue(req.Target) {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "策略目标包含非法控制符、换行符或逗号"})
+		return
+	}
 	parsed := net.ParseIP(req.IP)
 	if parsed == nil || parsed.To4() == nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "仅支持有效 IPv4 地址"})
