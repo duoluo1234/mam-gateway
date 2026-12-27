@@ -1322,12 +1322,15 @@ func writeConfigSnapshotArchive(dst io.Writer) (int, error) {
 	var files []string
 
 	addPath := func(src string) error {
-		info, err := os.Stat(src)
+		info, err := os.Lstat(src)
 		if err != nil {
 			return nil // skip missing optional paths
 		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil // never follow symlinks into backup archive
+		}
 		if !info.IsDir() {
-			if shouldSkipBackupFile(src, info.Name()) {
+			if !info.Mode().IsRegular() || shouldSkipBackupFile(src, info.Name()) {
 				return nil
 			}
 			rel := strings.TrimPrefix(src, "/")
@@ -1703,6 +1706,7 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": msg, "pre_restore": pre.Name})
 			return
 		}
+		invalidateBackendCache()
 		writeJSON(w, 200, map[string]any{
 			"ok":          true,
 			"restored":    restored,

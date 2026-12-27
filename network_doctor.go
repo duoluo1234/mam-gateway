@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -453,6 +455,91 @@ func doctorCheckExternalCerts() DoctorCheckItem {
 	}
 }
 
+func doctorCheckSysResources() DoctorCheckItem {
+	t0 := time.Now()
+	var st syscall.Statfs_t
+	diskFreePct := 100.0
+	diskFreeMB := uint64(0)
+	if syscall.Statfs("/", &st) == nil && st.Blocks > 0 {
+		availBytes := st.Bavail * uint64(st.Bsize)
+		totalBytes := st.Blocks * uint64(st.Bsize)
+		diskFreeMB = availBytes / (1024 * 1024)
+		diskFreePct = float64(availBytes) * 100.0 / float64(totalBytes)
+	}
+	memUsedPct := 0.0
+	if raw, err := os.ReadFile("/proc/meminfo"); err == nil {
+		var memTotal, memAvail uint64
+		for _, line := range strings.Split(string(raw), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				continue
+			}
+			v, _ := strconv.ParseUint(fields[1], 10, 64)
+			if fields[0] == "MemTotal:" {
+				memTotal = v
+			} else if fields[0] == "MemAvailable:" {
+				memAvail = v
+			}
+		}
+		if memTotal > 0 && memAvail <= memTotal {
+			memUsedPct = float64(memTotal-memAvail) * 100.0 / float64(memTotal)
+		}
+	}
+	status := "ok"
+	if diskFreePct < 5 {
+		status = "error"
+	} else if diskFreePct < 12 || memUsedPct > 92 {
+		status = "warn"
+	}
+	return DoctorCheckItem{
+		ID: "sys_resources", Name: "系统磁盘与内存水位", Category: "系统资源", Status: status,
+		Summary:   fmt.Sprintf("根分区可用 %.1f%% (%d MB) · 内存占用 %.1f%%", diskFreePct, diskFreeMB, memUsedPct),
+		LatencyMs: time.Since(t0).Milliseconds(),
+	}
+}
+
+func doctorCheckSecurityAndBackup() DoctorCheckItem {
+	t0 := time.Now()
+	authMu.Lock()
+	authCfg := loadAuthConfigLocked()
+	authMu.Unlock()
+	snapshotAutoMu.Lock()
+	autoCfg := loadSnapshotAutoConfig()
+	snapshotAutoMu.Unlock()
+
+	snapCount := 0
+	if entries, err := os.ReadDir(ldmSnapshotDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".tar.gz") {
+				snapCount++
+			}
+		}
+	}
+	var warns []string
+	if !authCfg.Enabled {
+		warns = append(warns, "面板未启用登录密码")
+	}
+	for _, p := range []string{getAuthConfigPath(), *mihomoCfgPath} {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm()&0o077 != 0 {
+			warns = append(warns, fmt.Sprintf("%s 权限偏宽(%o)", p, fi.Mode().Perm()))
+		}
+	}
+	if !autoCfg.Enabled {
+		warns = append(warns, "定时自动备份未开启")
+	}
+	status := "ok"
+	summary := fmt.Sprintf("面板已加锁 · 敏感配置 0600 · 定时备份已开启(保留 %d 份 / 现存 %d 份)", autoCfg.KeepCount, snapCount)
+	if len(warns) > 0 {
+		status = "warn"
+		summary = strings.Join(warns, " · ")
+	}
+	return DoctorCheckItem{
+		ID: "security_backup", Name: "安全基线与定时备份", Category: "安全与灾备", Status: status,
+		Summary:   summary,
+		LatencyMs: time.Since(t0).Milliseconds(),
+	}
+}
+
 func runNetworkDoctor() DoctorReport {
 	t0 := time.Now()
 	checks := []func() DoctorCheckItem{
@@ -464,6 +551,8 @@ func runNetworkDoctor() DoctorReport {
 		doctorCheckProxyNodes,
 		doctorCheckRouterAdapter,
 		doctorCheckExternalCerts,
+		doctorCheckSysResources,
+		doctorCheckSecurityAndBackup,
 	}
 	items := make([]DoctorCheckItem, len(checks))
 	var wg sync.WaitGroup
@@ -691,6 +780,8 @@ func runTrafficTrace(rawTarget, rawClientIP string) (TrafficTraceResult, error) 
 	// Step 2: MosDNS local resolution
 	step2 := TraceStep{Step: 2, Key: "dns_resolve", Title: "MosDNS 本机解析 (127.0.0.1:53)"}
 	isIPTarget := net.ParseIP(host) != nil
+	hasFake := false
+	hasZero := false
 	if isIPTarget {
 		step2.Status = "skip"
 		step2.Summary = fmt.Sprintf("目标 %s 为纯 IP，跳过 DNS 解析直接进入路由决策", host)
@@ -706,8 +797,6 @@ func runTrafficTrace(rawTarget, rawClientIP string) (TrafficTraceResult, error) 
 			}
 		} else {
 			res.ResolvedIP = ips
-			hasFake := false
-			hasZero := false
 			for _, ip := range ips {
 				if isFakeIPAddr(ip) {
 					hasFake = true
@@ -734,39 +823,59 @@ func runTrafficTrace(rawTarget, rawClientIP string) (TrafficTraceResult, error) 
 	}
 	res.Steps = append(res.Steps, step2)
 
+	// In Fake-IP mode, a non-Fake-IP real address returned by MosDNS means domestic/direct bypass
+	mosMode := loadMosDNSConfig().Mode
+	mosdnsDirectBypass := !isIPTarget && (mosMode == "" || mosMode == "fakeip") && len(res.ResolvedIP) > 0 && !hasFake && !hasZero
+
 	// Step 3: Live Proxy Rule Match
-	tRule := time.Now()
-	rule, rulePayload, chains, matched := probeLiveProxyRuleMatch(host)
-	ruleMs := time.Since(tRule).Milliseconds()
-	step3 := TraceStep{Step: 3, Key: "proxy_rule", Title: "代理内核规则命中", LatencyMs: ruleMs}
-	if matched {
-		fullRule := rule
-		if rulePayload != "" {
-			fullRule = rule + "," + rulePayload
-		}
-		res.Rule = fullRule
-		// Reverse chains so it flows from group -> leaf node
-		rev := make([]string, len(chains))
-		for i := range chains {
-			rev[i] = chains[len(chains)-1-i]
-		}
-		res.Chain = rev
+	step3 := TraceStep{Step: 3, Key: "proxy_rule", Title: "代理内核规则命中"}
+	if hasZero {
+		step3.Status = "skip"
+		step3.Summary = "已在 MosDNS 层拦截 (0.0.0.0)，流量不会进入代理内核"
+		step3.Tags = []string{"DNS拦截"}
+	} else if mosdnsDirectBypass {
+		res.Rule = "MOSDNS-DIRECT"
+		res.Chain = []string{"DIRECT"}
 		step3.Status = "ok"
-		step3.Summary = fmt.Sprintf("实测命中规则：%s", fullRule)
-		step3.Tags = []string{rule}
-		if len(rev) > 0 && strings.EqualFold(rev[len(rev)-1], "REJECT") {
-			step3.Status = "warn"
-			step3.Summary = fmt.Sprintf("命中拦截规则：%s → REJECT", fullRule)
-		}
+		step3.Summary = "MosDNS 已在 DNS 层判为直连（返回真实 IP，未分配 Fake-IP），流量不进入代理内核"
+		step3.Tags = []string{"MosDNS直连"}
 	} else {
-		step3.Status = "warn"
-		step3.Summary = "未能从代理内核连接表捕获实时规则（可能被拦截或连接超时）"
+		tRule := time.Now()
+		rule, rulePayload, chains, matched := probeLiveProxyRuleMatch(host)
+		step3.LatencyMs = time.Since(tRule).Milliseconds()
+		if matched {
+			fullRule := rule
+			if rulePayload != "" {
+				fullRule = rule + "," + rulePayload
+			}
+			res.Rule = fullRule
+			// Reverse chains so it flows from group -> leaf node
+			rev := make([]string, len(chains))
+			for i := range chains {
+				rev[i] = chains[len(chains)-1-i]
+			}
+			res.Chain = rev
+			step3.Status = "ok"
+			step3.Summary = fmt.Sprintf("实测命中规则：%s", fullRule)
+			step3.Tags = []string{rule}
+			if len(rev) > 0 && strings.EqualFold(rev[len(rev)-1], "REJECT") {
+				step3.Status = "warn"
+				step3.Summary = fmt.Sprintf("命中拦截规则：%s → REJECT", fullRule)
+			}
+		} else {
+			step3.Status = "warn"
+			step3.Summary = "未能从代理内核连接表捕获实时规则（可能被拦截或连接超时）"
+		}
 	}
 	res.Steps = append(res.Steps, step3)
 
 	// Step 4: Strategy Group & Final Egress Node Chain
 	step4 := TraceStep{Step: 4, Key: "proxy_chain", Title: "策略组与最终落地出口"}
-	if len(res.Chain) > 0 {
+	if hasZero {
+		step4.Status = "warn"
+		step4.Summary = "出口决策：DNS 拦截（已阻断）"
+		step4.Tags = []string{"DNS拦截"}
+	} else if len(res.Chain) > 0 {
 		leaf := res.Chain[len(res.Chain)-1]
 		step4.Tags = res.Chain
 		switch strings.ToUpper(leaf) {
@@ -786,28 +895,34 @@ func runTrafficTrace(rawTarget, rawClientIP string) (TrafficTraceResult, error) 
 	}
 	res.Steps = append(res.Steps, step4)
 
-	// Step 5: Real TCP/TLS connectivity verification via active proxy
+	// Step 5: Real TCP/TLS connectivity verification via actual chosen egress (direct or proxy)
 	step5 := TraceStep{Step: 5, Key: "connectivity", Title: "端到端 HTTPS(443) 连通性实测"}
-	isRejected := len(res.Chain) > 0 && strings.HasPrefix(strings.ToUpper(res.Chain[len(res.Chain)-1]), "REJECT")
+	isRejected := hasZero || (len(res.Chain) > 0 && strings.HasPrefix(strings.ToUpper(res.Chain[len(res.Chain)-1]), "REJECT"))
 	if isRejected {
 		step5.Status = "warn"
-		step5.Summary = "策略已明确拦截 (REJECT)，跳过建连探测"
+		step5.Summary = "策略已明确拦截，跳过建连探测"
 	} else {
 		tConn := time.Now()
-		cli := newStackHTTPClient("tcp", true, 5*time.Second)
+		useProxy := !mosdnsDirectBypass && !(len(res.Chain) > 0 && strings.EqualFold(res.Chain[len(res.Chain)-1], "DIRECT"))
+		cli := newStackHTTPClient("tcp", useProxy, 5*time.Second)
 		req, _ := http.NewRequest(http.MethodHead, "https://"+host+"/", nil)
 		req.Header.Set("User-Agent", "mam-trace/1.4")
 		resp, cErr := cli.Do(req)
 		connMs := time.Since(tConn).Milliseconds()
 		step5.LatencyMs = connMs
+		viaLabel := "代理链路"
+		if !useProxy {
+			viaLabel = "本地宽带直连"
+		}
 		if cErr != nil {
 			step5.Status = "error"
-			step5.Summary = fmt.Sprintf("HTTPS 连通性探测失败 (%dms)", connMs)
+			step5.Summary = fmt.Sprintf("经%s HTTPS 连通性探测失败 (%dms)", viaLabel, connMs)
 			step5.Detail = cErr.Error()
 		} else {
 			_ = resp.Body.Close()
 			step5.Status = "ok"
-			step5.Summary = fmt.Sprintf("HTTPS 建连成功 (HTTP %d · %dms)", resp.StatusCode, connMs)
+			step5.Summary = fmt.Sprintf("经%s HTTPS 建连成功 (HTTP %d · %dms)", viaLabel, resp.StatusCode, connMs)
+			step5.Tags = []string{viaLabel}
 		}
 	}
 	res.Steps = append(res.Steps, step5)

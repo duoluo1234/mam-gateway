@@ -6667,14 +6667,15 @@
         '</div>' +
         '<div class="wis-card" style="border-color:rgba(52,211,153,.3)">' +
           '<div class="wis-card-hd" style="margin-bottom:4px;flex-wrap:wrap;gap:8px">' +
-            '<div><div class="wis-card-t">🩺 网络医生 · 一键全链路体检与自愈</div><div class="wis-muted" style="font-size:11.5px">并发检查核心进程、物理出口 NAT、MosDNS 国内外分流、Fake-IP/IPv6、内核调优、默认出口节点、主路由与 TLS 证书</div></div>' +
-            '<div style="display:flex;align-items:center;gap:8px">' +
+            '<div><div class="wis-card-t">🩺 网络医生 · 10 项全链路体检与自愈</div><div class="wis-muted" style="font-size:11.5px">并发检查核心进程、出口 NAT、MosDNS 国内外分流、Fake-IP/IPv6、内核调优、默认出口节点、主路由、TLS 证书、磁盘内存与安全备份基线</div></div>' +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
               '<span class="wis-pill wis-mono" id="rd-doc-badge" style="font-size:11.5px">待体检</span>' +
+              '<button type="button" class="wis-btn sm" id="rd-doc-copy" style="display:none">📋 复制报告</button>' +
               '<button type="button" class="wis-btn sm" id="rd-doc-fix-all" style="display:none;border-color:rgba(251,191,36,.5);color:#fbbf24">🛠️ 一键安全修复</button>' +
-              '<button type="button" class="wis-btn sm pri" id="rd-doc-run">🩺 运行 8 项体检</button>' +
+              '<button type="button" class="wis-btn sm pri" id="rd-doc-run">🩺 运行 10 项体检</button>' +
             '</div>' +
           '</div>' +
-          '<div id="rd-doc-out"><div class="wis-muted" style="font-size:12px">点击「运行 8 项体检」对全屋网关链路进行深度诊断。</div></div>' +
+          '<div id="rd-doc-out"><div class="wis-muted" style="font-size:12px">正在自动执行全屋网关 10 项深度诊断…</div></div>' +
         '</div>' +
         '<div class="wis-card" style="border-color:rgba(56,189,248,.3)">' +
           '<div class="wis-card-hd" style="margin-bottom:4px;flex-wrap:wrap;gap:8px">' +
@@ -7377,21 +7378,34 @@
     if (sbxBtn) sbxBtn.onclick = runSandboxProbe;
     if (sbxRaw) sbxRaw.onkeydown = function (e) { if (e.key === 'Enter') runSandboxProbe(); };
 
-    // --- Network Doctor (v1.4.0) ---
+    // --- Network Doctor (v1.4.5) ---
     var docBtn = document.getElementById('rd-doc-run');
+    var docCopy = document.getElementById('rd-doc-copy');
     var docFixAll = document.getElementById('rd-doc-fix-all');
     var docBadge = document.getElementById('rd-doc-badge');
     var docOut = document.getElementById('rd-doc-out');
+    var lastDocReport = null;
     function renderDoctorReport(rep, extraMsg) {
       if (!rep || !docOut) return;
+      lastDocReport = rep;
       var col = rep.score >= 90 ? '#34d399' : (rep.score >= 70 ? '#fbbf24' : '#f87171');
       if (docBadge) {
         docBadge.style.color = col;
         docBadge.textContent = rep.grade + ' 级 · ' + rep.score + '/100 (' + rep.duration_ms + 'ms)';
       }
+      if (docCopy) docCopy.style.display = '';
       if (docFixAll) docFixAll.style.display = rep.fixable_count > 0 ? '' : 'none';
+      var summaryBar =
+        '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;color:#94a3b8;margin-bottom:8px;padding:6px 10px;border-radius:8px;background:rgba(15,23,42,.38)">' +
+          '<span>内核：<b class="wis-mono" style="color:#e2e8f0">' + esc(rep.active_core || '-') + '</b></span>' +
+          '<span>物理出口：<b class="wis-mono" style="color:#e2e8f0">' + esc(rep.phys_iface || '-') + '</b></span>' +
+          '<span style="color:#34d399">✅ 正常 ' + (rep.ok_count || 0) + '</span>' +
+          (rep.warn_count ? '<span style="color:#fbbf24">⚠️ 优化 ' + rep.warn_count + '</span>' : '') +
+          (rep.error_count ? '<span style="color:#f87171">❌ 异常 ' + rep.error_count + '</span>' : '') +
+          '<span class="wis-mono" style="margin-left:auto">' + esc(rep.checked_at || '') + '</span>' +
+        '</div>';
       var banner = extraMsg ? '<div class="rd-sbx-banner" style="margin-bottom:8px;font-size:12px">' + extraMsg + '</div>' : '';
-      var html = banner + '<div class="rd-doc-grid">' + (rep.items || []).map(function (it) {
+      var html = banner + summaryBar + '<div class="rd-doc-grid">' + (rep.items || []).map(function (it) {
         var stLabel = it.status === 'ok' ? '正常' : (it.status === 'warn' ? '建议优化' : '异常');
         var stCls = it.status === 'ok' ? 'ok' : (it.status === 'warn' ? 'warn' : 'err');
         var fixBtn = (it.fix_action && it.status !== 'ok') ? '<button type="button" class="wis-btn sm" data-doc-fix="' + esc(it.fix_action) + '" style="padding:1px 8px;font-size:11px">一键修复</button>' : '';
@@ -7410,11 +7424,25 @@
         b.onclick = function () { runDoctorFix(b.getAttribute('data-doc-fix')); };
       });
     }
+    if (docCopy) {
+      docCopy.onclick = function () {
+        if (!lastDocReport) return;
+        var lines = [
+          '=== m@m Gateway 网络医生诊断报告 ===',
+          '时间: ' + lastDocReport.checked_at + ' | 评级: ' + lastDocReport.grade + ' (' + lastDocReport.score + '/100)',
+          '内核: ' + lastDocReport.active_core + ' | 出口网卡: ' + lastDocReport.phys_iface
+        ];
+        (lastDocReport.items || []).forEach(function (it) {
+          lines.push('[' + it.status.toUpperCase() + '] ' + it.name + ': ' + it.summary);
+        });
+        copyText(lines.join('\n'));
+      };
+    }
     async function runDoctorCheck() {
       if (!docBtn || !docOut) return;
       docBtn.disabled = true;
       docBtn.textContent = '⏳ 体检中…';
-      docOut.innerHTML = '<div class="wis-muted" style="font-size:12px">正在并发执行 8 项全链路深度检查…</div>';
+      docOut.innerHTML = '<div class="wis-muted" style="font-size:12px">正在并发执行 10 项全链路深度检查…</div>';
       try {
         var r = await api('/doctor/run');
         renderDoctorReport(r);
@@ -7422,7 +7450,7 @@
         docOut.innerHTML = '<div style="font-size:12px;color:#fca5a5">❌ 体检失败：' + esc(e.message) + '</div>';
       } finally {
         docBtn.disabled = false;
-        docBtn.textContent = '🩺 运行 8 项体检';
+        docBtn.textContent = '🩺 运行 10 项体检';
       }
     }
     async function runDoctorFix(action) {
@@ -7490,6 +7518,7 @@
       btn.onclick = function () { runTrafficTraceUI(btn.getAttribute('data-tr-quick')); };
     });
 
+    runDoctorCheck();
     runAll();
   }
 
