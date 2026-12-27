@@ -817,6 +817,7 @@ func handleCustomRulesSave(w http.ResponseWriter, r *http.Request) {
 		CustomProxy  []string `json:"custom_proxy"`
 		Direct       []string `json:"direct"`
 		Proxy        []string `json:"proxy"`
+		SyncDNS      *bool    `json:"sync_dns"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
@@ -839,6 +840,14 @@ func handleCustomRulesSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	syncDNS := true
+	if body.SyncDNS != nil {
+		syncDNS = *body.SyncDNS
+	}
+	dnsSynced := false
+	if syncDNS {
+		dnsSynced = syncProxyCustomDomainsToMosDNS(directList, proxyList)
+	}
 	if getBackendInfo().Active == "sing-box" {
 		if cfgBytes, _, err := compileSingBoxConfig(); err == nil {
 			if _, verr := validateSingBoxConfig(cfgBytes); verr == nil {
@@ -852,7 +861,7 @@ func handleCustomRulesSave(w http.ResponseWriter, r *http.Request) {
 		_, _, _ = mihomoReq("PUT", "/configs?force=true", reloadPayload)
 		flushProxyConnectionsAsync()
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "conns_flushed": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "conns_flushed": true, "synced_dns": dnsSynced})
 }
 
 func domainMatchesSuffix(host, suffix string) bool {

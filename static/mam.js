@@ -507,6 +507,10 @@
               '<span class="wis-health-meta" id="wis-top-meta"></span>' +
               '<span class="wis-up-badge" id="wis-core-up" style="display:none"></span>' +
             '</button>' +
+            '<button type="button" class="wis-health-pill" id="wis-panel-up" style="display:none;background:linear-gradient(135deg,rgba(16,185,129,.18),rgba(59,130,246,.18));border-color:rgba(16,185,129,.45)" title="发现 m@m Gateway GitHub 新版本，点击前往一键热升级">' +
+              '<span class="wis-dot ok"></span>' +
+              '<span id="wis-panel-up-txt" style="font-weight:700;color:var(--w-ok)">m@m 新版</span>' +
+            '</button>' +
             '<button type="button" class="wis-priv-btn" id="wis-privacy-btn" title="一键截图脱敏：模糊 IP、域名、订阅链接、密钥、MAC 与二维码"><span class="wis-priv-ico">👁</span><span class="wis-priv-txt">脱敏</span></button>' +
             '<button type="button" class="wis-ico-btn" id="wis-dark-btn" title="切换深浅色">' + ICONS.moon + '</button>' +
             '<button type="button" class="wis-ico-btn" id="wis-appear-btn" title="外观与布局设置">' + ICONS.palette + '</button>' +
@@ -817,6 +821,23 @@
           coreUpBadge.title = '发现 ' + activeCore + ' 新版本 ' + coreUp.latest + '（当前 ' + (coreUp.current || ver) + '），点击前往升级';
         } else {
           coreUpBadge.style.display = 'none';
+        }
+      }
+
+      var panelUpBtn = document.getElementById('wis-panel-up');
+      var panelUpTxt = document.getElementById('wis-panel-up-txt');
+      var pUp = upd.panel || {};
+      if (panelUpBtn && panelUpTxt) {
+        if (pUp.has_update && pUp.latest) {
+          panelUpBtn.style.display = 'inline-flex';
+          panelUpTxt.textContent = 'm@m ↑ ' + pUp.latest;
+          panelUpBtn.title = '发现 m@m Gateway 新版本 ' + pUp.latest + '（当前 ' + (pUp.current || '') + '），点击前往一键在线热升级';
+          if (!panelUpBtn._bound) {
+            panelUpBtn._bound = true;
+            panelUpBtn.onclick = function () { navigate('settings/upgrade'); };
+          }
+        } else {
+          panelUpBtn.style.display = 'none';
         }
       }
 
@@ -4782,35 +4803,38 @@
   }
 
 
-  async function loadSettingsUpgradePage() {
+  async function loadSettingsUpgradePage(forceRefresh) {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
-    root.innerHTML = '<div class="wis-card">加载面板版本与更新状态…</div>';
+    root.innerHTML = '<div class="wis-card">加载面板版本与 GitHub 更新状态…</div>';
     try {
-      var pk = await api('/panel/status');
+      var pk = await api('/panel/status' + (forceRefresh === true ? '?refresh=1' : ''));
+      var hasGhUp = !!(pk.has_update && pk.latest && pk.download_url);
       root.innerHTML =
         '<div class="wis-card" style="margin-bottom:14px">' +
           '<div class="wis-card-hd">' +
             '<div class="wis-card-t">m@m Panel 面板安全更新' +
               '<span class="wis-pill ok">预检 + 探活失败自动回退</span>' +
               '<span class="wis-pill acc wis-mono">当前：' + esc(pk.version || 'dev') + '</span>' +
+              (hasGhUp ? '<span class="wis-pill ok wis-mono">GitHub 新版：' + esc(pk.latest) + '</span>' : (pk.latest ? '<span class="wis-pill">已是最新 (' + esc(pk.latest) + ')</span>' : '')) +
             '</div>' +
             '<div class="wis-row">' +
-              '<button type="button" class="wis-btn sm" id="pnl-refresh">刷新状态</button>' +
+              '<button type="button" class="wis-btn sm" id="pnl-check-gh">检查 GitHub 新版</button>' +
+              (hasGhUp ? '<button type="button" class="wis-btn sm pri" id="pnl-up-gh">⚡ 一键升级至 ' + esc(pk.latest) + '</button>' : '') +
               (pk.has_backup ? '<button type="button" class="wis-btn sm danger" id="pnl-rollback" title="备份版本：' + esc(pk.backup_version || '上一版') + '">回滚旧版面板</button>' : '') +
             '</div>' +
           '</div>' +
           '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px">' +
             '<div class="wis-tile"><div class="wis-muted">当前运行版本</div><div class="wis-mono" style="font-weight:800;margin-top:4px">' + esc(pk.version || 'dev') + '</div></div>' +
-            '<div class="wis-tile"><div class="wis-muted">已备份旧版（可一键回滚）</div><div class="wis-mono" style="font-weight:800;margin-top:4px">' + esc(pk.has_backup ? (pk.backup_version || '已就绪') : '暂无备份') + '</div></div>' +
-            '<div class="wis-tile"><div class="wis-muted">保护机制</div><div style="font-weight:700;margin-top:4px;color:var(--w-ok)">ELF 预检 + 12 秒看门狗自动回退</div></div>' +
+            '<div class="wis-tile"><div class="wis-muted">GitHub 最新正式版</div><div class="wis-mono" style="font-weight:800;margin-top:4px;color:' + (hasGhUp ? 'var(--w-ok)' : 'inherit') + '">' + esc(pk.latest || '检测中…') + (pk.release_url ? ' <a href="' + esc(pk.release_url) + '" target="_blank" style="font-size:11px;font-weight:600;margin-left:6px">查看发布说明 ↗</a>' : '') + '</div></div>' +
+            '<div class="wis-tile"><div class="wis-muted">已备份旧版 / 保护机制</div><div class="wis-mono" style="font-weight:700;margin-top:4px;color:var(--w-ok)">' + esc(pk.has_backup ? (pk.backup_version || '可回滚') : 'ELF 预检 + 12 秒看门狗') + '</div></div>' +
           '</div>' +
-          '<div class="wis-muted" style="margin-bottom:10px">支持直接上传本地 <code>ldm-panel</code> 二进制或整份 <code>ldm-gateway-allinone-*.tar.gz</code> 发布包，或填写下载直链。更新期间全程不影响代理转发与 MosDNS 解析。</div>' +
-          '<div class="wis-row"><input class="wis-inp" id="pnl-url" style="flex:1" placeholder="粘贴 ldm-panel 或 allinone.tar.gz 下载直链 URL" /><button type="button" class="wis-btn sm" id="pnl-up-url">下载并安全更新</button></div>' +
+          '<div class="wis-muted" style="margin-bottom:10px">支持一键从 GitHub Releases 自动下载并热升级，或上传本地 <code>mam-panel</code> 二进制 / <code>mam-gateway-*.tar.gz</code> 发布包。更新期间全程不断网（不重启 MosDNS / 代理内核 / ECMP）。</div>' +
+          '<div class="wis-row"><input class="wis-inp" id="pnl-url" style="flex:1" placeholder="粘贴 mam-panel 或 mam-gateway-*.tar.gz 下载直链 URL" value="' + esc(pk.download_url || '') + '" /><button type="button" class="wis-btn sm" id="pnl-up-url">下载并安全更新</button></div>' +
           '<div class="wis-row" style="margin-top:10px"><input type="file" id="pnl-file" style="font-size:12.5px" /><button type="button" class="wis-btn sm pri" id="pnl-up-file">上传本地包并安全更新</button></div>' +
         '</div>' +
         '<div class="wis-card">' +
-          '<div class="wis-card-hd"><div class="wis-card-t">最近一次更新 / 回退日志</div><span class="wis-muted wis-mono">/var/log/ldm-panel-upgrade.log</span></div>' +
+          '<div class="wis-card-hd"><div class="wis-card-t">最近一次更新 / 回退日志</div><span class="wis-muted wis-mono">/var/log/mam-panel-upgrade.log</span></div>' +
           (pk.last_log
             ? '<pre class="wis-mono" style="margin:0;padding:12px;border-radius:12px;background:#0b1220;color:#cbd5e1;font-size:11.5px;overflow:auto">' + esc(pk.last_log) + '</pre>'
             : '<div class="wis-muted">暂无历史更新记录</div>') +
@@ -4841,7 +4865,16 @@
         }, 700);
       }
 
-      document.getElementById('pnl-refresh').onclick = loadSettingsUpgradePage;
+      document.getElementById('pnl-check-gh').onclick = function () { loadSettingsUpgradePage(true); };
+      var bPnlGh = document.getElementById('pnl-up-gh');
+      if (bPnlGh) bPnlGh.onclick = async function () {
+        if (!confirm('确认一键从 GitHub 下载并热升级 m@m Panel 至 ' + pk.latest + '？（全程不断网，失败自动回退）')) return;
+        bPnlGh.disabled = true; bPnlGh.textContent = '下载预检中…';
+        try {
+          var r = await api('/panel/upgrade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: pk.download_url }) });
+          waitPanelReconnect(r.msg);
+        } catch (e) { toast('升级失败: ' + e.message, true); bPnlGh.disabled = false; bPnlGh.textContent = '⚡ 一键升级至 ' + pk.latest; }
+      };
       var bPnlUrl = document.getElementById('pnl-up-url');
       if (bPnlUrl) bPnlUrl.onclick = async function () {
         var u = (document.getElementById('pnl-url').value || '').trim();

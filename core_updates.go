@@ -2,24 +2,31 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
+const mamGitHubRepo = "duoluo1234/mam-gateway"
+
 type CoreUpdateItem struct {
-	Current   string `json:"current"`
-	Latest    string `json:"latest"`
-	HasUpdate bool   `json:"has_update"`
+	Current     string `json:"current"`
+	Latest      string `json:"latest"`
+	HasUpdate   bool   `json:"has_update"`
+	DownloadURL string `json:"download_url,omitempty"`
+	ReleaseURL  string `json:"release_url,omitempty"`
 }
 
 type CoreUpdatesSummary struct {
 	MosDNS    CoreUpdateItem `json:"mosdns"`
 	Mihomo    CoreUpdateItem `json:"mihomo"`
 	SingBox   CoreUpdateItem `json:"singbox"`
+	Panel     CoreUpdateItem `json:"panel"`
 	CheckedAt int64          `json:"checked_at"`
 }
 
@@ -73,6 +80,7 @@ var coreUpdateCache = struct {
 	mosLatest   string
 	mihLatest   string
 	sbLatest    string
+	panelLatest string
 	checkedAt   time.Time
 	checking    bool
 }{}
@@ -107,8 +115,8 @@ func refreshCoreUpdatesNow() {
 	}()
 
 	var wg sync.WaitGroup
-	var mosTag, mihTag, sbTag string
-	wg.Add(3)
+	var mosTag, mihTag, sbTag, panelTag string
+	wg.Add(4)
 	go func() {
 		defer wg.Done()
 		mosTag = fetchLatestGitHubTag("IrineSistiana/mosdns")
@@ -129,6 +137,10 @@ func refreshCoreUpdatesNow() {
 			sbTag = fetchLatestGitHubTag("SagerNet/sing-box")
 		}
 	}()
+	go func() {
+		defer wg.Done()
+		panelTag = fetchLatestGitHubTag(mamGitHubRepo)
+	}()
 	wg.Wait()
 
 	coreUpdateCache.mu.Lock()
@@ -141,7 +153,10 @@ func refreshCoreUpdatesNow() {
 	if sbTag != "" {
 		coreUpdateCache.sbLatest = sbTag
 	}
-	if mosTag != "" || mihTag != "" || sbTag != "" {
+	if panelTag != "" {
+		coreUpdateCache.panelLatest = panelTag
+	}
+	if mosTag != "" || mihTag != "" || sbTag != "" || panelTag != "" {
 		coreUpdateCache.checkedAt = time.Now()
 	}
 	coreUpdateCache.mu.Unlock()
@@ -157,6 +172,28 @@ func startCoreUpdateChecker() {
 			refreshCoreUpdatesNow()
 		}
 	}()
+}
+
+func buildPanelUpdateItem() CoreUpdateItem {
+	coreUpdateCache.mu.Lock()
+	pLat := coreUpdateCache.panelLatest
+	chk := coreUpdateCache.checkedAt
+	needBg := !coreUpdateCache.checking && (chk.IsZero() || time.Since(chk) > 6*time.Hour)
+	coreUpdateCache.mu.Unlock()
+	if needBg {
+		go refreshCoreUpdatesNow()
+	}
+	pc, pl, pup := compareCoreVersion(panelVersion, pLat)
+	item := CoreUpdateItem{Current: pc, Latest: pl, HasUpdate: pup}
+	if pl != "" {
+		arch := runtime.GOARCH
+		if arch != "amd64" && arch != "arm64" {
+			arch = "amd64"
+		}
+		item.DownloadURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/mam-gateway-%s-linux-%s.tar.gz", mamGitHubRepo, pl, pl, arch)
+		item.ReleaseURL = fmt.Sprintf("https://github.com/%s/releases/tag/%s", mamGitHubRepo, pl)
+	}
+	return item
 }
 
 func buildCoreUpdatesSummary(mosCur, mihCur, sbCur string) CoreUpdatesSummary {
@@ -175,6 +212,7 @@ func buildCoreUpdatesSummary(mosCur, mihCur, sbCur string) CoreUpdatesSummary {
 	mc, ml, mup := compareCoreVersion(mosCur, mosLat)
 	hc, hl, hup := compareCoreVersion(mihCur, mihLat)
 	sc, sl, sup := compareCoreVersion(sbCur, sbLat)
+	pItem := buildPanelUpdateItem()
 
 	var ts int64
 	if !chk.IsZero() {
@@ -184,6 +222,7 @@ func buildCoreUpdatesSummary(mosCur, mihCur, sbCur string) CoreUpdatesSummary {
 		MosDNS:    CoreUpdateItem{Current: mc, Latest: ml, HasUpdate: mup},
 		Mihomo:    CoreUpdateItem{Current: hc, Latest: hl, HasUpdate: hup},
 		SingBox:   CoreUpdateItem{Current: sc, Latest: sl, HasUpdate: sup},
+		Panel:     pItem,
 		CheckedAt: ts,
 	}
 }

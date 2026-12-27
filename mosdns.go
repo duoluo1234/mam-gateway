@@ -1091,8 +1091,9 @@ func handleMosDNSRules(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Kind    string `json:"kind"` // direct | proxy | block | hosts
-		Content string `json:"content"`
+		Kind      string `json:"kind"` // direct | proxy | block | hosts
+		Content   string `json:"content"`
+		SyncProxy *bool  `json:"sync_proxy"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
@@ -1110,12 +1111,193 @@ func handleMosDNSRules(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
 	_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
+
+	syncedProxy := false
+	syncProxy := true
+	if req.SyncProxy != nil {
+		syncProxy = *req.SyncProxy
+	}
+	if syncProxy && (req.Kind == "direct" || req.Kind == "proxy") {
+		syncedProxy = syncMosDNSListToProxyCustom(req.Kind, req.Content)
+	}
+	msg := "DNS 规则已保存并重载 MosDNS"
+	if syncedProxy {
+		msg = "DNS 规则已保存并自动联动同步至代理分流规则（两边已对齐）"
+	}
 	writeJSON(w, 200, map[string]any{
-		"ok":      true,
-		"kind":    req.Kind,
-		"lines":   countNonEmptyLines(p),
-		"message": "DNS 规则已保存并重载 MosDNS",
+		"ok":           true,
+		"kind":         req.Kind,
+		"lines":        countNonEmptyLines(p),
+		"synced_proxy": syncedProxy,
+		"message":      msg,
 	})
+}
+
+const (
+	mamSyncStartMark = "# --- m@m-proxy-sync-start ---"
+	mamSyncEndMark   = "# --- m@m-proxy-sync-end ---"
+)
+
+func extractPureDomainRule(raw string) (mosLine string, ok bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(s, "#") {
+		return "", false
+	}
+	// Strip Clash/Mihomo prefixes like DOMAIN-SUFFIX,example.com or +.example.com
+	upper := strings.ToUpper(s)
+	if strings.HasPrefix(upper, "DOMAIN-SUFFIX,") {
+		d := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(s[len("DOMAIN-SUFFIX,"):], ".")))
+		if d != "" && strings.Contains(d, ".") && !strings.ContainsAny(d, " /:,") {
+			return "domain:" + d, true
+		}
+		return "", false
+	}
+	if strings.HasPrefix(upper, "DOMAIN,") {
+		d := strings.ToLower(strings.TrimSpace(s[len("DOMAIN,"):]))
+		if d != "" && strings.Contains(d, ".") && !strings.ContainsAny(d, " /:,") {
+			return "full:" + d, true
+		}
+		return "", false
+	}
+	if strings.HasPrefix(s, "+.") || strings.HasPrefix(s, ".") {
+		d := strings.ToLower(strings.TrimLeft(s, "+."))
+		if d != "" && strings.Contains(d, ".") && !strings.ContainsAny(d, " /:,") {
+			return "domain:" + d, true
+		}
+		return "", false
+	}
+	// Plain domain (reject IP / CIDR / keyword)
+	if strings.Contains(s, "/") || strings.Contains(s, ",") || strings.Contains(s, " ") || net.ParseIP(s) != nil {
+		return "", false
+	}
+	if strings.Contains(s, ".") {
+		return "domain:" + strings.ToLower(s), true
+	}
+	return "", false
+}
+
+func writeSyncedMosDNSBlock(filePath string, entries []string) bool {
+	existingBytes, _ := os.ReadFile(filePath)
+	lines := strings.Split(strings.ReplaceAll(string(existingBytes), "\r\n", "\n"), "\n")
+	var kept []string
+	inBlock := false
+	manualSet := map[string]bool{}
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if t == mamSyncStartMark {
+			inBlock = true
+			continue
+		}
+		if t == mamSyncEndMark {
+			inBlock = false
+			continue
+		}
+		if !inBlock {
+			kept = append(kept, ln)
+			if t != "" && !strings.HasPrefix(t, "#") {
+				manualSet[strings.ToLower(t)] = true
+			}
+		}
+	}
+	// Trim trailing empty lines
+	for len(kept) > 0 && strings.TrimSpace(kept[len(kept)-1]) == "" {
+		kept = kept[:len(kept)-1]
+	}
+	var addLines []string
+	seen := map[string]bool{}
+	for _, e := range entries {
+		if ml, ok := extractPureDomainRule(e); ok && !manualSet[ml] && !seen[ml] {
+			seen[ml] = true
+			addLines = append(addLines, ml)
+		}
+	}
+	if len(addLines) > 0 {
+		kept = append(kept, mamSyncStartMark)
+		kept = append(kept, addLines...)
+		kept = append(kept, mamSyncEndMark)
+	}
+	out := strings.Join(kept, "\n")
+	if out != "" {
+		out += "\n"
+	}
+	if out == string(existingBytes) {
+		return false
+	}
+	_ = os.MkdirAll(filepath.Dir(filePath), 0o755)
+	return os.WriteFile(filePath, []byte(out), 0o644) == nil
+}
+
+func syncProxyCustomDomainsToMosDNS(directList, proxyList []string) bool {
+	ensureMosDNSRuleFiles()
+	c1 := writeSyncedMosDNSBlock(filepath.Join(mosdnsRulesDir, "direct_domains.txt"), directList)
+	c2 := writeSyncedMosDNSBlock(filepath.Join(mosdnsRulesDir, "proxy_domains.txt"), proxyList)
+	if c1 || c2 {
+		_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
+		_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
+		return true
+	}
+	return false
+}
+
+func syncMosDNSListToProxyCustom(kind, content string) bool {
+	targetFile := filepath.Join(*customDir, "custom-direct.yaml")
+	if kind == "proxy" {
+		targetFile = filepath.Join(*customDir, "custom-proxy.yaml")
+	}
+	existingB, _ := os.ReadFile(targetFile)
+	existing := parsePayloadYAML(string(existingB))
+	seen := map[string]bool{}
+	var merged []string
+	for _, x := range existing {
+		k := strings.ToLower(strings.TrimSpace(x))
+		if k != "" && !seen[k] {
+			seen[k] = true
+			merged = append(merged, strings.TrimSpace(x))
+		}
+	}
+	changed := false
+	for _, raw := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(raw)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		var proxyEntry string
+		if strings.HasPrefix(t, "full:") {
+			d := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(t, "full:")))
+			if d != "" && strings.Contains(d, ".") {
+				proxyEntry = d
+			}
+		} else {
+			d := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(t, "domain:")))
+			if d != "" && strings.Contains(d, ".") && !strings.ContainsAny(d, " /:,") {
+				proxyEntry = "+." + strings.TrimPrefix(d, ".")
+			}
+		}
+		if proxyEntry != "" && !seen[proxyEntry] {
+			seen[proxyEntry] = true
+			merged = append(merged, proxyEntry)
+			changed = true
+		}
+	}
+	if !changed {
+		return false
+	}
+	_ = os.MkdirAll(*customDir, 0o755)
+	if os.WriteFile(targetFile, []byte(formatPayloadYAML(merged)), 0o644) != nil {
+		return false
+	}
+	if getBackendInfo().Active == "sing-box" {
+		if cfgBytes, _, err := compileSingBoxConfig(); err == nil {
+			if _, verr := validateSingBoxConfig(cfgBytes); verr == nil {
+				_ = os.WriteFile(singboxCfgPath, cfgBytes, 0o600)
+				_ = exec.Command("systemctl", "restart", singboxSvcName).Run()
+			}
+		}
+	} else {
+		reloadPayload, _ := json.Marshal(map[string]string{"path": *mihomoCfgPath})
+		_, _, _ = mihomoReq("PUT", "/configs?force=true", reloadPayload)
+	}
+	return true
 }
 
 func sanitizeMosDNSDomainList(raw []byte, onlyCNTag bool, extraLines []string) []byte {

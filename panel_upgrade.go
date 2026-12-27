@@ -153,6 +153,9 @@ fi
 }
 
 func handlePanelStatus(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("refresh") == "1" {
+		refreshCoreUpdatesNow()
+	}
 	hasBak := false
 	bakVer := ""
 	if _, err := os.Stat(panelBakPath); err == nil {
@@ -163,9 +166,14 @@ func handlePanelStatus(w http.ResponseWriter, r *http.Request) {
 	if b, err := os.ReadFile(panelUpgradeLog); err == nil {
 		lastLog = strings.TrimSpace(string(b))
 	}
+	pUp := buildPanelUpdateItem()
 	writeJSON(w, 200, map[string]any{
 		"ok":             true,
 		"version":        panelVersion,
+		"latest":         pUp.Latest,
+		"has_update":     pUp.HasUpdate,
+		"download_url":   pUp.DownloadURL,
+		"release_url":    pUp.ReleaseURL,
 		"has_backup":     hasBak,
 		"backup_version": bakVer,
 		"last_log":       lastLog,
