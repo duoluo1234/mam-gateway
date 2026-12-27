@@ -462,12 +462,14 @@ func authMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func setSessionCookie(w http.ResponseWriter, token string, maxAge int) {
+func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
+	isHTTPS := r != nil && (r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https"))
 	http.SetCookie(w, &http.Cookie{
 		Name:     authCookieName,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   isHTTPS,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   maxAge,
 	})
@@ -561,7 +563,7 @@ func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	authMu.Unlock()
 	exp := time.Now().Add(authSessionTTL).Unix()
 	tok := signSessionToken(cfg.Username, cfg.SessionSecret, exp)
-	setSessionCookie(w, tok, int(authSessionTTL.Seconds()))
+	setSessionCookie(w, r, tok, int(authSessionTTL.Seconds()))
 	writeJSON(w, 200, map[string]any{"ok": true, "logged_in": true, "username": cfg.Username})
 }
 
@@ -596,7 +598,7 @@ func handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	authMu.Unlock()
-	setSessionCookie(w, "", -1)
+	setSessionCookie(w, r, "", -1)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -687,7 +689,7 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	exp := time.Now().Add(authSessionTTL).Unix()
 	tok := signSessionToken(cfg.Username, cfg.SessionSecret, exp)
-	setSessionCookie(w, tok, int(authSessionTTL.Seconds()))
+	setSessionCookie(w, r, tok, int(authSessionTTL.Seconds()))
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": true, "username": cfg.Username})
 }
 
@@ -745,6 +747,6 @@ func handleAuthDisable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(authFails, ip)
-	setSessionCookie(w, "", -1)
+	setSessionCookie(w, r, "", -1)
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": false})
 }

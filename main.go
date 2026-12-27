@@ -1398,6 +1398,9 @@ func main() {
 	mux.HandleFunc("/api/mam/diag/node-probe", handleDiagNodeProbe)
 	mux.HandleFunc("/api/mam/diag/unlock", handleDiagUnlock)
 	mux.HandleFunc("/api/mam/diag/inspect", handleDiagInspect)
+	mux.HandleFunc("/api/mam/doctor/run", handleNetworkDoctorRun)
+	mux.HandleFunc("/api/mam/doctor/fix", handleNetworkDoctorFix)
+	mux.HandleFunc("/api/mam/doctor/trace", handleNetworkDoctorTrace)
 	mux.HandleFunc("/api/mam/snapshots", handleSnapshots)
 	mux.HandleFunc("/api/mam/snapshots/", handleSnapshots)
 	mux.HandleFunc("/api/mam/healthz", func(w http.ResponseWriter, r *http.Request) {

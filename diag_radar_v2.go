@@ -68,7 +68,28 @@ type dualStackSummary struct {
 	Summary   string `json:"summary"`
 }
 
+func isVirtualIfaceName(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	return n == "" || n == "lo" ||
+		strings.HasPrefix(n, "tun") || strings.HasPrefix(n, "utun") || strings.HasPrefix(n, "mihomo") ||
+		strings.HasPrefix(n, "sing") || strings.HasPrefix(n, "wg") || strings.HasPrefix(n, "docker") ||
+		strings.HasPrefix(n, "veth") || strings.HasPrefix(n, "br-") || strings.HasPrefix(n, "tailscale") ||
+		strings.HasPrefix(n, "easytier")
+}
+
 func detectPhysicalIface() string {
+	// 1. Prefer the actual IPv4 default-route physical interface
+	if out, err := exec.Command("ip", "-4", "route", "show", "default").Output(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			fields := strings.Fields(line)
+			for i := 0; i < len(fields)-1; i++ {
+				if fields[i] == "dev" && !isVirtualIfaceName(fields[i+1]) {
+					return fields[i+1]
+				}
+			}
+		}
+	}
+	// 2. Fallback: first UP non-virtual IPv4 interface
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return ""
@@ -77,11 +98,7 @@ func detectPhysicalIface() string {
 		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		n := strings.ToLower(ifc.Name)
-		if strings.HasPrefix(n, "tun") || strings.HasPrefix(n, "utun") || strings.HasPrefix(n, "mihomo") ||
-			strings.HasPrefix(n, "sing") || strings.HasPrefix(n, "wg") || strings.HasPrefix(n, "docker") ||
-			strings.HasPrefix(n, "veth") || strings.HasPrefix(n, "br-") || strings.HasPrefix(n, "tailscale") ||
-			strings.HasPrefix(n, "easytier") {
+		if isVirtualIfaceName(ifc.Name) {
 			continue
 		}
 		addrs, _ := ifc.Addrs()

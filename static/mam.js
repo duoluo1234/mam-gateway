@@ -6525,7 +6525,14 @@
         '.rd-sbx-tabs{display:inline-flex;border-radius:9px;padding:2px;background:rgba(15,23,42,.55);border:1px solid rgba(148,163,184,.2)}' +
         '.rd-sbx-tab{padding:5px 11px;border-radius:7px;font-size:11.5px;font-weight:700;cursor:pointer;border:none;background:transparent;color:var(--w-muted);transition:all .15s ease}' +
         '.rd-sbx-tab.on{background:rgba(56,189,248,.18);color:#7dd3fc;box-shadow:0 1px 4px rgba(0,0,0,.25)}' +
-        '.rd-sbx-banner{margin-top:10px;padding:12px 14px;border-radius:12px;border:1px solid rgba(56,189,248,.28);background:linear-gradient(135deg,rgba(14,165,233,.10),rgba(15,23,42,.5));display:flex;flex-direction:column;gap:8px}';
+        '.rd-sbx-banner{margin-top:10px;padding:12px 14px;border-radius:12px;border:1px solid rgba(56,189,248,.28);background:linear-gradient(135deg,rgba(14,165,233,.10),rgba(15,23,42,.5));display:flex;flex-direction:column;gap:8px}' +
+        '.rd-doc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px;margin-top:10px}' +
+        '.rd-doc-item{padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,.18);background:rgba(15,23,42,.42);display:flex;flex-direction:column;gap:5px}' +
+        '.rd-doc-item.warn{border-color:rgba(251,191,36,.38);background:rgba(251,191,36,.06)}' +
+        '.rd-doc-item.error{border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.07)}' +
+        '.rd-tr-steps{display:flex;flex-direction:column;gap:8px;margin-top:10px}' +
+        '.rd-tr-step{padding:10px 12px;border-radius:10px;border-left:3px solid #38bdf8;background:rgba(15,23,42,.45);display:flex;align-items:flex-start;justify-content:space-between;gap:10px}' +
+        '.rd-tr-step.ok{border-left-color:#34d399}.rd-tr-step.warn{border-left-color:#fbbf24}.rd-tr-step.error{border-left-color:#f87171}.rd-tr-step.skip{border-left-color:#64748b}';
       document.head.appendChild(stEl);
     }
 
@@ -6552,6 +6559,33 @@
             '</div>' +
           '</div>' +
           '<div id="radar-egress" class="rd-eg-grid"><div class="wis-muted" style="grid-column:1/-1;font-size:12px">并发探测多出口中…</div></div>' +
+        '</div>' +
+        '<div class="wis-card" style="border-color:rgba(52,211,153,.3)">' +
+          '<div class="wis-card-hd" style="margin-bottom:4px;flex-wrap:wrap;gap:8px">' +
+            '<div><div class="wis-card-t">🩺 网络医生 · 一键全链路体检与自愈</div><div class="wis-muted" style="font-size:11.5px">并发检查核心进程、物理出口 NAT、MosDNS 国内外分流、Fake-IP/IPv6、内核调优、默认出口节点、主路由与 TLS 证书</div></div>' +
+            '<div style="display:flex;align-items:center;gap:8px">' +
+              '<span class="wis-pill wis-mono" id="rd-doc-badge" style="font-size:11.5px">待体检</span>' +
+              '<button type="button" class="wis-btn sm" id="rd-doc-fix-all" style="display:none;border-color:rgba(251,191,36,.5);color:#fbbf24">🛠️ 一键安全修复</button>' +
+              '<button type="button" class="wis-btn sm pri" id="rd-doc-run">🩺 运行 8 项体检</button>' +
+            '</div>' +
+          '</div>' +
+          '<div id="rd-doc-out"><div class="wis-muted" style="font-size:12px">点击「运行 8 项体检」对全屋网关链路进行深度诊断。</div></div>' +
+        '</div>' +
+        '<div class="wis-card" style="border-color:rgba(56,189,248,.3)">' +
+          '<div class="wis-card-hd" style="margin-bottom:4px;flex-wrap:wrap;gap:8px">' +
+            '<div><div class="wis-card-t">🧭 全链路流量追踪 (Traffic Trace)</div><div class="wis-muted" style="font-size:11.5px">输入任意域名或 IP，逐层穿透展示：设备策略 → MosDNS 解析 → 代理规则命中 → 策略组/落地节点 → HTTPS 端到端实测</div></div>' +
+            '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+              '<button type="button" class="wis-btn sm" data-tr-quick="www.youtube.com">YouTube</button>' +
+              '<button type="button" class="wis-btn sm" data-tr-quick="chatgpt.com">ChatGPT</button>' +
+              '<button type="button" class="wis-btn sm" data-tr-quick="www.baidu.com">百度(直连)</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="rd-sbx-bar">' +
+            '<input type="text" id="rd-tr-target" class="wis-inp wis-mono" placeholder="输入域名、URL 或 IP（如 www.youtube.com）" style="flex:2;min-width:220px;height:34px;font-size:12px;box-sizing:border-box">' +
+            '<input type="text" id="rd-tr-cip" class="wis-inp wis-mono" placeholder="可选：内网设备 IP（查分组策略）" style="flex:1;min-width:160px;height:34px;font-size:12px;box-sizing:border-box">' +
+            '<button type="button" class="wis-btn sm pri" id="rd-tr-run" style="height:34px;padding:0 16px;flex:none">🔍 追踪链路</button>' +
+          '</div>' +
+          '<div id="rd-tr-out"></div>' +
         '</div>' +
         '<div class="wis-card" style="border-color:rgba(99,102,241,.28)">' +
           '<div class="wis-card-hd" style="margin-bottom:2px;flex-wrap:wrap;gap:8px">' +
@@ -7237,6 +7271,120 @@
     }
     if (sbxBtn) sbxBtn.onclick = runSandboxProbe;
     if (sbxRaw) sbxRaw.onkeydown = function (e) { if (e.key === 'Enter') runSandboxProbe(); };
+
+    // --- Network Doctor (v1.4.0) ---
+    var docBtn = document.getElementById('rd-doc-run');
+    var docFixAll = document.getElementById('rd-doc-fix-all');
+    var docBadge = document.getElementById('rd-doc-badge');
+    var docOut = document.getElementById('rd-doc-out');
+    function renderDoctorReport(rep, extraMsg) {
+      if (!rep || !docOut) return;
+      var col = rep.score >= 90 ? '#34d399' : (rep.score >= 70 ? '#fbbf24' : '#f87171');
+      if (docBadge) {
+        docBadge.style.color = col;
+        docBadge.textContent = rep.grade + ' 级 · ' + rep.score + '/100 (' + rep.duration_ms + 'ms)';
+      }
+      if (docFixAll) docFixAll.style.display = rep.fixable_count > 0 ? '' : 'none';
+      var banner = extraMsg ? '<div class="rd-sbx-banner" style="margin-bottom:8px;font-size:12px">' + extraMsg + '</div>' : '';
+      var html = banner + '<div class="rd-doc-grid">' + (rep.items || []).map(function (it) {
+        var stLabel = it.status === 'ok' ? '正常' : (it.status === 'warn' ? '建议优化' : '异常');
+        var stCls = it.status === 'ok' ? 'ok' : (it.status === 'warn' ? 'warn' : 'err');
+        var fixBtn = (it.fix_action && it.status !== 'ok') ? '<button type="button" class="wis-btn sm" data-doc-fix="' + esc(it.fix_action) + '" style="padding:1px 8px;font-size:11px">一键修复</button>' : '';
+        return '<div class="rd-doc-item ' + esc(it.status) + '">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px">' +
+            '<b style="font-size:12.5px">' + esc(it.name) + '</b>' +
+            '<span class="wis-pill ' + stCls + '" style="font-size:10.5px;padding:1px 7px">' + stLabel + (it.latency_ms ? ' · ' + it.latency_ms + 'ms' : '') + '</span>' +
+          '</div>' +
+          '<div style="font-size:12px;color:#cbd5e1">' + esc(it.summary) + '</div>' +
+          (it.detail ? '<div class="wis-muted wis-mono" style="font-size:11px;word-break:break-all">' + esc(it.detail) + '</div>' : '') +
+          (fixBtn ? '<div style="margin-top:4px">' + fixBtn + '</div>' : '') +
+        '</div>';
+      }).join('') + '</div>';
+      docOut.innerHTML = html;
+      docOut.querySelectorAll('[data-doc-fix]').forEach(function (b) {
+        b.onclick = function () { runDoctorFix(b.getAttribute('data-doc-fix')); };
+      });
+    }
+    async function runDoctorCheck() {
+      if (!docBtn || !docOut) return;
+      docBtn.disabled = true;
+      docBtn.textContent = '⏳ 体检中…';
+      docOut.innerHTML = '<div class="wis-muted" style="font-size:12px">正在并发执行 8 项全链路深度检查…</div>';
+      try {
+        var r = await api('/api/mam/doctor/run');
+        renderDoctorReport(r);
+      } catch (e) {
+        docOut.innerHTML = '<div style="font-size:12px;color:#fca5a5">❌ 体检失败：' + esc(e.message) + '</div>';
+      } finally {
+        docBtn.disabled = false;
+        docBtn.textContent = '🩺 运行 8 项体检';
+      }
+    }
+    async function runDoctorFix(action) {
+      if (!docOut) return;
+      docOut.innerHTML = '<div class="wis-muted" style="font-size:12px">正在自动创建配置快照并执行安全修复 (' + esc(action) + ')…</div>';
+      try {
+        var r = await api('/api/mam/doctor/fix', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: action }) });
+        var note = '✅ 修复已执行' + (r.snapshot ? '（已留底快照 <code>' + esc(r.snapshot) + '</code>）' : '') + '：' + esc((r.applied || []).join('；'));
+        if (r.errors && r.errors.length) note += ' ⚠️ ' + esc(r.errors.join('；'));
+        renderDoctorReport(r.report, note);
+      } catch (e) {
+        docOut.innerHTML = '<div style="font-size:12px;color:#fca5a5">❌ 修复失败：' + esc(e.message) + '</div>';
+      }
+    }
+    if (docBtn) docBtn.onclick = runDoctorCheck;
+    if (docFixAll) docFixAll.onclick = function () { runDoctorFix('all_safe'); };
+
+    // --- Traffic Trace (v1.4.0) ---
+    var trInp = document.getElementById('rd-tr-target');
+    var trCip = document.getElementById('rd-tr-cip');
+    var trBtn = document.getElementById('rd-tr-run');
+    var trOut = document.getElementById('rd-tr-out');
+    async function runTrafficTraceUI(overrideTarget) {
+      if (!trInp || !trOut) return;
+      if (overrideTarget) trInp.value = overrideTarget;
+      var target = trInp.value.trim();
+      var cip = trCip ? trCip.value.trim() : '';
+      if (!target) { trOut.innerHTML = '<div style="font-size:12px;color:#fbbf24;margin-top:8px">请输入要追踪的域名或 IP</div>'; return; }
+      trBtn.disabled = true;
+      trBtn.textContent = '⏳ 追踪中…';
+      trOut.innerHTML = '<div class="wis-muted" style="font-size:12px;margin-top:8px">正在逐层穿透追踪 ' + esc(target) + ' 的完整决策链路…</div>';
+      try {
+        var r = await api('/api/mam/doctor/trace', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: target, client_ip: cip }) });
+        var vCol = r.verdict === 'ok' ? 'rgba(52,211,153,.35)' : (r.verdict === 'blocked' ? 'rgba(251,191,36,.4)' : 'rgba(248,113,113,.45)');
+        var vIcon = r.verdict === 'ok' ? '✅' : (r.verdict === 'blocked' ? '🛑' : '❌');
+        var stepsHtml = (r.steps || []).map(function (st) {
+          var tags = (st.tags || []).map(function (tg) { return '<span class="wis-pill wis-mono" style="font-size:10.5px;padding:1px 6px">' + esc(tg) + '</span>'; }).join(' ');
+          return '<div class="rd-tr-step ' + esc(st.status) + '">' +
+            '<div style="min-width:0">' +
+              '<div style="font-size:12.5px;font-weight:700">Step ' + st.step + ' · ' + esc(st.title) + ' ' + tags + '</div>' +
+              '<div style="font-size:12px;color:#cbd5e1;margin-top:3px">' + esc(st.summary) + '</div>' +
+              (st.detail ? '<div class="wis-muted wis-mono" style="font-size:11px;margin-top:2px;word-break:break-all">' + esc(st.detail) + '</div>' : '') +
+            '</div>' +
+            (st.latency_ms ? '<span class="wis-muted wis-mono" style="font-size:11px;flex:none">' + st.latency_ms + 'ms</span>' : '') +
+          '</div>';
+        }).join('');
+        trOut.innerHTML =
+          '<div class="rd-sbx-banner" style="border-color:' + vCol + '">' +
+            '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+              '<div style="font-size:13px;font-weight:700">' + vIcon + ' ' + esc(r.verdict_msg) + '</div>' +
+              '<span class="wis-muted wis-mono" style="font-size:11px">总耗时 ' + r.duration_ms + 'ms</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="rd-tr-steps">' + stepsHtml + '</div>';
+      } catch (e) {
+        trOut.innerHTML = '<div class="rd-sbx-banner" style="border-color:rgba(248,113,113,.4)"><div style="font-size:12px;color:#fca5a5">❌ 链路追踪失败：' + esc(e.message) + '</div></div>';
+      } finally {
+        trBtn.disabled = false;
+        trBtn.textContent = '🔍 追踪链路';
+      }
+    }
+    if (trBtn) trBtn.onclick = function () { runTrafficTraceUI(); };
+    if (trInp) trInp.onkeydown = function (e) { if (e.key === 'Enter') runTrafficTraceUI(); };
+    root.querySelectorAll('[data-tr-quick]').forEach(function (btn) {
+      btn.onclick = function () { runTrafficTraceUI(btn.getAttribute('data-tr-quick')); };
+    });
+
     runAll();
   }
 

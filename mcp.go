@@ -44,24 +44,29 @@ type mcpToolDef struct {
 	Category    string         `json:"-"`
 }
 
-func generateMCPToken() string {
+func generateMCPToken() (string, error) {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
-		return "mam-mcp-fallback-token-change-me"
+		return "", fmt.Errorf("无法生成安全的 MCP 随机令牌: %w", err)
 	}
-	return "mam_" + hex.EncodeToString(b)
+	return "mam_" + hex.EncodeToString(b), nil
 }
 
 func loadMCPConfigLocked() MCPConfig {
 	cfg := MCPConfig{
 		Enabled:    true,
-		AllowWrite: true,
+		AllowWrite: false,
 	}
 	if b, err := os.ReadFile(mcpStateFile); err == nil {
 		_ = json.Unmarshal(b, &cfg)
 	}
 	if strings.TrimSpace(cfg.Token) == "" {
-		cfg.Token = generateMCPToken()
+		tok, err := generateMCPToken()
+		if err != nil {
+			cfg.Enabled = false
+			return cfg
+		}
+		cfg.Token = tok
 		_ = saveMCPConfigLocked(cfg)
 	}
 	return cfg
@@ -75,7 +80,7 @@ func saveMCPConfigLocked(cfg MCPConfig) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(mcpStateFile, append(b, '\n'), 0o600)
+	return atomicWriteFile(mcpStateFile, append(b, '\n'), 0o600)
 }
 
 func allMCPTools() []mcpToolDef {
@@ -139,6 +144,25 @@ func allMCPTools() []mcpToolDef {
 			Category:    "诊断查询",
 			Description: "列出局域网设备 IP、备注名、在线状态、活跃连接、累计流量与当前设备分流策略",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "mam_network_doctor",
+			Category:    "诊断查询",
+			Description: "执行一键全链路网络医生体检（8 项核心引擎/DNS/路由/分流/节点/证书检查），返回综合健康分与修复建议",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "mam_trace_traffic",
+			Category:    "诊断查询",
+			Description: "对指定域名或 IP 执行 5 步全链路流量追踪（设备策略 → MosDNS 解析 → 代理规则命中 → 节点链路 → HTTPS 连通性实测）",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"target"},
+				"properties": map[string]any{
+					"target":    map[string]any{"type": "string", "description": "要追踪的域名、URL 或 IP，如 www.youtube.com"},
+					"client_ip": map[string]any{"type": "string", "description": "可选：指定内网设备 IP 以模拟该设备的分组/专属策略"},
+				},
+			},
 		},
 		{
 			Name:        "mam_switch_node",
@@ -250,7 +274,13 @@ func handleMCPConfigAPI(w http.ResponseWriter, r *http.Request) {
 		cfg.AllowWrite = *req.AllowWrite
 	}
 	if req.Rotate {
-		cfg.Token = generateMCPToken()
+		tok, terr := generateMCPToken()
+		if terr != nil {
+			mcpMu.Unlock()
+			writeJSON(w, 500, map[string]any{"ok": false, "error": terr.Error()})
+			return
+		}
+		cfg.Token = tok
 	}
 	err := saveMCPConfigLocked(cfg)
 	mcpMu.Unlock()
@@ -519,6 +549,18 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 		}
 		sort.Slice(groups, func(i, j int) bool { return groups[i]["group"].(string) < groups[j]["group"].(string) })
 		return map[string]any{"groups": groups, "count": len(groups)}, false
+
+	case "mam_network_doctor":
+		return runNetworkDoctor(), false
+
+	case "mam_trace_traffic":
+		target := mcpArgString(args, "target")
+		clientIP := mcpArgString(args, "client_ip")
+		res, err := runTrafficTrace(target, clientIP)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return res, false
 
 	case "mam_query_dns_logs", "ldm_query_dns_logs":
 		m := getMosDNSMetrics()

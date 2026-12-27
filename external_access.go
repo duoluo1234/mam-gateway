@@ -739,6 +739,28 @@ func reconcileReverseProxyServers() {
 		httpPort := st.ProxyListener.HTTPPort
 		httpsPort := st.ProxyListener.HTTPSPort
 		redir := st.ProxyListener.RedirectHTTP && httpsPort > 0
+		var allowedRedirectDomains []string
+		for _, rp := range st.ReverseRules {
+			if rp.Enabled {
+				if d := strings.ToLower(strings.TrimSpace(rp.Domain)); d != "" {
+					allowedRedirectDomains = append(allowedRedirectDomains, d)
+				}
+			}
+		}
+		isAllowedRedirectHost := func(h string) bool {
+			if h == "" || strings.ContainsAny(h, "/\\@ \t\r\n") {
+				return false
+			}
+			for _, pat := range allowedRedirectDomains {
+				if pat == h {
+					return true
+				}
+				if strings.HasPrefix(pat, "*.") && strings.HasSuffix(h, pat[1:]) && len(h) > len(pat)-1 {
+					return true
+				}
+			}
+			return false
+		}
 		srv := &http.Server{
 			Addr:              fmt.Sprintf(":%d", httpPort),
 			ReadHeaderTimeout: 10 * time.Second,
@@ -746,13 +768,21 @@ func reconcileReverseProxyServers() {
 			MaxHeaderBytes:    64 << 10,
 			Handler: withProxyTimeouts(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if redir {
-					h := r.Host
-					if idx := strings.IndexByte(h, ':'); idx >= 0 {
-						h = h[:idx]
+					h := strings.ToLower(strings.TrimSpace(r.Host))
+					if hostOnly, _, err := net.SplitHostPort(h); err == nil {
+						h = hostOnly
 					}
-					target := fmt.Sprintf("https://%s:%d%s", h, httpsPort, r.URL.RequestURI())
+					if !isAllowedRedirectHost(h) {
+						http.Error(w, "unknown host", http.StatusBadRequest)
+						return
+					}
+					reqURI := r.URL.RequestURI()
+					if !strings.HasPrefix(reqURI, "/") || strings.HasPrefix(reqURI, "//") {
+						reqURI = "/"
+					}
+					target := fmt.Sprintf("https://%s:%d%s", h, httpsPort, reqURI)
 					if httpsPort == 443 {
-						target = fmt.Sprintf("https://%s%s", h, r.URL.RequestURI())
+						target = fmt.Sprintf("https://%s%s", h, reqURI)
 					}
 					http.Redirect(w, r, target, http.StatusMovedPermanently)
 					return
