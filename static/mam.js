@@ -426,6 +426,49 @@
       darkBtn.innerHTML = isDark ? ICONS.sun : ICONS.moon;
       darkBtn.title = isDark ? '切至浅色' : '切至深空黑';
     }
+    applyUpdateNavBadges(window.__MAM_UPDATES__);
+  }
+
+  function applyUpdateNavBadges(upd) {
+    upd = upd || {};
+    var mosUp = !!(upd.mosdns && upd.mosdns.has_update && upd.mosdns.latest);
+    var mihUp = !!(upd.mihomo && upd.mihomo.has_update && upd.mihomo.latest);
+    var sbUp = !!(upd.singbox && upd.singbox.has_update && upd.singbox.latest);
+    var pnlUp = !!(upd.panel && upd.panel.has_update && upd.panel.latest);
+    var coreCount = (mosUp ? 1 : 0) + (mihUp ? 1 : 0) + (sbUp ? 1 : 0);
+    var totalCount = coreCount + (pnlUp ? 1 : 0);
+    var tips = [];
+    if (mosUp) tips.push('MosDNS ' + upd.mosdns.latest);
+    if (mihUp) tips.push('Mihomo ' + upd.mihomo.latest);
+    if (sbUp) tips.push('sing-box ' + upd.singbox.latest);
+    if (pnlUp) tips.push('m@m Panel ' + upd.panel.latest);
+
+    function setBadge(el, text, tip) {
+      if (!el) return;
+      var old = el.querySelector('.wis-nav-up-dot');
+      if (!text) { if (old) old.remove(); return; }
+      if (!old) {
+        old = document.createElement('span');
+        old.className = 'wis-up-badge wis-nav-up-dot';
+        old.style.marginLeft = '6px';
+        el.appendChild(old);
+      }
+      old.textContent = text;
+      if (tip) old.title = '发现新版本：' + tip;
+    }
+
+    document.querySelectorAll('[data-wis-nav="settings"]').forEach(function (b) {
+      setBadge(b, totalCount > 0 ? ('↑ ' + totalCount) : '', tips.join(' / '));
+    });
+    var subbar = document.getElementById('wis-subbar');
+    if (subbar && curSection === 'settings') {
+      var coreTips = [];
+      if (mosUp) coreTips.push('MosDNS ' + upd.mosdns.latest);
+      if (mihUp) coreTips.push('Mihomo ' + upd.mihomo.latest);
+      if (sbUp) coreTips.push('sing-box ' + upd.singbox.latest);
+      setBadge(subbar.querySelector('[data-wis-tab="proxy"]'), coreCount > 0 ? ('↑ ' + coreCount) : '', coreTips.join(' / '));
+      setBadge(subbar.querySelector('[data-wis-tab="upgrade"]'), pnlUp ? ('↑ ' + upd.panel.latest) : '', pnlUp ? ('m@m Panel ' + upd.panel.latest) : '');
+    }
   }
 
   function mountShell() {
@@ -804,10 +847,12 @@
       if (dnsSt) dnsSt.textContent = okD ? 'DNS' : 'DNS 异常';
       if (dnsMeta) dnsMeta.textContent = 'mosdns' + (ldnsVer ? (' ' + ldnsVer) : '') + ldnsMemTxt;
 
-      // 顶栏三核版本更新提示徽标（MosDNS & 当前代理内核 Mihomo / sing-box）
+      // 顶栏全模块版本更新提示徽标（MosDNS / Mihomo / sing-box / m@m Panel，不漏备用内核）
       var upd = d.updates || {};
+      window.__MAM_UPDATES__ = upd;
       var mosUp = upd.mosdns || {};
-      var coreUp = activeCore === 'sing-box' ? (upd.singbox || {}) : (upd.mihomo || {});
+      var mihUp = upd.mihomo || {};
+      var sbUp = upd.singbox || {};
       var dnsUpBadge = document.getElementById('wis-dns-up');
       if (dnsUpBadge) {
         if (mosUp.has_update && mosUp.latest) {
@@ -820,10 +865,28 @@
       }
       var coreUpBadge = document.getElementById('wis-core-up');
       if (coreUpBadge) {
-        if (coreUp.has_update && coreUp.latest) {
+        var hasMih = !!(mihUp.has_update && mihUp.latest);
+        var hasSb = !!(sbUp.has_update && sbUp.latest);
+        if (hasMih && hasSb) {
           coreUpBadge.style.display = 'inline-flex';
-          coreUpBadge.textContent = '↑ ' + coreUp.latest;
-          coreUpBadge.title = '发现 ' + activeCore + ' 新版本 ' + coreUp.latest + '（当前 ' + (coreUp.current || ver) + '），点击前往升级';
+          coreUpBadge.textContent = '↑ 2核可更';
+          coreUpBadge.title = '发现双内核新版本：Mihomo ' + mihUp.latest + ' / sing-box ' + sbUp.latest + '，点击前往升级';
+        } else if (activeCore === 'sing-box' && hasSb) {
+          coreUpBadge.style.display = 'inline-flex';
+          coreUpBadge.textContent = '↑ ' + sbUp.latest;
+          coreUpBadge.title = '发现 sing-box 新版本 ' + sbUp.latest + '（当前 ' + (sbUp.current || ver) + '），点击前往升级';
+        } else if (activeCore !== 'sing-box' && hasMih) {
+          coreUpBadge.style.display = 'inline-flex';
+          coreUpBadge.textContent = '↑ ' + mihUp.latest;
+          coreUpBadge.title = '发现 Mihomo 新版本 ' + mihUp.latest + '（当前 ' + (mihUp.current || ver) + '），点击前往升级';
+        } else if (hasSb) {
+          coreUpBadge.style.display = 'inline-flex';
+          coreUpBadge.textContent = 'sing-box ↑ ' + sbUp.latest;
+          coreUpBadge.title = '备用内核 sing-box 发现新版本 ' + sbUp.latest + '（当前 ' + (sbUp.current || '') + '），点击前往升级';
+        } else if (hasMih) {
+          coreUpBadge.style.display = 'inline-flex';
+          coreUpBadge.textContent = 'mihomo ↑ ' + mihUp.latest;
+          coreUpBadge.title = '备用内核 Mihomo 发现新版本 ' + mihUp.latest + '（当前 ' + (mihUp.current || '') + '），点击前往升级';
         } else {
           coreUpBadge.style.display = 'none';
         }
@@ -856,6 +919,7 @@
           panelUpBtn.style.display = 'none';
         }
       }
+      applyUpdateNavBadges(upd);
 
       // 多色分段进度条（CPU & 内存）+ 每核心明细
       var cpuBar = document.getElementById('wis-side-cpu-bar');
@@ -4607,10 +4671,23 @@
     root.innerHTML = '<div class="wis-card">正在读取双内核与服务状态…</div>';
     try {
       var qStr = '?check=1' + (forceRefresh ? '&refresh=1' : '');
-      var res = await Promise.all([api('/overview'), api('/kernel/status' + qStr), api('/singbox/status' + qStr)]);
+      var res = await Promise.all([
+        api('/overview'),
+        api('/kernel/status' + qStr),
+        api('/singbox/status' + qStr),
+        api('/updates/check', forceRefresh ? { method: 'POST' } : undefined).catch(function () { return {}; })
+      ]);
       var ov = res[0] || {}, mk = (res[1] && res[1].kernel) || {}, sk = (res[2] && res[2].kernel) || {};
+      var updSum = (res[3] && res[3].updates) || window.__MAM_UPDATES__ || {};
+      var mosUpInfo = updSum.mosdns || {}, mihUpInfo = updSum.mihomo || {}, sbUpInfo = updSum.singbox || {};
       var bk = ov.backend || {};
       var activeCore = bk.active || 'mihomo';
+
+      function upBadgeHtml(u) {
+        if (!u || !u.latest) return '';
+        if (u.has_update) return '<span class="wis-up-badge" style="margin-left:6px">↑ 有新版 ' + esc(u.latest) + '</span>';
+        return '<span class="wis-pill" style="margin-left:6px">已是最新 (' + esc(u.latest) + ')</span>';
+      }
 
       function renderKernelMgrCard(cfg) {
         var k = cfg.k || {}, st = k.stable, al = k.alpha, rs = k.ref1nd_stable, ra = k.ref1nd_alpha;
@@ -4626,6 +4703,7 @@
             '<div class="wis-card-t">' + esc(cfg.title) +
               '<span class="wis-pill ' + (isCur ? 'ok' : '') + '">' + (isCur ? '当前运行内核' : '备用内核（零断流）') + '</span>' +
               '<span class="wis-pill acc wis-mono">' + esc(k.current_version || '未安装') + '</span>' +
+              upBadgeHtml(cfg.upInfo) +
               (k.cpu_isa ? '<span class="wis-pill" title="根据宿主机 /proc/cpuinfo 自动匹配指令集">' + esc(k.cpu_isa) + '</span>' : '') +
             '</div>' +
             '<div class="wis-row">' +
@@ -4645,9 +4723,10 @@
 
       root.innerHTML =
         '<div class="wis-card" style="margin-bottom:14px">' +
-          '<div class="wis-card-hd"><div class="wis-card-t">MosDNS v5 官方内核管理 <span class="wis-pill ok wis-mono" id="mosk-ver">检测中…</span></div>' +
+          '<div class="wis-card-hd"><div class="wis-card-t">MosDNS v5 官方内核管理 <span class="wis-pill ok wis-mono" id="mosk-ver">检测中…</span>' + upBadgeHtml(mosUpInfo) + '</div>' +
             '<div class="wis-row">' +
-              '<button type="button" class="wis-btn sm pri" id="mosk-upg">一键随官方升级 (GitHub Latest)</button>' +
+              '<button type="button" class="wis-btn sm" data-kcheck="1">检查更新</button>' +
+              '<button type="button" class="wis-btn sm pri" id="mosk-upg">' + (mosUpInfo.has_update && mosUpInfo.latest ? ('⚡ 一键升级至 ' + esc(mosUpInfo.latest)) : '一键随官方升级 (GitHub Latest)') + '</button>' +
               '<button type="button" class="wis-btn sm danger" id="mosk-rb" style="display:none">回滚旧版</button>' +
             '</div>' +
           '</div>' +
@@ -4683,14 +4762,14 @@
           '</div>' +
         '</div>' +
         renderKernelMgrCard({
-          id: 'mihomo', prefix: 'mk', apiBase: '/kernel', k: mk,
+          id: 'mihomo', prefix: 'mk', apiBase: '/kernel', k: mk, upInfo: mihUpInfo,
           title: 'Mihomo 内核更新（自动匹配 CPU 指令集）',
           desc: '5 步安全校验：验证可执行 → 校验现网配置 → 备份旧核 → 替换（备用内核静默零断流）→ 探活失败自动回滚。',
           alphaTitle: '官方预览版 (Alpha)', alphaBtn: '切换 Alpha 版',
           urlPh: '自定义 Mihomo 内核直链 URL（.gz 或裸二进制）'
         }) +
         renderKernelMgrCard({
-          id: 'sing-box', prefix: 'sk', apiBase: '/singbox', k: sk,
+          id: 'sing-box', prefix: 'sk', apiBase: '/singbox', k: sk, upInfo: sbUpInfo,
           title: 'sing-box 内核更新（官方 + reF1nd 增强版）',
           desc: '5 步安全校验：验证 version → sing-box check 脱机校验 → 备份旧核 → 替换（备用内核静默零断流）→ 探活失败自动回滚。',
           alphaTitle: '官方测试版 (Pre-release)', alphaBtn: '切换测试版',
