@@ -454,7 +454,7 @@
     aside.innerHTML =
       '<div class="wis-brand">' +
         '<div class="wis-logo" style="font-size:11px;letter-spacing:-0.4px">m@m</div>' +
-        '<div class="wis-brand-text"><div class="wis-brand-name">' + esc(prefs.brandName) + '</div><div class="wis-brand-sub">MosDNS · 双核网关</div></div>' +
+        '<div class="wis-brand-text"><div class="wis-brand-name">' + esc(prefs.brandName) + '</div><div class="wis-brand-sub">MosDNS · 双核网关 <span class="wis-mono wis-panel-ver" id="wis-side-ver" title="当前面板版本（点击检查更新）" style="cursor:pointer;margin-left:4px;padding:1px 5px;border-radius:5px;background:rgba(99,102,241,.16);color:var(--w-acc);font-size:10px;font-weight:700"></span></div></div>' +
         '<button type="button" class="wis-side-close" id="wis-side-close" title="收起侧栏" aria-label="收起侧栏">✕</button>' +
       '</div>' +
       '<nav class="wis-nav" aria-label="主导航">' + navHtml + '</nav>' +
@@ -486,7 +486,7 @@
       '<div class="wis-inner" id="wis-inner">' +
         '<header class="wis-topbar">' +
           '<div class="wis-top-l">' +
-            '<div class="wis-top-brand"><div class="wis-logo" style="width:28px;height:28px;font-size:10px;letter-spacing:-0.4px">m@m</div><span class="wis-brand-name" style="font-size:14.5px">' + esc(prefs.brandName) + '</span></div>' +
+            '<div class="wis-top-brand"><div class="wis-logo" style="width:28px;height:28px;font-size:10px;letter-spacing:-0.4px">m@m</div><span class="wis-brand-name" style="font-size:14.5px">' + esc(prefs.brandName) + '</span><span class="wis-mono wis-panel-ver" id="wis-top-ver" title="当前面板版本（点击检查更新）" style="cursor:pointer;margin-left:6px;padding:1px 6px;border-radius:6px;background:rgba(99,102,241,.15);color:var(--w-acc);font-size:10.5px;font-weight:700"></span></div>' +
             '<button type="button" class="wis-ico-btn wis-collapse-btn" id="wis-collapse-btn" title="折叠/展开侧栏">' + ICONS.sidebar + '</button>' +
             '<h1 class="wis-page-h" id="wis-page-title">概览</h1>' +
             '<button type="button" class="wis-search-btn wis-global-search-btn" id="wis-cmd-btn" title="全局搜索：页面 / 规则 / 节点 / 设备 / 查域名 (⌘K 或 /)">' +
@@ -824,6 +824,17 @@
         }
       }
 
+      var pVer = d.panel_version || (upd.panel && upd.panel.current) || '';
+      if (pVer) {
+        document.querySelectorAll('.wis-panel-ver').forEach(function (el) {
+          el.textContent = pVer;
+          el.style.display = 'inline-block';
+          if (!el._bound) {
+            el._bound = true;
+            el.onclick = function (e) { e.stopPropagation(); navigate('settings/upgrade'); };
+          }
+        });
+      }
       var panelUpBtn = document.getElementById('wis-panel-up');
       var panelUpTxt = document.getElementById('wis-panel-up-txt');
       var pUp = upd.panel || {};
