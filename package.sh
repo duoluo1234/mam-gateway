@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
 ARCH="${ARCH:-amd64}"
-VER="${VER:-v1.2.0}"
+VER="${VER:-v1.2.1}"
 OUT_DIR="$ROOT/dist"
 PKG_NAME="mam-gateway-${VER}-linux-${ARCH}"
 STAGE="$OUT_DIR/${PKG_NAME}"
@@ -32,6 +32,11 @@ for bin in mosdns mihomo sing-box; do
 done
 chmod +x "$STAGE/bin/"*
 cp -p rules/*.txt "$STAGE/rules/"
+if [[ -s rules/geoip.metadb ]]; then
+  cp -p rules/geoip.metadb "$STAGE/rules/geoip.metadb"
+else
+  curl -fsSL --retry 2 "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb" -o "$STAGE/rules/geoip.metadb" || true
+fi
 cp -p docker/mihomo-default.yaml "$STAGE/docker/mihomo-default.yaml"
 cp -p docker/Dockerfile docker/docker-compose.yml docker/entrypoint.sh docker/systemctl docker/journalctl "$STAGE/docker/"
 cp -p LICENSE README.md "$STAGE/" 2>/dev/null || true
@@ -91,6 +96,8 @@ for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_
   [[ -s "/etc/mosdns/rules/$f" ]] || [[ ! -f "$DIR/rules/$f" ]] || cp -p "$DIR/rules/$f" "/etc/mosdns/rules/$f"
 done
 [[ -f /etc/mihomo/config.yaml ]] || cp -p "$DIR/docker/mihomo-default.yaml" /etc/mihomo/config.yaml
+[[ -s /etc/mihomo/geoip.metadb ]] || [[ ! -f "$DIR/rules/geoip.metadb" ]] || cp -p "$DIR/rules/geoip.metadb" /etc/mihomo/geoip.metadb
+chown -R root:root /etc/mihomo /etc/mosdns 2>/dev/null || true
 chmod 600 /etc/mihomo/config.yaml 2>/dev/null || true
 
 if [[ ! -f /etc/mosdns/config.yaml ]]; then

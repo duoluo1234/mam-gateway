@@ -654,7 +654,8 @@ func addProviderToConfig(cfgText, name, subURL string, interval int, mountRegion
 	if interval < 60 {
 		interval = 3600
 	}
-	idx := strings.Index(cfgText, "\nproxy-groups:")
+	out := strings.Replace(cfgText, "\nproxy-providers: {}", "\nproxy-providers:", 1)
+	idx := strings.Index(out, "\nproxy-groups:")
 	if idx < 0 {
 		return "", fmt.Errorf("proxy-groups section not found")
 	}
@@ -662,7 +663,10 @@ func addProviderToConfig(cfgText, name, subURL string, interval int, mountRegion
 		"  %s:\n    type: http\n    url: \"%s\"\n    path: ./providers/%s.yaml\n    interval: %d\n    health-check:\n      enable: true\n      url: http://cp.cloudflare.com/generate_204\n      interval: 300\n",
 		name, strings.TrimSpace(subURL), name, interval,
 	)
-	out := cfgText[:idx] + "\n" + strings.TrimRight(block, "\n") + cfgText[idx:]
+	if !strings.Contains(out[:idx], "\nproxy-providers:") && !strings.HasPrefix(out, "proxy-providers:") {
+		block = "\nproxy-providers:\n" + block
+	}
+	out = out[:idx] + "\n" + strings.TrimRight(block, "\n") + out[idx:]
 	if mountRegions {
 		out = updateRegionUseList(out, name, true, "")
 	}
@@ -715,7 +719,8 @@ func deleteProviderFromConfig(cfgText, name string) (string, error) {
 
 func updateRegionUseList(cfgText, name string, add bool, fallback string) string {
 	re := regexp.MustCompile(`(?m)^(\s+use:\s*\[)([^\]]*)(\])`)
-	return re.ReplaceAllStringFunc(cfgText, func(match string) string {
+	if re.MatchString(cfgText) {
+		return re.ReplaceAllStringFunc(cfgText, func(match string) string {
 		sub := re.FindStringSubmatch(match)
 		if len(sub) != 4 {
 			return match
@@ -743,6 +748,13 @@ func updateRegionUseList(cfgText, name string, add bool, fallback string) string
 		}
 		return sub[1] + strings.Join(items, ", ") + sub[3]
 	})
+	}
+	if !add {
+		return cfgText
+	}
+	// Fallback for fresh configs whose proxy-groups do not yet have a `use: [...]` line
+	reGrp := regexp.MustCompile(`(?m)^(\s+- name:\s*"?(?:🚀 默认代理|🇯🇵 日本节点|🇭🇰 香港节点|🇸🇬 新加坡节点|🇹🇼 台湾节点|🇺🇸 美国节点)"?\n\s+type:\s*\S+\n)`)
+	return reGrp.ReplaceAllString(cfgText, "${1}    use: ["+name+"]\n")
 }
 
 // --- HTTP Handlers ---

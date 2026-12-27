@@ -74,6 +74,10 @@ jobs:
           cp /tmp/dl/sing-box-*/sing-box "cores/linux-${ARCH}/sing-box"
           chmod +x "cores/linux-${ARCH}/sing-box"
 
+          # 4. MetaCubeX geoip.metadb (prevents cold-start download deadlock on CN direct networks)
+          curl -fsSL --retry 3 "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb" -o "rules/geoip.metadb"
+          ls -lh "rules/geoip.metadb"
+
       - name: Build & Package offline tarball
         env:
           ARCH: ${{ matrix.arch }}

@@ -391,49 +391,90 @@ func fetchOpenWrtLeases(cfg RouterAdapterConfig) ([]RouterLeaseEntry, error) {
 	return out, nil
 }
 
-// --- 3. 爱快 iKuai v3/v4 HTTP API Adapter ---
+// --- 3. 爱快 iKuai v3/v4 HTTP/HTTPS API Adapter ---
 
-func ikuaiLogin(cfg RouterAdapterConfig) (*http.Client, string, error) {
-	base := normalizeBaseURL(cfg.BaseURL)
+func ikuaiBaseURL(cfg RouterAdapterConfig) string {
+	return normalizeBaseURL(cfg.BaseURL)
+}
+
+func ikuaiHTTPClient(cfg RouterAdapterConfig, timeout time.Duration) *http.Client {
+	// 爱快 4.0 默认 HTTP 302 跳转自签 HTTPS，内网对接默认允许自签证书且禁止重定向把 POST 变 GET
+	cli := newAdapterHTTPClient(true, timeout)
+	cli.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return cli
+}
+
+func ikuaiLogin(cfg RouterAdapterConfig) (*http.Client, string, string, error) {
+	base := ikuaiBaseURL(cfg)
 	if base == "" {
-		return nil, "", fmt.Errorf("请填写爱快路由器地址")
+		return nil, "", "", fmt.Errorf("请填写爱快路由器地址")
 	}
 	sum := md5.Sum([]byte(cfg.Password))
 	md5Pass := hex.EncodeToString(sum[:])
 	passSalt := base64.StdEncoding.EncodeToString([]byte("salt_11" + cfg.Password))
 	payload := map[string]any{
-		"username":        cfg.Username,
-		"passwd":          md5Pass,
-		"pass":            passSalt,
+		"username":          cfg.Username,
+		"passwd":            md5Pass,
+		"pass":              passSalt,
 		"remember_password": "",
 	}
 	b, _ := json.Marshal(payload)
-	cli := newAdapterHTTPClient(cfg.SkipTLSVerify, 6*time.Second)
+	cli := ikuaiHTTPClient(cfg, 6*time.Second)
+
 	resp, err := cli.Post(base+"/Action/login", "application/json", bytes.NewReader(b))
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
+	}
+	// 爱快 4.0 默认 HTTP -> HTTPS 301/302/307/308 重定向，自动切换 HTTPS 重新 POST
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		loc := resp.Header.Get("Location")
+		_ = resp.Body.Close()
+		if strings.HasPrefix(loc, "https://") {
+			if idx := strings.Index(loc, "/Action/"); idx > 0 {
+				base = loc[:idx]
+			} else {
+				base = strings.Replace(base, "http://", "https://", 1)
+			}
+		} else if strings.HasPrefix(base, "http://") {
+			base = strings.Replace(base, "http://", "https://", 1)
+		}
+		resp, err = cli.Post(base+"/Action/login", "application/json", bytes.NewReader(b))
+		if err != nil {
+			return nil, "", "", err
+		}
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 	var j struct {
-		Result int    `json:"Result"`
-		ErrMsg string `json:"ErrMsg"`
+		Result  int    `json:"Result"`
+		ErrMsg  string `json:"ErrMsg"`
+		Code    *int   `json:"code"`
+		Message string `json:"message"`
 	}
-	if json.Unmarshal(raw, &j) == nil && j.Result != 10000 {
-		return nil, "", fmt.Errorf("爱快登录失败(%d): %s", j.Result, j.ErrMsg)
+	if json.Unmarshal(raw, &j) == nil {
+		ok4 := j.Code != nil && *j.Code == 0
+		ok3 := j.Result == 10000
+		if !ok4 && !ok3 {
+			msg := j.ErrMsg
+			if msg == "" {
+				msg = j.Message
+			}
+			return nil, "", "", fmt.Errorf("爱快登录失败(%d): %s", j.Result, msg)
+		}
 	}
 	var cookies []string
 	for _, ck := range resp.Cookies() {
 		cookies = append(cookies, ck.Name+"="+ck.Value)
 	}
 	if len(cookies) == 0 {
-		return nil, "", fmt.Errorf("爱快登录未返回会话 Cookie")
+		return nil, "", "", fmt.Errorf("爱快登录未返回会话 Cookie")
 	}
-	return cli, strings.Join(cookies, "; "), nil
+	return cli, base, strings.Join(cookies, "; "), nil
 }
 
-func ikuaiCall(cfg RouterAdapterConfig, cli *http.Client, cookieHeader, funcName, action string, param map[string]any) ([]byte, error) {
-	base := normalizeBaseURL(cfg.BaseURL)
+func ikuaiCall(base string, cli *http.Client, cookieHeader, funcName, action string, param map[string]any) ([]byte, error) {
 	if param == nil {
 		param = map[string]any{}
 	}
@@ -457,12 +498,36 @@ func ikuaiCall(cfg RouterAdapterConfig, cli *http.Client, cookieHeader, funcName
 	return io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 }
 
+func ikuaiRespOK(raw []byte) (bool, string) {
+	var r struct {
+		Result  int    `json:"Result"`
+		ErrMsg  string `json:"ErrMsg"`
+		Code    *int   `json:"code"`
+		Message string `json:"message"`
+		Errors  string `json:"errors"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		return false, "invalid json"
+	}
+	if (r.Code != nil && *r.Code == 0) || r.Result == 30000 {
+		return true, ""
+	}
+	msg := r.Errors
+	if msg == "" {
+		msg = r.Message
+	}
+	if msg == "" {
+		msg = r.ErrMsg
+	}
+	return false, msg
+}
+
 func testIKuaiConnection(cfg RouterAdapterConfig) (string, error) {
-	cli, ck, err := ikuaiLogin(cfg)
+	cli, base, ck, err := ikuaiLogin(cfg)
 	if err != nil {
 		return "", err
 	}
-	raw, err := ikuaiCall(cfg, cli, ck, "sysstat", "show", map[string]any{"TYPE": "verinfo"})
+	raw, err := ikuaiCall(base, cli, ck, "sysstat", "show", map[string]any{"TYPE": "verinfo"})
 	if err == nil {
 		var j struct {
 			Data struct {
@@ -471,38 +536,58 @@ func testIKuaiConnection(cfg RouterAdapterConfig) (string, error) {
 					Arch      string `json:"arch"`
 				} `json:"verinfo"`
 			} `json:"Data"`
+			Results struct {
+				VerInfo struct {
+					VerString string `json:"verstring"`
+					Arch      string `json:"arch"`
+				} `json:"verinfo"`
+			} `json:"results"`
 		}
-		if json.Unmarshal(raw, &j) == nil && j.Data.VerInfo.VerString != "" {
-			return fmt.Sprintf("爱快 iKuai %s (%s) · API 会话正常", j.Data.VerInfo.VerString, j.Data.VerInfo.Arch), nil
+		if json.Unmarshal(raw, &j) == nil {
+			vs, arch := j.Results.VerInfo.VerString, j.Results.VerInfo.Arch
+			if vs == "" {
+				vs, arch = j.Data.VerInfo.VerString, j.Data.VerInfo.Arch
+			}
+			if vs != "" {
+				return fmt.Sprintf("爱快 iKuai %s (%s) · API 会话正常", vs, arch), nil
+			}
 		}
 	}
 	return "爱快 iKuai 登录与 API 会话验证通过", nil
 }
 
 func fetchIKuaiLeases(cfg RouterAdapterConfig) ([]RouterLeaseEntry, error) {
-	cli, ck, err := ikuaiLogin(cfg)
+	cli, base, ck, err := ikuaiLogin(cfg)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := ikuaiCall(cfg, cli, ck, "dhcp_lease", "show", map[string]any{"TYPE": "data", "limit": "0,500"})
+	raw, err := ikuaiCall(base, cli, ck, "dhcp_lease", "show", map[string]any{"TYPE": "data", "limit": "0,500"})
 	if err != nil {
 		return nil, err
+	}
+	type ikLease struct {
+		IPAddr   string `json:"ip_addr"`
+		MAC      string `json:"mac"`
+		Hostname string `json:"hostname"`
+		Comment  string `json:"comment"`
 	}
 	var j struct {
 		Data struct {
-			Data []struct {
-				IPAddr   string `json:"ip_addr"`
-				MAC      string `json:"mac"`
-				Hostname string `json:"hostname"`
-				Comment  string `json:"comment"`
-			} `json:"data"`
+			Data []ikLease `json:"data"`
 		} `json:"Data"`
+		Results struct {
+			Data []ikLease `json:"data"`
+		} `json:"results"`
 	}
 	if err := json.Unmarshal(raw, &j); err != nil {
 		return nil, err
 	}
+	rows := j.Results.Data
+	if len(rows) == 0 {
+		rows = j.Data.Data
+	}
 	var out []RouterLeaseEntry
-	for _, d := range j.Data.Data {
+	for _, d := range rows {
 		out = append(out, RouterLeaseEntry{
 			MAC:      strings.ToUpper(strings.TrimSpace(d.MAC)),
 			IP:       strings.TrimSpace(d.IPAddr),
@@ -700,8 +785,8 @@ func generateRouterIntegrationScript(cfg RouterAdapterConfig) (title string, scr
 			sb.WriteString("uci -q del dhcp.lan.dhcp_option || true\n")
 			fmt.Fprintf(&sb, "uci add_list dhcp.lan.dhcp_option='6,%s'\nuci commit dhcp\n/etc/init.d/dnsmasq reload\n\n", gw)
 		}
-		sb.WriteString("# 2. 清理旧 m@m 静态路由并写入 Fake-IP + 选定纯 IP 段牵引路由\n")
-		sb.WriteString("while uci -q delete network.@route[-1]; do :; done 2>/dev/null || true\n")
+		sb.WriteString("# 2. 清理旧 m@m 静态路由（不影响用户自有路由）并写入 Fake-IP + 选定纯 IP 段牵引路由\n")
+		sb.WriteString("for s in $(uci show network | sed -n 's/^network\\.\\(mam_rt_[0-9]*\\)=route/\\1/p'); do uci -q delete \"network.$s\"; done\n")
 		for i, cidr := range cidrs {
 			fmt.Fprintf(&sb, "uci set network.mam_rt_%d=route\nuci set network.mam_rt_%d.interface='lan'\nuci set network.mam_rt_%d.target='%s'\nuci set network.mam_rt_%d.gateway='%s'\n",
 				i, i, i, cidr, i, gw)
@@ -963,15 +1048,37 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 			})
 
 		case "ikuai":
-			cli, ck, err := ikuaiLogin(cfg)
+			cli, base, ck, err := ikuaiLogin(cfg)
 			if err != nil {
 				writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
 				return
 			}
 			added := 0
+			skipped := 0
 			iface := cfg.LANInterface
-			if iface == "" || iface == "bridge-lan" {
+			if iface == "" || iface == "bridge-lan" || iface == "br-lan" {
 				iface = "lan1"
+			}
+			// Read existing static routes to stay idempotent
+			existDst := map[string]bool{}
+			if sraw, serr := ikuaiCall(base, cli, ck, "static_rt", "show", map[string]any{"TYPE": "data", "limit": "0,500"}); serr == nil {
+				type rtRow struct {
+					DstAddr string `json:"dst_addr"`
+					Netmask string `json:"netmask"`
+				}
+				var sr struct {
+					Data    struct{ Data []rtRow `json:"data"` } `json:"Data"`
+					Results struct{ Data []rtRow `json:"data"` } `json:"results"`
+				}
+				if json.Unmarshal(sraw, &sr) == nil {
+					rows := sr.Results.Data
+					if len(rows) == 0 {
+						rows = sr.Data.Data
+					}
+					for _, r0 := range rows {
+						existDst[r0.DstAddr+"/"+r0.Netmask] = true
+					}
+				}
 			}
 			for _, cidr := range cidrs {
 				ip, ipNet, perr := net.ParseCIDR(cidr)
@@ -982,9 +1089,15 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 				if mask == nil {
 					continue
 				}
-				_, cerr := ikuaiCall(cfg, cli, ck, "static_rt", "add", map[string]any{
+				if existDst[ip.String()+"/"+mask.String()] {
+					skipped++
+					continue
+				}
+				respRaw, cerr := ikuaiCall(base, cli, ck, "static_rt", "add", map[string]any{
 					"enabled":   "yes",
+					"ip_type":   4,
 					"interface": iface,
+					"tagname":   iface,
 					"dst_addr":  ip.String(),
 					"netmask":   mask.String(),
 					"gateway":   gw,
@@ -992,13 +1105,16 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 					"comment":   "m@m自动对接-" + cidr,
 				})
 				if cerr == nil {
-					added++
+					if ok, _ := ikuaiRespOK(respRaw); ok {
+						added++
+					}
 				}
 			}
 			writeJSON(w, 200, map[string]any{
 				"ok":      true,
 				"added":   added,
-				"message": fmt.Sprintf("已向爱快 iKuai 自动下发 %d 条极简分流静态路由", added),
+				"skipped": skipped,
+				"message": fmt.Sprintf("已向爱快 iKuai 幂等写入 %d 条极简分流静态路由（已存在跳过 %d 条）", added, skipped),
 			})
 
 		default:
@@ -1392,6 +1508,7 @@ func syncOpenWrtDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarge
 				"name":    secName + "_" + t.Group,
 				"src":     "lan",
 				"dest":    "wan",
+				"proto":   "all",
 				"src_mac": mac,
 				"target":  "REJECT",
 			},
@@ -1399,34 +1516,45 @@ func syncOpenWrtDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarge
 		changed = true
 	}
 	if changed {
-		_, _ = openwrtUbusCall(cfg, tok, "uci", "commit", map[string]any{"config": "firewall"})
-		_, _ = openwrtUbusCall(cfg, tok, "file", "exec", map[string]any{"command": "/etc/init.d/firewall", "params": []string{"reload"}})
+		if _, err := openwrtUbusCall(cfg, tok, "uci", "commit", map[string]any{"config": "firewall"}); err != nil {
+			return err
+		}
+		// OpenWrt 24.10 标准 ACL 允许 rc.init / uci.apply，默认禁止 file.exec
+		if _, rerr := openwrtUbusCall(cfg, tok, "rc", "init", map[string]any{"name": "firewall", "action": "reload"}); rerr != nil {
+			if _, aerr := openwrtUbusCall(cfg, tok, "uci", "apply", map[string]any{"rollback": false}); aerr != nil {
+				_, _ = openwrtUbusCall(cfg, tok, "file", "exec", map[string]any{"command": "/etc/init.d/firewall", "params": []string{"reload"}})
+			}
+		}
 	}
 	return nil
 }
 
 func syncIKuaiDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarget) error {
-	cli, ck, err := ikuaiLogin(cfg)
+	cli, base, ck, err := ikuaiLogin(cfg)
 	if err != nil {
 		return err
 	}
-	raw, err := ikuaiCall(cfg, cli, ck, "acl_mac", "show", map[string]any{"TYPE": "data", "limit": "0,500"})
+	raw, err := ikuaiCall(base, cli, ck, "acl_mac", "show", map[string]any{"TYPE": "data", "limit": "0,500"})
 	if err != nil {
 		return err
+	}
+	type aclRow struct {
+		ID      int    `json:"id"`
+		MAC     string `json:"mac"`
+		Comment string `json:"comment"`
 	}
 	var resp struct {
-		Data struct {
-			Data []struct {
-				ID      int    `json:"id"`
-				MAC     string `json:"mac"`
-				Comment string `json:"comment"`
-			} `json:"data"`
-		} `json:"data"`
+		Data    struct{ Data []aclRow `json:"data"` } `json:"Data"`
+		Results struct{ Data []aclRow `json:"data"` } `json:"results"`
 	}
 	_ = json.Unmarshal(raw, &resp)
+	rows := resp.Results.Data
+	if len(rows) == 0 {
+		rows = resp.Data.Data
+	}
 
 	existing := map[string]int{} // mac -> id
-	for _, r := range resp.Data.Data {
+	for _, r := range rows {
 		if strings.HasPrefix(r.Comment, "mam-dg:") {
 			existing[normalizeMAC(r.MAC)] = r.ID
 		}
@@ -1445,17 +1573,28 @@ func syncIKuaiDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarget)
 		}
 	}
 	if len(delIDs) > 0 {
-		_, _ = ikuaiCall(cfg, cli, ck, "acl_mac", "del", map[string]any{"id": strings.Join(delIDs, ",")})
+		_, _ = ikuaiCall(base, cli, ck, "acl_mac", "del", map[string]any{"id": strings.Join(delIDs, ",")})
+	}
+	iface := cfg.LANInterface
+	if iface == "" || iface == "bridge-lan" || iface == "br-lan" {
+		iface = "lan1"
 	}
 	for mac, t := range want {
 		if _, ok := existing[mac]; ok {
 			continue
 		}
-		_, _ = ikuaiCall(cfg, cli, ck, "acl_mac", "add", map[string]any{
+		respRaw, aerr := ikuaiCall(base, cli, ck, "acl_mac", "add", map[string]any{
 			"enabled": "yes",
+			"tagname": iface,
 			"mac":     mac,
 			"comment": "mam-dg:" + t.Name,
 		})
+		if aerr != nil {
+			return aerr
+		}
+		if ok, msg := ikuaiRespOK(respRaw); !ok {
+			return fmt.Errorf("爱快 acl_mac 写入失败: %s", msg)
+		}
 	}
 	return nil
 }
@@ -1571,7 +1710,7 @@ func fetchRouterPortMappings(cfg RouterAdapterConfig) ([]RouterPortMapping, erro
 			Values map[string]map[string]any `json:"values"`
 		}
 		_ = json.Unmarshal(res, &fw)
-		var out []RouterPortMapping
+		out := []RouterPortMapping{}
 		for sec, v := range fw.Values {
 			if v[".type"] != "redirect" {
 				continue
@@ -1607,31 +1746,35 @@ func fetchRouterPortMappings(cfg RouterAdapterConfig) ([]RouterPortMapping, erro
 		return out, nil
 
 	case "ikuai":
-		cli, ck, err := ikuaiLogin(cfg)
+		cli, base, ck, err := ikuaiLogin(cfg)
 		if err != nil {
 			return nil, err
 		}
-		raw, err := ikuaiCall(cfg, cli, ck, "dnat", "show", map[string]any{"TYPE": "data", "limit": "0,500"})
+		raw, err := ikuaiCall(base, cli, ck, "dnat", "show", map[string]any{"TYPE": "data", "limit": "0,500"})
 		if err != nil {
 			return nil, err
+		}
+		type dnatRow struct {
+			ID        int    `json:"id"`
+			Enabled   string `json:"enabled"`
+			Protocol  string `json:"protocol"`
+			WanPort   string `json:"wan_port"`
+			LanAddr   string `json:"lan_addr"`
+			LanPort   string `json:"lan_port"`
+			Interface string `json:"interface"`
+			Comment   string `json:"comment"`
 		}
 		var resp struct {
-			Data struct {
-				Data []struct {
-					ID        int    `json:"id"`
-					Enabled   string `json:"enabled"`
-					Protocol  string `json:"protocol"`
-					WanPort   string `json:"wan_port"`
-					LanAddr   string `json:"lan_addr"`
-					LanPort   string `json:"lan_port"`
-					Interface string `json:"interface"`
-					Comment   string `json:"comment"`
-				} `json:"data"`
-			} `json:"data"`
+			Data    struct{ Data []dnatRow `json:"data"` } `json:"Data"`
+			Results struct{ Data []dnatRow `json:"data"` } `json:"results"`
 		}
 		_ = json.Unmarshal(raw, &resp)
-		var out []RouterPortMapping
-		for _, r := range resp.Data.Data {
+		rows := resp.Results.Data
+		if len(rows) == 0 {
+			rows = resp.Data.Data
+		}
+		out := []RouterPortMapping{}
+		for _, r := range rows {
 			out = append(out, RouterPortMapping{
 				ID:         fmt.Sprintf("%d", r.ID),
 				Source:     "ikuai",

@@ -167,6 +167,12 @@ func ensureFileProviderInConfig(cfgText, provName, relPath string, present bool)
 			"  %s:\n    type: file\n    path: %s\n    health-check:\n      enable: true\n      url: http://cp.cloudflare.com/generate_204\n      interval: 300\n",
 			provName, relPath,
 		)
+		// Ensure top-level proxy-providers: header exists (fresh installs may have none or `proxy-providers: {}`)
+		out = strings.Replace(out, "\nproxy-providers: {}", "\nproxy-providers:", 1)
+		if !strings.Contains(out[:idx], "\nproxy-providers:") && !strings.HasPrefix(out, "proxy-providers:") {
+			block = "\nproxy-providers:\n" + block
+		}
+		idx = strings.Index(out, "\nproxy-groups:")
 		out = out[:idx] + "\n" + strings.TrimRight(block, "\n") + out[idx:]
 		out = updateRegionUseList(out, provName, true, "")
 	} else if !present && hasBlock {
