@@ -1053,6 +1053,10 @@ func handleMosDNSConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	if cfg.Mode != "fakeip" {
+		ensureMihomoOverrideDestination()
+	}
+	_ = syncQUICBlockToProxyConfig(isProxyQUICBlockConfigured(), cfg.Mode)
 	writeJSON(w, 200, map[string]any{
 		"ok":      true,
 		"config":  cfg,

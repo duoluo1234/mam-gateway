@@ -468,7 +468,11 @@ func handleMosDNSLearnSync(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-const quicBlockStateFile = "/etc/mam/quic-block.json"
+const (
+	quicBlockStateFile = "/etc/mam/quic-block.json"
+	quicBlockBeginMark = "  # BEGIN MAM-QUIC-BLOCK"
+	quicBlockEndMark   = "  # END MAM-QUIC-BLOCK"
+)
 
 func isProxyQUICBlockConfigured() bool {
 	b, err := os.ReadFile(quicBlockStateFile)
@@ -488,6 +492,51 @@ func isProxyQUICBlockActiveInKernel() bool {
 	return exec.Command("iptables", "-C", "FORWARD", "-d", "198.18.0.0/15", "-p", "udp", "--dport", "443", "-j", "REJECT", "--reject-with", "icmp-port-unreachable").Run() == nil
 }
 
+// syncQUICBlockToProxyConfig keeps Mihomo/sing-box Real-IP QUIC (UDP/443 non-CN) REJECT rule in sync.
+// In Fake-IP mode, kernel iptables handles 198.18.0.0/15 UDP/443 with zero proxy reload.
+func syncQUICBlockToProxyConfig(enable bool, dnsMode string) error {
+	rawBytes, err := os.ReadFile(*mihomoCfgPath)
+	if err != nil {
+		return nil
+	}
+	cfgText := string(rawBytes)
+	// Strip existing managed block
+	if bIdx := strings.Index(cfgText, quicBlockBeginMark); bIdx >= 0 {
+		if eIdx := strings.Index(cfgText[bIdx:], quicBlockEndMark); eIdx >= 0 {
+			endPos := bIdx + eIdx + len(quicBlockEndMark)
+			if endPos < len(cfgText) && cfgText[endPos] == '\n' {
+				endPos++
+			}
+			cfgText = cfgText[:bIdx] + cfgText[endPos:]
+		}
+	}
+	wantRule := enable && dnsMode != "" && dnsMode != "fakeip"
+	if wantRule {
+		block := quicBlockBeginMark + "\n  - AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((GEOIP,CN)))),REJECT\n" + quicBlockEndMark + "\n"
+		if idx := strings.Index(cfgText, "\nrules:\n"); idx >= 0 {
+			ins := idx + len("\nrules:\n")
+			cfgText = cfgText[:ins] + block + cfgText[ins:]
+		}
+	}
+	if cfgText == string(rawBytes) {
+		return nil
+	}
+	return applyConfigWithRollbackOpts(cfgText, false)
+}
+
+func ensureMihomoOverrideDestination() {
+	rawBytes, err := os.ReadFile(*mihomoCfgPath)
+	if err != nil {
+		return
+	}
+	s := string(rawBytes)
+	if !strings.Contains(s, "override-destination: false") {
+		return
+	}
+	updated := strings.ReplaceAll(s, "override-destination: false", "override-destination: true")
+	_ = applyConfigWithRollbackOpts(updated, false)
+}
+
 func applyProxyQUICBlock(enable bool) error {
 	_ = os.MkdirAll("/etc/mam", 0o755)
 	b, _ := json.MarshalIndent(map[string]any{"enabled": enable, "updated_at": time.Now().Unix()}, "", "  ")
@@ -499,13 +548,18 @@ func applyProxyQUICBlock(enable bool) error {
 				return fmt.Errorf("插入 iptables QUIC 屏蔽规则失败: %v (%s)", err, strings.TrimSpace(string(out)))
 			}
 		}
-		return nil
-	}
-	// 关闭时循环删除全部匹配规则，不重载任何代理内核、零断流
-	for i := 0; i < 8; i++ {
-		if exec.Command("iptables", "-D", "FORWARD", "-d", "198.18.0.0/15", "-p", "udp", "--dport", "443", "-j", "REJECT", "--reject-with", "icmp-port-unreachable").Run() != nil {
-			break
+	} else {
+		// 关闭时循环删除全部匹配规则
+		for i := 0; i < 8; i++ {
+			if exec.Command("iptables", "-D", "FORWARD", "-d", "198.18.0.0/15", "-p", "udp", "--dport", "443", "-j", "REJECT", "--reject-with", "icmp-port-unreachable").Run() != nil {
+				break
+			}
 		}
+	}
+	// Real-IP 模式下同步代理内核非 CN UDP/443 规则（Fake-IP 下无变更不触发重载）
+	dnsCfg := loadMosDNSConfig()
+	if err := syncQUICBlockToProxyConfig(enable, dnsCfg.Mode); err != nil {
+		return err
 	}
 	return nil
 }
