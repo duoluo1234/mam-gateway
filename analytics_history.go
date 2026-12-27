@@ -185,8 +185,13 @@ func recordLongTermAnalyticsSample(snap TrafficBarSnapshot) {
 	upDelta := uint64(float64(snap.UpBps) * dtSec)
 	downDelta := uint64(float64(snap.DownBps) * dtSec)
 	var dnsDelta int64
-	if analyticsLastDNSTot > 0 && dnsTotal >= analyticsLastDNSTot {
-		dnsDelta = dnsTotal - analyticsLastDNSTot
+	if analyticsLastDNSTot > 0 {
+		if dnsTotal >= analyticsLastDNSTot {
+			dnsDelta = dnsTotal - analyticsLastDNSTot
+		} else if dnsTotal > 0 {
+			// MosDNS restarted and counter reset to 0: count new queries immediately
+			dnsDelta = dnsTotal
+		}
 	}
 	if dnsTotal > 0 {
 		analyticsLastDNSTot = dnsTotal

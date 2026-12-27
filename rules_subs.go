@@ -312,7 +312,7 @@ func buildRulesSectionYAMLWithPinned(st RulesState, pinnedTargets map[string]str
 		rp.WriteString(fmt.Sprintf("    format: %s\n", format))
 		rp.WriteString(fmt.Sprintf("    behavior: %s\n", beh))
 		rp.WriteString("    proxy: \"🚀 默认代理\"\n")
-		rp.WriteString(fmt.Sprintf("    url: \"%s\"\n", strings.TrimSpace(it.URL)))
+		rp.WriteString(fmt.Sprintf("    url: %q\n", strings.TrimSpace(it.URL)))
 		rp.WriteString(fmt.Sprintf("    path: ./ruleset/%s.%s\n", key, ext))
 		rp.WriteString("    interval: 86400\n")
 	}
@@ -699,6 +699,10 @@ func addProviderToConfig(cfgText, name, subURL string, interval int, mountRegion
 	if !validIdentRe.MatchString(name) {
 		return "", fmt.Errorf("订阅名称仅支持字母、数字、下划线或短横线（1-32位）")
 	}
+	subURL = strings.TrimSpace(subURL)
+	if hasUnsafeLineChars(subURL) {
+		return "", fmt.Errorf("订阅 URL 包含非法控制符或换行符")
+	}
 	if existing := extractProviderURLs(cfgText); existing[name] != "" {
 		return "", fmt.Errorf("订阅 %q 已存在", name)
 	}
@@ -711,8 +715,8 @@ func addProviderToConfig(cfgText, name, subURL string, interval int, mountRegion
 		return "", fmt.Errorf("proxy-groups section not found")
 	}
 	block := fmt.Sprintf(
-		"  %s:\n    type: http\n    url: \"%s\"\n    path: ./providers/%s.yaml\n    interval: %d\n    health-check:\n      enable: true\n      url: http://cp.cloudflare.com/generate_204\n      interval: 300\n",
-		name, strings.TrimSpace(subURL), name, interval,
+		"  %s:\n    type: http\n    url: %q\n    path: ./providers/%s.yaml\n    interval: %d\n    health-check:\n      enable: true\n      url: http://cp.cloudflare.com/generate_204\n      interval: 300\n",
+		name, subURL, name, interval,
 	)
 	if !strings.Contains(out[:idx], "\nproxy-providers:") && !strings.HasPrefix(out, "proxy-providers:") {
 		block = "\nproxy-providers:\n" + block
@@ -959,14 +963,21 @@ func handleManagedRulesSave(w http.ResponseWriter, r *http.Request) {
 	if payload.CloseConns != nil {
 		closeConns = *payload.CloseConns
 	}
-	if err := applyConfigWithRollbackOpts(updated, closeConns); err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
+	// Save rules-state before apply so sing-box compiler sees the new state; rollback state on apply failure
 	rulesMu.Lock()
+	prevStateBytes, _ := os.ReadFile(*rulesStatePath)
 	err = saveRulesStateFile(body)
 	rulesMu.Unlock()
 	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if err := applyConfigWithRollbackOpts(updated, closeConns); err != nil {
+		if len(prevStateBytes) > 0 {
+			rulesMu.Lock()
+			_ = atomicWriteFile(*rulesStatePath, prevStateBytes, 0o600)
+			rulesMu.Unlock()
+		}
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -1180,10 +1191,10 @@ var protectedGroups = map[string]bool{
 
 func addBusinessGroupToConfig(cfgText, name string, members []string) (string, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || strings.ContainsAny(name, "\"\n\r:") {
-		return "", fmt.Errorf("策略组名称不能为空且不能包含引号或冒号")
+	if name == "" || hasUnsafeLineChars(name) || strings.ContainsAny(name, "\"\\:") {
+		return "", fmt.Errorf("策略组名称不能为空且不能包含控制符、引号、反斜杠或冒号")
 	}
-	if strings.Contains(cfgText, fmt.Sprintf(`name: "%s"`, name)) {
+	if strings.Contains(cfgText, fmt.Sprintf(`name: %q`, name)) {
 		return "", fmt.Errorf("策略组 %q 已存在", name)
 	}
 	if len(members) == 0 {
@@ -1192,11 +1203,15 @@ func addBusinessGroupToConfig(cfgText, name string, members []string) (string, e
 	var quoted []string
 	for _, m := range members {
 		m = strings.TrimSpace(m)
-		if m != "" {
-			quoted = append(quoted, fmt.Sprintf(`"%s"`, m))
+		if m == "" {
+			continue
 		}
+		if hasUnsafeLineChars(m) {
+			return "", fmt.Errorf("策略组成员包含非法控制符或换行符")
+		}
+		quoted = append(quoted, fmt.Sprintf(`%q`, m))
 	}
-	block := fmt.Sprintf("  - name: \"%s\"\n    type: select\n    proxies: [%s]\n", name, strings.Join(quoted, ", "))
+	block := fmt.Sprintf("  - name: %q\n    type: select\n    proxies: [%s]\n", name, strings.Join(quoted, ", "))
 	anchor := "  - name: \"🐟 漏网之鱼\""
 	idx := strings.Index(cfgText, anchor)
 	if idx < 0 {

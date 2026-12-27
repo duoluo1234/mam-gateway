@@ -47,10 +47,12 @@ var clientStatsMgr = struct {
 	v6CacheAt    time.Time
 }{
 	records:     map[string]*ClientTrafficRecord{},
-	seenConns:   map[string]connByteSnapshot{},
-	localIPs:    map[string]bool{},
-	v6ToV4Cache: map[string]string{},
+	seenConns:      map[string]connByteSnapshot{},
+	localIPs:       map[string]bool{},
+	v6ToV4Cache:    map[string]string{},
 }
+
+var clientStatsBaselineSeeded bool
 
 func clientStatsFilePath() string {
 	return filepath.Join(mamStateRoot, "client-stats.json")
@@ -268,8 +270,12 @@ func sampleClientProxyTrafficOnce() map[string]liveClientConnAgg {
 		prev, existed := clientStatsMgr.seenConns[c.ID]
 		var dUp, dDown uint64
 		if !existed {
-			dUp = c.Upload
-			dDown = c.Download
+			// On the very first sample after panel startup, only seed baseline for already-open connections
+			// so their historical bytes are not double-counted.
+			if clientStatsBaselineSeeded {
+				dUp = c.Upload
+				dDown = c.Download
+			}
 		} else {
 			if c.Upload >= prev.up {
 				dUp = c.Upload - prev.up
@@ -312,6 +318,7 @@ func sampleClientProxyTrafficOnce() map[string]liveClientConnAgg {
 			delete(clientStatsMgr.seenConns, id)
 		}
 	}
+	clientStatsBaselineSeeded = true
 
 	saveClientStatsLocked(false)
 	return liveAgg

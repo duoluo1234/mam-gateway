@@ -2462,8 +2462,16 @@
     }
 
     await refreshOverviewData();
-    if (connAutoTimer) { clearInterval(connAutoTimer); connAutoTimer = null; }
-    connAutoTimer = setInterval(refreshOverviewData, 5000);
+    if (document.getElementById('ov-kpi')) {
+      if (connAutoTimer) { clearInterval(connAutoTimer); connAutoTimer = null; }
+      connAutoTimer = setInterval(function () {
+        if (!document.getElementById('ov-kpi')) {
+          if (connAutoTimer) { clearInterval(connAutoTimer); connAutoTimer = null; }
+          return;
+        }
+        refreshOverviewData();
+      }, 5000);
+    }
   }
 
   function parseDNSUpstream(entry) {
@@ -6159,7 +6167,7 @@
     async function render() {
       var body = document.getElementById('mcp-body');
       try {
-        var d = await api('/mcp/config');
+        var d = await api('/mcp/config?reveal=1');
         var endpointUrl = location.origin + (d.endpoint || '/mcp');
         var token = d.token || '';
         var mcpJson = JSON.stringify({

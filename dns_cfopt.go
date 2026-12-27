@@ -366,11 +366,14 @@ func probeAndRankHostsEntries(st *DNSHostsOptState) {
 			}
 			sc := make([]scored, len(pool))
 			var subWG sync.WaitGroup
+			sem := make(chan struct{}, 16)
 			for j, ip := range pool {
 				j, ip := j, ip
 				subWG.Add(1)
 				go func() {
 					defer subWG.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
 					ms, _, ok := probeTCPOrCFEdge(ip, port, false, physIface)
 					sc[j] = scored{ip: ip, ms: ms, ok: ok}
 				}()

@@ -55,6 +55,10 @@ func handleMosDNSKernelStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func installMosDNSBinaryBytes(raw []byte) (string, error) {
+	return installMosDNSBinaryBytesOpts(raw, true)
+}
+
+func installMosDNSBinaryBytesOpts(raw []byte, saveBackup bool) (string, error) {
 	// 如果是 zip 归档，自动解压出 mosdns 二进制
 	binBytes := raw
 	if len(raw) > 4 && raw[0] == 'P' && raw[1] == 'K' {
@@ -91,22 +95,34 @@ func installMosDNSBinaryBytes(raw []byte) (string, error) {
 	if err := os.WriteFile(tmpPath, binBytes, 0o755); err != nil {
 		return "", err
 	}
+	_ = os.Chmod(tmpPath, 0o755)
 	ver := getMosDNSVersionOf(tmpPath)
 	if ver == "" {
 		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("校验新 mosdns 二进制失败（无法执行 version）")
 	}
 
-	// 备份旧版
-	if oldBytes, err := os.ReadFile(mosdnsBinPath); err == nil && len(oldBytes) > 0 {
-		_ = os.WriteFile(mosdnsBackupPath, oldBytes, 0o755)
+	// 备份旧版（跳过回滚场景，防止损坏版本覆盖唯一好备份）
+	oldBytes, _ := os.ReadFile(mosdnsBinPath)
+	if saveBackup && len(oldBytes) > 0 {
+		if err := os.WriteFile(mosdnsBackupPath, oldBytes, 0o755); err != nil {
+			_ = os.Remove(tmpPath)
+			return "", fmt.Errorf("备份旧 mosdns 失败，已中止更新: %w", err)
+		}
 	}
 	if err := os.Rename(tmpPath, mosdnsBinPath); err != nil {
+		_ = os.Remove(tmpPath)
 		return "", err
 	}
 	_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
 	if out, err := exec.Command("systemctl", "restart", "mosdns.service").CombinedOutput(); err != nil {
-		return "", fmt.Errorf("重启 mosdns 失败: %v (%s)", err, strings.TrimSpace(string(out)))
+		if len(oldBytes) > 0 {
+			_ = os.WriteFile(mosdnsBinPath+".rollback", oldBytes, 0o755)
+			_ = os.Rename(mosdnsBinPath+".rollback", mosdnsBinPath)
+			_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
+			_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
+		}
+		return "", fmt.Errorf("重启 mosdns 失败（已自动回滚旧版）: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
 	sysCache.mu.Lock()
 	sysCache.mosdnsVer = ver
@@ -228,7 +244,7 @@ func handleMosDNSKernelRollback(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"ok": false, "error": "没有可回滚的 MosDNS 备份版本"})
 		return
 	}
-	ver, err := installMosDNSBinaryBytes(bak)
+	ver, err := installMosDNSBinaryBytesOpts(bak, false)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return

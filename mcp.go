@@ -277,9 +277,6 @@ func checkMCPAuth(r *http.Request, expectedToken string) bool {
 	if got == "" {
 		got = strings.TrimSpace(r.Header.Get("X-MCP-Token"))
 	}
-	if got == "" {
-		got = strings.TrimSpace(r.URL.Query().Get("token"))
-	}
 	return len(got) == len(expectedToken) && subtle.ConstantTimeCompare([]byte(got), []byte(expectedToken)) == 1
 }
 
@@ -310,7 +307,6 @@ func writeJSONRPCError(w http.ResponseWriter, id any, code int, msg string) {
 }
 
 func handleMCPEndpoint(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-MCP-Token, Mcp-Session-Id")
 	w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
 	if r.Method == http.MethodOptions {
@@ -510,11 +506,11 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 		return map[string]any{"groups": groups, "count": len(groups)}, false
 
 	case "mam_query_dns_logs", "ldm_query_dns_logs":
+		m := getMosDNSMetrics()
 		return map[string]any{
 			"engine":  "mosdns",
 			"active":  readMosDNSActiveCached() == "active",
-			"metrics": getMosDNSMetrics(),
-			"config":  loadMosDNSConfig(),
+			"metrics": m,
 		}, false
 
 	case "mam_get_dns_rankings", "ldm_get_dns_rankings":

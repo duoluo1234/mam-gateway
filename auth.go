@@ -282,6 +282,18 @@ func sanitizeAuditField(s string) string {
 	return s
 }
 
+func isBinaryUploadPath(p string) bool {
+	return p == "/api/mam/panel/upgrade" ||
+		p == "/api/mam/kernel/upload" ||
+		p == "/api/mam/singbox/upload" ||
+		p == "/api/mam/mosdns/upload"
+}
+
+func isAuthFileMissingLocked() bool {
+	_, err := os.Stat(getAuthConfigPath())
+	return os.IsNotExist(err)
+}
+
 func authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Baseline security headers for panel UI & APIs
@@ -293,9 +305,13 @@ func authMiddleware(next http.Handler) http.Handler {
 		cleanPath := sanitizeAuditField(p)
 		isWrite := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
 
-		// Enforce 4 MiB body limit on all non-multipart write requests to prevent OOM
-		if isWrite && !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
-			r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+		// Enforce strict request body limit by route allowlist (never trust Content-Type header)
+		if isWrite {
+			if isBinaryUploadPath(p) {
+				r.Body = http.MaxBytesReader(w, r.Body, 200<<20)
+			} else {
+				r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+			}
 		}
 
 		// CSRF protection on all state-changing API calls (except /mcp which enforces its own Bearer token)
@@ -347,8 +363,18 @@ func authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		authMu.Lock()
+		missing := isAuthFileMissingLocked()
 		cfg := loadAuthConfigLocked()
 		authMu.Unlock()
+		if missing {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"ok":             false,
+				"error":          "首次使用请先设置管理员密码",
+				"auth_required":  true,
+				"setup_required": true,
+			})
+			return
+		}
 		if cfg.Enabled && !isRequestAuthenticated(r, cfg) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"ok":            false,

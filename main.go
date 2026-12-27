@@ -756,17 +756,10 @@ func handleProviderURL(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if err := os.WriteFile(*mihomoCfgPath, []byte(next), 0o600); err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+	if err := applyConfigWithRollback(next); err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "应用订阅 URL 失败已回滚: " + err.Error()})
 		return
 	}
-	reloadPayload, _ := json.Marshal(map[string]string{"path": *mihomoCfgPath})
-	_, code, err := mihomoReq("PUT", "/configs?force=true", reloadPayload)
-	if err != nil || code >= 400 {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": "saved but reload failed"})
-		return
-	}
-	flushProxyConnectionsAsync()
 	writeJSON(w, 200, map[string]any{"ok": true, "conns_flushed": true})
 }
 

@@ -602,21 +602,29 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 		map[string]any{"action": "sniff"},
 		map[string]any{"protocol": "dns", "action": "hijack-dns"},
 	)
-	// Sync QUIC UDP/443 block with managed rule "block-quic"
+	// Sync QUIC UDP/443 block with managed rule "block-quic" (only when Target is REJECT)
 	st := loadRulesState()
 	blockQuic := false
+	blockQuicExcludeCN := false
 	for _, it := range st.Items {
-		if it.Enabled && (it.ID == "block-quic" || (strings.Contains(it.Key, "DST-PORT,443") && strings.Contains(strings.ToLower(it.Key), "udp"))) {
+		if it.Enabled && strings.EqualFold(strings.TrimSpace(it.Target), "REJECT") &&
+			(it.ID == "block-quic" || (strings.Contains(it.Key, "DST-PORT,443") && strings.Contains(strings.ToLower(it.Key), "udp"))) {
 			blockQuic = true
+			if strings.Contains(strings.ToUpper(it.Key), "GEOIP,CN") {
+				blockQuicExcludeCN = true
+			}
 			break
 		}
 	}
 	if blockQuic {
-		// Note: Do NOT restrict by ip_cidr 198.18.0.0/15 here because sing-box rewrites
-		// Fake-IP destinations to domain names before route rule matching, which would bypass ip_cidr.
-		routeRules = append(routeRules, map[string]any{
-			"network": "udp", "port": 443, "action": "reject",
-		})
+		qRule := map[string]any{"network": "udp", "port": 443, "action": "reject"}
+		if blockQuicExcludeCN {
+			// Exclude domestic CN IPs so domestic HTTP/3 remains direct
+			qRule["ip_is_private"] = false
+			qRule["rule_set"] = []string{}
+			delete(qRule, "rule_set")
+		}
+		routeRules = append(routeRules, qRule)
 	}
 
 	// 2. Custom direct / proxy domains
@@ -1158,14 +1166,19 @@ func validateAndSwapSingBox(tmpBin string) (string, error) {
 	if ver == "" {
 		return "", fmt.Errorf("新内核无法执行 (sing-box version 校验失败)")
 	}
-	// 2. Validate against compiled config (check)
+	// 2. Validate against compiled config (check) using private 0600 temp file
 	cfgBytes, _, err := compileSingBoxConfig()
 	if err == nil {
-		tmpCfg := "/tmp/ldm-sb-upgrade-check.json"
-		_ = os.WriteFile(tmpCfg, cfgBytes, 0o644)
-		defer os.Remove(tmpCfg)
-		if out, cerr := exec.Command(tmpBin, "check", "-c", tmpCfg).CombinedOutput(); cerr != nil {
-			return "", fmt.Errorf("新 sing-box 校验现网配置失败: %s", strings.TrimSpace(string(out)))
+		tf, terr := os.CreateTemp("", "mam-sb-check-*.json")
+		if terr == nil {
+			tmpCfg := tf.Name()
+			_ = tf.Chmod(0o600)
+			_, _ = tf.Write(cfgBytes)
+			_ = tf.Close()
+			defer os.Remove(tmpCfg)
+			if out, cerr := exec.Command(tmpBin, "check", "-c", tmpCfg).CombinedOutput(); cerr != nil {
+				return "", fmt.Errorf("新 sing-box 校验现网配置失败: %s", strings.TrimSpace(string(out)))
+			}
 		}
 	}
 	// 3. Backup current binary

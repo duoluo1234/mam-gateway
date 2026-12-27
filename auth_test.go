@@ -23,11 +23,11 @@ func TestPanelAuthFlow(t *testing.T) {
 	})
 	h := authMiddleware(mux)
 
-	// 1. Initially disabled -> overview passes
+	// 1. Initially missing auth.json -> fail-closed (401 setup_required)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/mam/overview", nil))
-	if rec.Code != 200 {
-		t.Fatalf("expected 200 when auth disabled, got %d", rec.Code)
+	if rec.Code != 401 {
+		t.Fatalf("expected 401 when auth.json missing, got %d", rec.Code)
 	}
 
 	// 2. Setup password -> enabled

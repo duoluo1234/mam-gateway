@@ -479,6 +479,19 @@ func applyInboundsAndSave(st InboundsState) error {
 	return nil
 }
 
+func validateInboundSafeFields(body InboundItem) error {
+	for _, fld := range []string{
+		body.Name, body.Listen, body.Username, body.Secret, body.SNI,
+		body.Flow, body.WSPath, body.Cipher, body.CertPath, body.KeyPath,
+		body.PrivateKey, body.ShortID, body.Dest,
+	} {
+		if hasUnsafeLineChars(fld) || strings.ContainsAny(fld, "\"\\") {
+			return fmt.Errorf("入站配置字段包含非法控制符、换行符、引号或反斜杠")
+		}
+	}
+	return nil
+}
+
 func handleInbounds(w http.ResponseWriter, r *http.Request) {
 	sub := strings.TrimPrefix(r.URL.Path, "/api/mam/inbounds")
 	sub = strings.TrimPrefix(sub, "/")
@@ -548,11 +561,9 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 		if body.Listen == "" {
 			body.Listen = "0.0.0.0"
 		}
-		for _, fld := range []string{body.Name, body.Listen, body.Secret, body.SNI, body.Flow, body.WSPath, body.Cipher, body.CertPath, body.KeyPath} {
-			if hasUnsafeLineChars(fld) {
-				writeJSON(w, 400, map[string]any{"ok": false, "error": "入站配置字段包含非法控制符或换行符"})
-				return
-			}
+		if err := validateInboundSafeFields(body); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
 		}
 		st := loadInboundsState()
 		if err := validateInboundPortConflict(st, "", body.Port); err != nil {
@@ -683,6 +694,10 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 		var body InboundItem
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		if err := validateInboundSafeFields(body); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		st := loadInboundsState()

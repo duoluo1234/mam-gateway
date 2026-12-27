@@ -1133,22 +1133,43 @@ func applyECMPAndSave(st ECMPState) error {
 	return applyConfigWithRollback(next)
 }
 
+func isSensitiveECMPKey(k string) bool {
+	kl := strings.ToLower(k)
+	switch kl {
+	case "uuid", "password", "passwd", "private-key", "private_key", "private-key-passphrase",
+		"token", "secret", "psk", "pre-shared-key", "obfs-password", "auth-str", "auth_str",
+		"short-id", "short_id", "authorization", "cookie":
+		return true
+	}
+	return strings.Contains(kl, "password") || strings.Contains(kl, "secret") || strings.Contains(kl, "private-key")
+}
+
+func maskECMPValue(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		return maskECMPMap(tv)
+	case []any:
+		out := make([]any, len(tv))
+		for i, elem := range tv {
+			out[i] = maskECMPValue(elem)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
 func maskECMPMap(m map[string]any) map[string]any {
 	if len(m) == 0 {
 		return m
 	}
 	out := make(map[string]any, len(m))
 	for k, v := range m {
-		kl := strings.ToLower(k)
-		if kl == "uuid" || kl == "password" || kl == "private-key" || kl == "token" || kl == "secret" || kl == "psk" || kl == "auth-str" || kl == "auth_str" || kl == "short-id" {
+		if isSensitiveECMPKey(k) {
 			out[k] = "********"
 			continue
 		}
-		if sub, ok := v.(map[string]any); ok {
-			out[k] = maskECMPMap(sub)
-		} else {
-			out[k] = v
-		}
+		out[k] = maskECMPValue(v)
 	}
 	return out
 }

@@ -635,11 +635,14 @@ func saveAndApplyMosDNSConfig(cfg MosDNSConfig, restart bool) error {
 	}
 	cfg.UpdatedAt = time.Now().Unix()
 
+	oldState, _ := os.ReadFile(mosdnsStateJSON)
+	oldYAML, _ := os.ReadFile(mosdnsCfgYAML)
+
 	b, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(mosdnsStateJSON, append(b, '\n'), 0o644); err != nil {
+	if err := atomicWriteFile(mosdnsStateJSON, append(b, '\n'), 0o600); err != nil {
 		return err
 	}
 
@@ -647,18 +650,26 @@ func saveAndApplyMosDNSConfig(cfg MosDNSConfig, restart bool) error {
 	syncMosDNSSocksListenersToProxy()
 
 	yamlText := renderMosDNSYAML(cfg)
-	tmpYAML := mosdnsCfgYAML + ".tmp"
-	if err := os.WriteFile(tmpYAML, []byte(yamlText), 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpYAML, mosdnsCfgYAML); err != nil {
+	if err := atomicWriteFile(mosdnsCfgYAML, []byte(yamlText), 0o644); err != nil {
+		if len(oldState) > 0 {
+			_ = atomicWriteFile(mosdnsStateJSON, oldState, 0o600)
+		}
 		return err
 	}
 
 	if restart {
 		_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
 		if out, err := exec.Command("systemctl", "restart", "mosdns.service").CombinedOutput(); err != nil {
-			return fmt.Errorf("重启 mosdns.service 失败: %v (%s)", err, strings.TrimSpace(string(out)))
+			// Rollback both state and config YAML so MosDNS stays healthy
+			if len(oldState) > 0 {
+				_ = atomicWriteFile(mosdnsStateJSON, oldState, 0o600)
+			}
+			if len(oldYAML) > 0 {
+				_ = atomicWriteFile(mosdnsCfgYAML, oldYAML, 0o644)
+			}
+			_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
+			_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
+			return fmt.Errorf("重启 mosdns.service 失败（已自动回滚旧配置）: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
 		mosdnsProbeCache.mu.Lock()
 		mosdnsProbeCache.at = time.Time{}
@@ -1147,34 +1158,34 @@ const (
 
 func extractPureDomainRule(raw string) (mosLine string, ok bool) {
 	s := strings.TrimSpace(raw)
-	if s == "" || strings.HasPrefix(s, "#") {
+	if s == "" || strings.HasPrefix(s, "#") || hasUnsafeLineChars(s) {
 		return "", false
 	}
 	// Strip Clash/Mihomo prefixes like DOMAIN-SUFFIX,example.com or +.example.com
 	upper := strings.ToUpper(s)
 	if strings.HasPrefix(upper, "DOMAIN-SUFFIX,") {
 		d := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(s[len("DOMAIN-SUFFIX,"):], ".")))
-		if d != "" && strings.Contains(d, ".") && !strings.ContainsAny(d, " /:,") {
+		if d != "" && strings.Contains(d, ".") && !strings.ContainsAny(d, " /:,\"'\\") {
 			return "domain:" + d, true
 		}
 		return "", false
 	}
 	if strings.HasPrefix(upper, "DOMAIN,") {
 		d := strings.ToLower(strings.TrimSpace(s[len("DOMAIN,"):]))
-		if d != "" && strings.Contains(d, ".") && !strings.ContainsAny(d, " /:,") {
+		if d != "" && strings.Contains(d, ".") && !strings.ContainsAny(d, " /:,\"'\\") {
 			return "full:" + d, true
 		}
 		return "", false
 	}
 	if strings.HasPrefix(s, "+.") || strings.HasPrefix(s, ".") {
 		d := strings.ToLower(strings.TrimLeft(s, "+."))
-		if d != "" && strings.Contains(d, ".") && !strings.ContainsAny(d, " /:,") {
+		if d != "" && strings.Contains(d, ".") && !strings.ContainsAny(d, " /:,\"'\\") {
 			return "domain:" + d, true
 		}
 		return "", false
 	}
-	// Plain domain (reject IP / CIDR / keyword)
-	if strings.Contains(s, "/") || strings.Contains(s, ",") || strings.Contains(s, " ") || net.ParseIP(s) != nil {
+	// Plain domain (reject IP / CIDR / keyword / MosDNS rule prefixes with ':')
+	if strings.ContainsAny(s, "/,: \"'\\") || net.ParseIP(s) != nil {
 		return "", false
 	}
 	if strings.Contains(s, ".") {

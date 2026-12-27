@@ -1575,11 +1575,17 @@ func syncRouterOSDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarg
 			want[t.IP] = t
 		}
 	}
-	// Remove obsolete managed block rules
+	// Remove obsolete managed block rules (propagate errors so signature cache retries on failure)
+	var firstDelErr error
 	for ip, id := range existing {
 		if _, keep := want[ip]; !keep {
-			_, _ = rosAdapterReq(cfg, "DELETE", "/rest/ip/firewall/filter/"+id, nil)
+			if _, derr := rosAdapterReq(cfg, "DELETE", "/rest/ip/firewall/filter/"+id, nil); derr != nil && firstDelErr == nil {
+				firstDelErr = fmt.Errorf("删除旧封禁规则 %s 失败: %w", ip, derr)
+			}
 		}
+	}
+	if firstDelErr != nil {
+		return firstDelErr
 	}
 	// Add missing managed block rules at top of forward chain
 	for ip, t := range want {
