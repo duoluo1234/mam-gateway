@@ -1251,6 +1251,108 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, 200, map[string]any{"ok": true, "added_v4": addedV4, "added_v6": addedV6, "ports": homePorts, "message": msg})
 
+		case "ikuai":
+			cli, base, ck, err := ikuaiLogin(cfg)
+			if err != nil {
+				writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			exist := map[string]bool{}
+			if raw, serr := ikuaiCall(base, cli, ck, "dnat", "show", map[string]any{"TYPE": "data", "limit": "0,500"}); serr == nil {
+				type dnatRow struct {
+					Protocol string `json:"protocol"`
+					WanPort  string `json:"wan_port"`
+				}
+				var dr struct {
+					Data    struct{ Data []dnatRow `json:"data"` } `json:"Data"`
+					Results struct{ Data []dnatRow `json:"data"` } `json:"results"`
+				}
+				if json.Unmarshal(raw, &dr) == nil {
+					rows := dr.Results.Data
+					if len(rows) == 0 {
+						rows = dr.Data.Data
+					}
+					for _, r0 := range rows {
+						p := strings.ToLower(strings.TrimSpace(r0.Protocol))
+						wp := strings.TrimSpace(r0.WanPort)
+						if wp == "" {
+							continue
+						}
+						if p == "tcp+udp" || p == "any" {
+							exist["tcp:"+wp] = true
+							exist["udp:"+wp] = true
+						} else {
+							exist[p+":"+wp] = true
+						}
+					}
+				}
+			}
+			wanIf := "wan1"
+			if wraw, werr := ikuaiCall(base, cli, ck, "wan", "show", map[string]any{"TYPE": "data"}); werr == nil {
+				type wanRow struct {
+					Name string `json:"name"`
+				}
+				var wr struct {
+					Data    struct{ Data []wanRow `json:"data"` } `json:"Data"`
+					Results struct{ Data []wanRow `json:"data"` } `json:"results"`
+				}
+				if json.Unmarshal(wraw, &wr) == nil {
+					rows := wr.Results.Data
+					if len(rows) == 0 {
+						rows = wr.Data.Data
+					}
+					if len(rows) > 0 && strings.TrimSpace(rows[0].Name) != "" {
+						wanIf = strings.TrimSpace(rows[0].Name)
+					}
+				}
+			}
+			added, skipped := 0, 0
+			var lastErr string
+			for _, hp := range homePorts {
+				portStr := fmt.Sprintf("%d", hp.Port)
+				tag := "m@m回家"
+				if hp.Source == "reverse_proxy" {
+					tag = "m@m反代"
+				} else if hp.Source == "port_forward" {
+					tag = "m@m映射"
+				}
+				for _, np := range hp.NetProtos {
+					key := strings.ToLower(np) + ":" + portStr
+					if exist[key] {
+						skipped++
+						continue
+					}
+					respRaw, aerr := ikuaiCall(base, cli, ck, "dnat", "add", map[string]any{
+						"enabled":   "yes",
+						"interface": wanIf,
+						"tagname":   wanIf,
+						"protocol":  strings.ToLower(np),
+						"wan_port":  portStr,
+						"lan_addr":  gw,
+						"lan_port":  portStr,
+						"comment":   fmt.Sprintf("【%s】%s", tag, hp.Name),
+					})
+					if aerr != nil {
+						lastErr = aerr.Error()
+						continue
+					}
+					if ok, emsg := ikuaiRespOK(respRaw); ok {
+						added++
+						exist[key] = true
+					} else if emsg != "" {
+						lastErr = emsg
+					}
+				}
+			}
+			msg := fmt.Sprintf("爱快 iKuai 外网入口端口同步完成：新增 DNAT 映射 %d 条，跳过已存在 %d 条（接口 %s）", added, skipped, wanIf)
+			if added == 0 && skipped > 0 {
+				msg = fmt.Sprintf("所有 %d 个外网入口端口在爱快 iKuai 上均已就绪，无需重复添加", len(homePorts))
+			} else if added == 0 && lastErr != "" {
+				writeJSON(w, 200, map[string]any{"ok": false, "error": "爱快写入端口映射失败: " + lastErr})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "added_v4": added, "skipped": skipped, "ports": homePorts, "message": msg})
+
 		default:
 			cfg.SyncHomePorts = true
 			_, script := generateRouterIntegrationScript(cfg)
