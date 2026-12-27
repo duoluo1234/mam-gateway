@@ -328,7 +328,8 @@ func isBinaryUploadPath(p string) bool {
 	return p == "/api/mam/panel/upgrade" ||
 		p == "/api/mam/kernel/upload" ||
 		p == "/api/mam/singbox/upload" ||
-		p == "/api/mam/mosdns/upload"
+		p == "/api/mam/mosdns/upload" ||
+		p == "/api/mam/snapshots/import"
 }
 
 func isAuthFileMissingLocked() bool {

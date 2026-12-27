@@ -6395,13 +6395,60 @@
   async function loadSnapshotsPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
-    root.innerHTML = '<section class="wis-card"><div class="wis-card-hd"><div class="wis-card-t">配置一键快照备份与恢复</div><button type="button" class="wis-btn sm pri" id="snap-new">+ 新建配置快照</button></div><div class="wis-muted" style="margin-bottom:10px">完整打包 MosDNS 配置、Mihomo 规则、节点策略与自定义名单；还原前会自动生成保护快照。</div><div id="snap-body"><div class="wis-muted">加载快照列表…</div></div></section>';
+    root.innerHTML =
+      '<section class="wis-card">' +
+        '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
+          '<div class="wis-card-t">📦 全量配置导出、定时快照与迁移恢复</div>' +
+          '<div class="wis-row" style="gap:8px;flex-wrap:wrap">' +
+            '<a class="wis-btn sm pri" href="/api/mam/snapshots/export" id="snap-export">⬇️ 一键导出全部配置</a>' +
+            '<label class="wis-btn sm" style="cursor:pointer;margin:0">📤 上传备份包恢复<input type="file" id="snap-import-file" accept=".tar.gz,.tgz" style="display:none"></label>' +
+            '<button type="button" class="wis-btn sm" id="snap-new">+ 新建本机快照</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="wis-muted" style="margin-bottom:12px;font-size:12px">完整打包 MosDNS、Mihomo / sing-box、托管与自定义规则、自建节点、设备组与策略、主路由对接、外网反代与 TLS 证书、ECMP、WireGuard 与 MCP 配置（自动排除登录密码与引导码防跨机锁死）；还原或导入前自动留底保护快照。</div>' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,.42);border:1px solid rgba(148,163,184,.18);margin-bottom:14px">' +
+          '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
+            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;cursor:pointer"><input type="checkbox" id="snap-auto-en" checked> ⏰ 定时自动备份</label>' +
+            '<select id="snap-auto-iv" class="wis-sel" style="height:30px;font-size:12px">' +
+              '<option value="6">每 6 小时</option>' +
+              '<option value="12">每 12 小时</option>' +
+              '<option value="24" selected>每天 1 次</option>' +
+              '<option value="72">每 3 天</option>' +
+              '<option value="168">每周 1 次</option>' +
+            '</select>' +
+            '<span style="font-size:12px;color:#94a3b8">只保留最近</span>' +
+            '<input id="snap-auto-keep" type="number" min="1" max="60" value="7" class="wis-inp wis-mono" style="width:62px;height:30px;font-size:12px;text-align:center">' +
+            '<span style="font-size:12px;color:#94a3b8">份（超出自动删除最旧）</span>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:8px">' +
+            '<span class="wis-muted wis-mono" id="snap-auto-last" style="font-size:11.5px">--</span>' +
+            '<button type="button" class="wis-btn sm" id="snap-auto-save">保存策略</button>' +
+          '</div>' +
+        '</div>' +
+        '<div id="snap-body"><div class="wis-muted">加载快照列表…</div></div>' +
+      '</section>';
+
+    async function loadAutoCfg() {
+      try {
+        var r = await api('/snapshots/auto');
+        var a = r.auto || {};
+        var en = document.getElementById('snap-auto-en');
+        var iv = document.getElementById('snap-auto-iv');
+        var kp = document.getElementById('snap-auto-keep');
+        var ls = document.getElementById('snap-auto-last');
+        if (en) en.checked = !!a.enabled;
+        if (iv && a.interval_hours) iv.value = String(a.interval_hours);
+        if (kp && a.keep_count) kp.value = String(a.keep_count);
+        if (ls) ls.textContent = a.last_run_at ? ('上次自动备份: ' + a.last_run_at) : '等待首次定时备份';
+      } catch (_) {}
+    }
+
     async function render() {
       var body = document.getElementById('snap-body');
       try {
         var r = await api('/snapshots');
         var list = r.snapshots || [];
-        if (!list.length) { body.innerHTML = '<div class="wis-muted">暂无快照，点击右上角「新建配置快照」立即创建。</div>'; return; }
+        if (!list.length) { body.innerHTML = '<div class="wis-muted">暂无本机快照，点击「一键导出全部配置」或「+ 新建本机快照」即可备份。</div>'; return; }
         body.innerHTML = '<div style="overflow-x:auto"><table class="wis-tbl"><thead><tr><th>快照文件名</th><th>创建时间</th><th>大小</th><th>操作</th></tr></thead><tbody>' +
           list.map(function (s) {
             return '<tr>' +
@@ -6411,13 +6458,14 @@
               '<td class="wis-row">' +
                 '<a class="wis-btn sm" href="/api/mam/snapshots/download?name=' + encodeURIComponent(s.name) + '">下载</a>' +
                 '<button type="button" class="wis-btn sm bad" data-snap-res="' + esc(s.name) + '">一键还原</button>' +
+                '<button type="button" class="wis-btn sm" data-snap-del="' + esc(s.name) + '">删除</button>' +
               '</td>' +
             '</tr>';
           }).join('') + '</tbody></table></div>';
         body.querySelectorAll('[data-snap-res]').forEach(function (b) {
           b.onclick = async function () {
             var name = b.dataset.snapRes;
-            if (!confirm('确认还原快照 ' + name + '？（还原前会自动备份当前配置，并重启 MosDNS 和 Mihomo）')) return;
+            if (!confirm('确认还原快照 ' + name + '？（还原前会自动备份当前配置，并重启 MosDNS 和代理内核）')) return;
             try {
               var rr = await api('/snapshots/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name }) });
               toast(rr.message || '还原成功');
@@ -6425,15 +6473,72 @@
             } catch (e) { toast('还原失败：' + e.message, true); }
           };
         });
+        body.querySelectorAll('[data-snap-del]').forEach(function (b) {
+          b.onclick = async function () {
+            var name = b.dataset.snapDel;
+            if (!confirm('确认删除快照 ' + name + '？')) return;
+            try {
+              await api('/snapshots/delete?name=' + encodeURIComponent(name), { method: 'DELETE' });
+              toast('已删除快照：' + name);
+              render();
+            } catch (e) { toast('删除失败：' + e.message, true); }
+          };
+        });
       } catch (e) { body.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">加载失败：' + esc(e.message) + '</div>'; }
     }
+
     document.getElementById('snap-new').onclick = async function () {
       try {
         var r = await api('/snapshots/create', { method: 'POST' });
-        toast('已创建快照：' + (r.snapshot && r.snapshot.name));
+        var extra = r.pruned > 0 ? ('（已自动清理 ' + r.pruned + ' 份过期旧快照）') : '';
+        toast('已创建快照：' + (r.snapshot && r.snapshot.name) + extra);
         render();
       } catch (e) { toast('创建失败：' + e.message, true); }
     };
+
+    document.getElementById('snap-auto-save').onclick = async function () {
+      var en = document.getElementById('snap-auto-en').checked;
+      var iv = parseInt(document.getElementById('snap-auto-iv').value, 10) || 24;
+      var kp = parseInt(document.getElementById('snap-auto-keep').value, 10) || 7;
+      try {
+        var r = await api('/snapshots/auto', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: en, interval_hours: iv, keep_count: kp })
+        });
+        var extra = r.pruned > 0 ? ('，已清理 ' + r.pruned + ' 份超出保留数的旧快照') : '';
+        toast('定时备份策略已保存' + extra);
+        loadAutoCfg();
+        render();
+      } catch (e) { toast('保存策略失败：' + e.message, true); }
+    };
+
+    var impEl = document.getElementById('snap-import-file');
+    if (impEl) {
+      impEl.onchange = async function () {
+        var f = impEl.files && impEl.files[0];
+        if (!f) return;
+        if (!confirm('确认上传并导入备份包 ' + f.name + '？（导入前会自动留底当前配置快照，并重启核心服务）')) {
+          impEl.value = '';
+          return;
+        }
+        try {
+          var fd = new FormData();
+          fd.append('file', f);
+          var resp = await fetch('/api/mam/snapshots/import', { method: 'POST', body: fd });
+          var j = await resp.json();
+          if (!resp.ok || !j.ok) throw new Error(j.error || '导入失败');
+          toast(j.message || '配置导入成功');
+          render();
+        } catch (e) {
+          toast('导入失败：' + e.message, true);
+        } finally {
+          impEl.value = '';
+        }
+      };
+    }
+
+    loadAutoCfg();
     render();
   }
 

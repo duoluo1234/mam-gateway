@@ -30,8 +30,10 @@ func TestExtractConfigSnapshot(t *testing.T) {
 		}
 	}
 	add("etc/mam/auth.json", `{"enabled":true}`, tar.TypeReg)
+	add("etc/mam/router-adapter.json", `{"type":"routeros"}`, tar.TypeReg)
 	add("etc/mihomo/config.yaml", "mixed-port: 7890\n", tar.TypeReg)
 	add("etc/mosdns/rules/hosts.txt", "example.com 1.2.3.4\n", tar.TypeReg)
+	add("etc/wireguard/wg0.conf", "[Interface]\n", tar.TypeReg)
 	add("etc/mihomo/../../evil", "ignored", tar.TypeReg)
 	add("etc/passwd", "ignored", tar.TypeReg)
 	if err := tw.Close(); err != nil {
@@ -51,10 +53,10 @@ func TestExtractConfigSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count != 3 {
-		t.Fatalf("restored %d files, want 3", count)
+	if count != 4 {
+		t.Fatalf("restored %d files, want 4", count)
 	}
-	for _, rel := range []string{"etc/mam/auth.json", "etc/mihomo/config.yaml", "etc/mosdns/rules/hosts.txt"} {
+	for _, rel := range []string{"etc/mam/router-adapter.json", "etc/mihomo/config.yaml", "etc/mosdns/rules/hosts.txt", "etc/wireguard/wg0.conf"} {
 		fi, err := os.Stat(filepath.Join(root, rel))
 		if err != nil {
 			t.Fatalf("missing restored file %s: %v", rel, err)
@@ -63,9 +65,21 @@ func TestExtractConfigSnapshot(t *testing.T) {
 			t.Fatalf("%s mode = %o, want 600", rel, fi.Mode().Perm())
 		}
 	}
-	for _, rel := range []string{"evil", "etc/passwd"} {
+	for _, rel := range []string{"evil", "etc/passwd", "etc/mam/auth.json"} {
 		if _, err := os.Stat(filepath.Join(root, rel)); !os.IsNotExist(err) {
-			t.Fatalf("forbidden path %s was created", rel)
+			t.Fatalf("forbidden/excluded path %s was created", rel)
 		}
+	}
+}
+
+func TestShouldSkipBackupFile(t *testing.T) {
+	if !shouldSkipBackupFile("/etc/mam/auth.json", "auth.json") {
+		t.Fatal("auth.json should be excluded from backup")
+	}
+	if !shouldSkipBackupFile("/etc/mam/.bootstrap-token", ".bootstrap-token") {
+		t.Fatal(".bootstrap-token should be excluded from backup")
+	}
+	if shouldSkipBackupFile("/etc/mam/router-adapter.json", "router-adapter.json") {
+		t.Fatal("router-adapter.json should be included")
 	}
 }

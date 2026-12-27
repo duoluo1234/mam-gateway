@@ -23,10 +23,135 @@ import (
 )
 
 const (
-	mamStateRoot   = "/etc/mam"
-	ldmSnapshotDir = "/var/lib/ldm/snapshots"
-	ldmROSCfgPath  = "/etc/mam/ros.json"
+	mamStateRoot         = "/etc/mam"
+	ldmSnapshotDir       = "/var/lib/ldm/snapshots"
+	ldmSnapshotAutoFile  = "/etc/mam/snapshot-auto.json"
+	ldmROSCfgPath        = "/etc/mam/ros.json"
 )
+
+type SnapshotAutoConfig struct {
+	Enabled       bool   `json:"enabled"`
+	IntervalHours int    `json:"interval_hours"`
+	KeepCount     int    `json:"keep_count"`
+	LastRunAt     string `json:"last_run_at,omitempty"`
+	LastSnapshot  string `json:"last_snapshot,omitempty"`
+}
+
+var snapshotAutoMu sync.Mutex
+
+func loadSnapshotAutoConfig() SnapshotAutoConfig {
+	cfg := SnapshotAutoConfig{
+		Enabled:       true,
+		IntervalHours: 24,
+		KeepCount:     7,
+	}
+	if b, err := os.ReadFile(ldmSnapshotAutoFile); err == nil {
+		_ = json.Unmarshal(b, &cfg)
+	}
+	if cfg.IntervalHours < 1 {
+		cfg.IntervalHours = 24
+	}
+	if cfg.KeepCount < 1 {
+		cfg.KeepCount = 7
+	}
+	if cfg.KeepCount > 60 {
+		cfg.KeepCount = 60
+	}
+	return cfg
+}
+
+func saveSnapshotAutoConfig(cfg SnapshotAutoConfig) error {
+	if cfg.IntervalHours < 1 {
+		cfg.IntervalHours = 24
+	}
+	if cfg.KeepCount < 1 {
+		cfg.KeepCount = 7
+	}
+	if cfg.KeepCount > 60 {
+		cfg.KeepCount = 60
+	}
+	if err := os.MkdirAll(filepath.Dir(ldmSnapshotAutoFile), 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(ldmSnapshotAutoFile, append(b, '\n'), 0o600)
+}
+
+func pruneOldSnapshots(keep int) int {
+	if keep < 1 {
+		keep = 7
+	}
+	entries, err := os.ReadDir(ldmSnapshotDir)
+	if err != nil {
+		return 0
+	}
+	type snapItem struct {
+		name    string
+		modTime time.Time
+	}
+	var items []snapItem
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tar.gz") {
+			continue
+		}
+		if fi, err := e.Info(); err == nil {
+			items = append(items, snapItem{name: e.Name(), modTime: fi.ModTime()})
+		}
+	}
+	if len(items) <= keep {
+		return 0
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].modTime.Equal(items[j].modTime) {
+			return items[i].modTime.After(items[j].modTime)
+		}
+		return items[i].name > items[j].name
+	})
+	removed := 0
+	for _, it := range items[keep:] {
+		if os.Remove(filepath.Join(ldmSnapshotDir, it.name)) == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+func startSnapshotAutoScheduler() {
+	go func() {
+		// Initial check 2 minutes after boot, then every 15 minutes
+		time.Sleep(2 * time.Minute)
+		ticker := time.NewTicker(15 * time.Minute)
+		defer ticker.Stop()
+		for {
+			snapshotAutoMu.Lock()
+			cfg := loadSnapshotAutoConfig()
+			due := false
+			if cfg.Enabled {
+				if cfg.LastRunAt == "" {
+					due = true
+				} else if t, err := time.ParseInLocation("2006-01-02 15:04:05", cfg.LastRunAt, time.Local); err != nil || time.Since(t) >= time.Duration(cfg.IntervalHours)*time.Hour {
+					due = true
+				}
+			}
+			snapshotAutoMu.Unlock()
+			if due {
+				if meta, err := createConfigSnapshot("mam-auto"); err == nil {
+					snapshotAutoMu.Lock()
+					cfg = loadSnapshotAutoConfig()
+					cfg.LastRunAt = time.Now().Format("2006-01-02 15:04:05")
+					cfg.LastSnapshot = meta.Name
+					_ = saveSnapshotAutoConfig(cfg)
+					pruneOldSnapshots(cfg.KeepCount)
+					snapshotAutoMu.Unlock()
+				}
+			}
+			<-ticker.C
+		}
+	}()
+}
 
 // ============================================================================
 // 1. 爱快风格 4 卡实时流量概况采样器（/api/mam/traffic-bar）
@@ -1157,6 +1282,119 @@ type snapshotMeta struct {
 	CreatedAt string `json:"created_at"`
 }
 
+func fullBackupSources() []string {
+	return []string{
+		"/etc/mihomo/config.yaml",
+		"/etc/mihomo/rules-state.json",
+		"/etc/mihomo/node-policy.json",
+		"/etc/mihomo/inbounds-state.json",
+		"/etc/mihomo/wireguard-state.json",
+		"/etc/mihomo/ecmp-state.json",
+		"/etc/mihomo/mcp-state.json",
+		"/etc/mihomo/client-policies.json",
+		"/etc/mihomo/manual-nodes.json",
+		"/etc/mihomo/rules",
+		"/etc/mam",
+		"/etc/mosdns",
+		"/etc/sing-box/config.json",
+		"/etc/wireguard",
+	}
+}
+
+func shouldSkipBackupFile(fullPath, name string) bool {
+	if strings.Contains(name, ".bak-") || strings.HasSuffix(name, ".bak") || strings.HasSuffix(name, ".tmp") {
+		return true
+	}
+	// Never overwrite panel login credentials or bootstrap token on cross-host restore
+	if fullPath == "/etc/mam/auth.json" || fullPath == "/etc/mam/.bootstrap-token" || name == ".bootstrap-token" {
+		return true
+	}
+	// Skip large transient cache dumps
+	if strings.HasSuffix(name, ".dump") || name == "cache.db" {
+		return true
+	}
+	return false
+}
+
+func writeConfigSnapshotArchive(dst io.Writer) (int, error) {
+	gz := gzip.NewWriter(dst)
+	tw := tar.NewWriter(gz)
+	var files []string
+
+	addPath := func(src string) error {
+		info, err := os.Stat(src)
+		if err != nil {
+			return nil // skip missing optional paths
+		}
+		if !info.IsDir() {
+			if shouldSkipBackupFile(src, info.Name()) {
+				return nil
+			}
+			rel := strings.TrimPrefix(src, "/")
+			if err := addFileToTar(tw, src, rel); err != nil {
+				return err
+			}
+			files = append(files, rel)
+			return nil
+		}
+		return filepath.Walk(src, func(p string, fi os.FileInfo, werr error) error {
+			if werr != nil || fi.IsDir() || !fi.Mode().IsRegular() {
+				return nil
+			}
+			if shouldSkipBackupFile(p, fi.Name()) {
+				return nil
+			}
+			// Under /etc/wireguard only archive *.conf
+			if strings.HasPrefix(p, "/etc/wireguard/") && !strings.HasSuffix(fi.Name(), ".conf") {
+				return nil
+			}
+			rel := strings.TrimPrefix(p, "/")
+			if err := addFileToTar(tw, p, rel); err != nil {
+				return err
+			}
+			files = append(files, rel)
+			return nil
+		})
+	}
+
+	for _, s := range fullBackupSources() {
+		if err := addPath(s); err != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			return len(files), err
+		}
+	}
+
+	// Embed a human-readable manifest
+	manifest, _ := json.MarshalIndent(map[string]any{
+		"product":     "m@m Gateway",
+		"version":     panelVersion,
+		"exported_at": time.Now().Format(time.RFC3339),
+		"file_count":  len(files),
+		"files":       files,
+	}, "", "  ")
+	if len(manifest) > 0 {
+		hdr := &tar.Header{
+			Name:    "mam-backup-manifest.json",
+			Mode:    0o600,
+			Size:    int64(len(manifest)),
+			ModTime: time.Now(),
+		}
+		if err := tw.WriteHeader(hdr); err == nil {
+			_, _ = tw.Write(manifest)
+		}
+	}
+
+	if err := tw.Close(); err != nil {
+		_ = gz.Close()
+		return len(files), err
+	}
+	if err := gz.Close(); err != nil {
+		return len(files), err
+	}
+	return len(files), nil
+}
+
 func createConfigSnapshot(prefix string) (snapshotMeta, error) {
 	if err := os.MkdirAll(ldmSnapshotDir, 0o700); err != nil {
 		return snapshotMeta{}, err
@@ -1172,54 +1410,15 @@ func createConfigSnapshot(prefix string) (snapshotMeta, error) {
 	if err != nil {
 		return snapshotMeta{}, err
 	}
-	gz := gzip.NewWriter(f)
-	tw := tar.NewWriter(gz)
-
-	sources := []string{
-		"/etc/mihomo/config.yaml",
-		"/etc/mihomo/rules-state.json",
-		"/etc/mihomo/node-policy.json",
-		"/etc/mihomo/inbounds-state.json",
-		"/etc/mihomo/wireguard-state.json",
-		"/etc/mihomo/ecmp-state.json",
-		"/etc/mihomo/mcp-state.json",
-		"/etc/mihomo/rules",
-		"/etc/mam/client-aliases.json",
-		"/etc/mosdns",
-	}
-
-	addPath := func(src string) error {
-		info, err := os.Stat(src)
-		if err != nil {
-			return nil // skip missing optional paths
+	_, werr := writeConfigSnapshotArchive(f)
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(dst)
+		if werr != nil {
+			return snapshotMeta{}, werr
 		}
-		if !info.IsDir() {
-			return addFileToTar(tw, src, strings.TrimPrefix(src, "/"))
-		}
-		return filepath.Walk(src, func(p string, fi os.FileInfo, werr error) error {
-			if werr != nil || fi.IsDir() {
-				return nil
-			}
-			// Skip .bak files to keep snapshot clean
-			if strings.Contains(fi.Name(), ".bak-") {
-				return nil
-			}
-			return addFileToTar(tw, p, strings.TrimPrefix(p, "/"))
-		})
+		return snapshotMeta{}, cerr
 	}
-
-	for _, s := range sources {
-		if err := addPath(s); err != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			_ = f.Close()
-			_ = os.Remove(dst)
-			return snapshotMeta{}, err
-		}
-	}
-	_ = tw.Close()
-	_ = gz.Close()
-	_ = f.Close()
 
 	st, err := os.Stat(dst)
 	if err != nil {
@@ -1279,8 +1478,15 @@ func extractConfigSnapshot(r io.Reader, root string) (int, error) {
 			continue
 		}
 		clean := filepath.Clean(hdr.Name)
-		if strings.HasPrefix(clean, "..") || (!strings.HasPrefix(clean, "etc/mihomo/") &&
-			!strings.HasPrefix(clean, "etc/mosdns/") && !strings.HasPrefix(clean, "etc/mam/")) {
+		allowedRoot := strings.HasPrefix(clean, "etc/mihomo/") ||
+			strings.HasPrefix(clean, "etc/mosdns/") ||
+			strings.HasPrefix(clean, "etc/mam/") ||
+			strings.HasPrefix(clean, "etc/sing-box/") ||
+			strings.HasPrefix(clean, "etc/wireguard/")
+		if strings.HasPrefix(clean, "..") || !allowedRoot {
+			continue
+		}
+		if clean == "etc/mam/auth.json" || clean == "etc/mam/.bootstrap-token" {
 			continue
 		}
 		dst := filepath.Join(root, clean)
@@ -1329,6 +1535,9 @@ func restartCoreServices() error {
 	if err != nil {
 		return fmt.Errorf("%v (%s)", err, strings.TrimSpace(string(out)))
 	}
+	if exec.Command("systemctl", "is-enabled", "mam-ecmp.service").Run() == nil {
+		_ = exec.Command("systemctl", "restart", "mam-ecmp.service").Run()
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		allActive := true
@@ -1371,6 +1580,37 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 		sort.Slice(list, func(i, j int) bool { return list[i].Name > list[j].Name })
 		writeJSON(w, 200, map[string]any{"ok": true, "snapshots": list})
 
+	case sub == "/auto":
+		if r.Method == http.MethodGet {
+			snapshotAutoMu.Lock()
+			cfg := loadSnapshotAutoConfig()
+			snapshotAutoMu.Unlock()
+			writeJSON(w, 200, map[string]any{"ok": true, "auto": cfg})
+			return
+		}
+		if r.Method != http.MethodPut && r.Method != http.MethodPost {
+			writeJSON(w, 405, map[string]any{"ok": false, "error": "GET/PUT/POST only"})
+			return
+		}
+		var req SnapshotAutoConfig
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		snapshotAutoMu.Lock()
+		prev := loadSnapshotAutoConfig()
+		req.LastRunAt = prev.LastRunAt
+		req.LastSnapshot = prev.LastSnapshot
+		if err := saveSnapshotAutoConfig(req); err != nil {
+			snapshotAutoMu.Unlock()
+			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		saved := loadSnapshotAutoConfig()
+		pruned := pruneOldSnapshots(saved.KeepCount)
+		snapshotAutoMu.Unlock()
+		writeJSON(w, 200, map[string]any{"ok": true, "auto": saved, "pruned": pruned})
+
 	case sub == "/create":
 		if r.Method != http.MethodPost {
 			writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
@@ -1381,7 +1621,115 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "snapshot": meta})
+		snapshotAutoMu.Lock()
+		keep := loadSnapshotAutoConfig().KeepCount
+		pruned := pruneOldSnapshots(keep)
+		snapshotAutoMu.Unlock()
+		writeJSON(w, 200, map[string]any{"ok": true, "snapshot": meta, "pruned": pruned})
+
+	case sub == "/export":
+		// Stream a fresh full-configuration archive directly to the browser without leaving a disk file
+		fname := fmt.Sprintf("mam-full-backup-%s.tar.gz", time.Now().Format("20060102-150405"))
+		w.Header().Set("Content-Type", "application/gzip")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = writeConfigSnapshotArchive(w)
+
+	case sub == "/import":
+		if r.Method != http.MethodPost {
+			writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
+			return
+		}
+		if err := r.ParseMultipartForm(50 << 20); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "解析上传备份包失败: " + err.Error()})
+			return
+		}
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "请选择 .tar.gz 配置备份包"})
+			return
+		}
+		defer file.Close()
+		rawBytes, err := io.ReadAll(io.LimitReader(file, 50<<20))
+		if err != nil || len(rawBytes) < 32 {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "读取备份包失败或文件无效"})
+			return
+		}
+		gzTest, err := gzip.NewReader(bytes.NewReader(rawBytes))
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "无效的 .tar.gz 压缩包: " + err.Error()})
+			return
+		}
+		_ = gzTest.Close()
+
+		pre, err := createConfigSnapshot("pre-import")
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "创建导入前保护快照失败，已中止导入: " + err.Error()})
+			return
+		}
+		gz, err := gzip.NewReader(bytes.NewReader(rawBytes))
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		restored, err := extractConfigSnapshot(gz, "/")
+		_ = gz.Close()
+		if err != nil || restored == 0 {
+			msg := "备份包中未包含有效的托管配置文件"
+			if err != nil {
+				msg = err.Error()
+			}
+			if restored > 0 {
+				rbCount, rbErr := restoreSnapshotArchive(pre.Name)
+				rbRestartErr := restartCoreServices()
+				if rbErr == nil && rbRestartErr == nil {
+					msg += fmt.Sprintf("；已回滚到 %s（回滚文件 %d 个）", pre.Name, rbCount)
+				} else {
+					msg += fmt.Sprintf("；自动回滚失败（%v / %v）", rbErr, rbRestartErr)
+				}
+			}
+			writeJSON(w, 400, map[string]any{"ok": false, "error": msg, "pre_restore": pre.Name})
+			return
+		}
+		if rerr := restartCoreServices(); rerr != nil {
+			rbCount, rbErr := restoreSnapshotArchive(pre.Name)
+			rbRestartErr := restartCoreServices()
+			msg := fmt.Sprintf("已导入 %d 个文件但重启服务失败: %v", restored, rerr)
+			if rbErr == nil && rbRestartErr == nil {
+				msg += fmt.Sprintf("；已自动回滚到 %s（回滚文件 %d 个）", pre.Name, rbCount)
+			} else {
+				msg += fmt.Sprintf("；自动回滚失败（%v / %v）", rbErr, rbRestartErr)
+			}
+			writeJSON(w, 500, map[string]any{"ok": false, "error": msg, "pre_restore": pre.Name})
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok":          true,
+			"restored":    restored,
+			"pre_restore": pre.Name,
+			"message":     fmt.Sprintf("已从备份包成功导入 %d 个配置文件并重启核心服务（导入前已自动留底 %s）", restored, pre.Name),
+		})
+
+	case sub == "/delete":
+		if r.Method != http.MethodDelete && r.Method != http.MethodPost {
+			writeJSON(w, 405, map[string]any{"ok": false, "error": "DELETE/POST only"})
+			return
+		}
+		name := r.URL.Query().Get("name")
+		if !isValidSnapshotName(name) {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "无效快照名"})
+			return
+		}
+		fp := filepath.Join(ldmSnapshotDir, name)
+		if err := os.Remove(fp); err != nil {
+			if os.IsNotExist(err) {
+				writeJSON(w, 404, map[string]any{"ok": false, "error": "快照不存在"})
+				return
+			}
+			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "deleted": name})
 
 	case sub == "/download":
 		name := r.URL.Query().Get("name")

@@ -1463,6 +1463,7 @@ func main() {
 	startDeviceGroupWatcherLoop()
 	startDNSHostsOptScheduler()
 	startExternalAccessManager()
+	startSnapshotAutoScheduler()
 	log.Printf("m@m Panel listening on %s (MosDNS=%s, ProxyAPI=%s)", *listenAddr, *mosdnsAPI, *mihomoAPI)
 	panelListenAddr = *listenAddr
 	srv := &http.Server{
