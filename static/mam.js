@@ -315,6 +315,11 @@
 
   function navigate(sectionId, tabId, extra) {
     stopTimers();
+    if (typeof sectionId === 'string' && sectionId.indexOf('/') !== -1 && !tabId) {
+      var parts = sectionId.split('/');
+      sectionId = parts[0];
+      tabId = parts[1];
+    }
     // Backward-compatible redirects for reorganized modules
     if (sectionId === 'rules') {
       if (tabId === 'dns') { sectionId = 'dns'; tabId = 'rules'; }
@@ -831,7 +836,7 @@
           el.style.display = 'inline-block';
           if (!el._bound) {
             el._bound = true;
-            el.onclick = function (e) { e.stopPropagation(); navigate('settings/upgrade'); };
+            el.onclick = function (e) { e.stopPropagation(); navigate('settings', 'upgrade'); };
           }
         });
       }
@@ -845,7 +850,7 @@
           panelUpBtn.title = '发现 m@m Gateway 新版本 ' + pUp.latest + '（当前 ' + (pUp.current || '') + '），点击前往一键在线热升级';
           if (!panelUpBtn._bound) {
             panelUpBtn._bound = true;
-            panelUpBtn.onclick = function () { navigate('settings/upgrade'); };
+            panelUpBtn.onclick = function () { navigate('settings', 'upgrade'); };
           }
         } else {
           panelUpBtn.style.display = 'none';
