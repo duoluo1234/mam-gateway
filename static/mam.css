@@ -1369,12 +1369,17 @@ body.wis-mounted #page-content .panel {
 }
 
 @media (max-width: 560px) {
-  .wis-top-brand .wis-brand-name { display: none; }
+  .wis-inner {
+    padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  }
+  .wis-top-brand .wis-brand-name,
+  .wis-dns-pill { display: none !important; }
   .wis-health-pill #wis-top-st {
     max-width: 48px;
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .wis-btn.sm { min-height: 30px; }
   #wis-custom-view [style*="repeat(4,"],
   #wis-modal-bg [style*="2fr 1fr"],
   #wis-modal-bg [style*="1fr 1fr"] {

@@ -560,6 +560,7 @@
               '<span id="wis-panel-up-txt" style="font-weight:700;color:var(--w-ok)">m@m 新版</span>' +
             '</button>' +
             '<button type="button" class="wis-priv-btn" id="wis-privacy-btn" title="一键截图强脱敏：以不可逆实心封条遮盖 IP、域名、订阅链接、密钥、MAC 与二维码"><span class="wis-priv-ico">👁</span><span class="wis-priv-txt">脱敏</span></button>' +
+            '<button type="button" class="wis-ico-btn" id="wis-auth-btn" style="display:none;font-size:14px" title="面板安全锁设置">🔒</button>' +
             '<button type="button" class="wis-ico-btn" id="wis-dark-btn" title="切换深浅色">' + ICONS.moon + '</button>' +
             '<button type="button" class="wis-ico-btn" id="wis-appear-btn" title="外观与布局设置">' + ICONS.palette + '</button>' +
           '</div>' +
@@ -6631,7 +6632,8 @@
         '.rd-sbx-tab{padding:5px 11px;border-radius:7px;font-size:11.5px;font-weight:700;cursor:pointer;border:none;background:transparent;color:var(--w-muted);transition:all .15s ease}' +
         '.rd-sbx-tab.on{background:rgba(56,189,248,.18);color:#7dd3fc;box-shadow:0 1px 4px rgba(0,0,0,.25)}' +
         '.rd-sbx-banner{margin-top:10px;padding:12px 14px;border-radius:12px;border:1px solid rgba(56,189,248,.28);background:linear-gradient(135deg,rgba(14,165,233,.10),rgba(15,23,42,.5));display:flex;flex-direction:column;gap:8px}' +
-        '.rd-doc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px;margin-top:10px}' +
+        '.rd-doc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;margin-top:10px}' +
+        '@media(max-width:640px){.rd-doc-grid{grid-template-columns:1fr}.rd-sbx-bar{flex-direction:column;align-items:stretch}.rd-sbx-bar>*{width:100%!important;min-width:0!important}}' +
         '.rd-doc-item{padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,.18);background:rgba(15,23,42,.42);display:flex;flex-direction:column;gap:5px}' +
         '.rd-doc-item.warn{border-color:rgba(251,191,36,.38);background:rgba(251,191,36,.06)}' +
         '.rd-doc-item.error{border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.07)}' +
@@ -7623,15 +7625,14 @@
         showAuthModal('login', st.username);
         return;
       }
-      if (!document.getElementById('ldm-auth-pill')) {
-        var btn = document.createElement('button');
-        btn.id = 'ldm-auth-pill';
-        btn.type = 'button';
-        btn.className = 'wis-btn sm';
-        btn.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:9990;opacity:.88;backdrop-filter:blur(8px);border-radius:999px;font-size:11.5px;' + (st.enabled ? 'border-color:rgba(52,211,153,.45);color:#34d399' : 'border-color:rgba(251,191,36,.5);color:#fbbf24');
-        btn.textContent = st.enabled ? '🔒 面板已加锁' : '🔓 未设密码（点击加锁）';
-        btn.onclick = function () { showAuthModal(st.enabled ? 'manage' : 'setup', st.username); };
-        document.body.appendChild(btn);
+      var hdrBtn = document.getElementById('wis-auth-btn');
+      if (hdrBtn) {
+        hdrBtn.style.display = '';
+        hdrBtn.textContent = st.enabled ? '🔒' : '🔓';
+        hdrBtn.style.borderColor = st.enabled ? 'rgba(52,211,153,.45)' : 'rgba(251,191,36,.55)';
+        hdrBtn.style.color = st.enabled ? '#34d399' : '#fbbf24';
+        hdrBtn.title = st.enabled ? '面板已加锁（点击修改密码或退出登录）' : '未设密码（点击开启登录保护）';
+        hdrBtn.onclick = function () { showAuthModal(st.enabled ? 'manage' : 'setup', st.username); };
       }
     }).catch(function () {});
   }
