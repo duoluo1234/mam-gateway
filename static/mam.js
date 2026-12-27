@@ -8738,17 +8738,33 @@
             '</table></div>' +
           '</div>' +
 
-          /* 5. Main Router Active Port Mappings (Read-only Universal Sync) */
+          /* 5. Main Router Active Port Mappings (Read-only Universal Sync, Collapsed by Default) */
           '<div class="wis-card">' +
-            '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
-              '<div><div class="wis-card-t">📡 主路由现役端口映射总表 <span class="wis-pill acc" id="ext-rmap-badge">同步中…</span></div><div class="wis-muted" style="font-size:12px">从已对接主路由（RouterOS / OpenWrt / 爱快）自动拉取全部 WAN 端口映射，一屏总览防冲突；高速直通映射保留在主路由硬件转发，无需迁至本机</div></div>' +
-              '<button type="button" class="wis-btn sm" id="ext-rmap-ref">🔄 重新拉取</button>' +
+            '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px;cursor:pointer" id="ext-rmap-hd">' +
+              '<div><div class="wis-card-t">📡 主路由现役端口映射总表 <span class="wis-pill acc" id="ext-rmap-badge">同步中…</span></div><div class="wis-muted" style="font-size:12px">从已对接主路由（RouterOS / OpenWrt / 爱快）自动拉取全部 WAN 端口映射，默认折叠不占屏；新建本机映射时自动防端口冲突</div></div>' +
+              '<div style="display:flex;gap:8px;align-items:center">' +
+                '<button type="button" class="wis-btn sm" id="ext-rmap-ref">🔄 重新拉取</button>' +
+                '<button type="button" class="wis-btn sm pri" id="ext-rmap-toggle">展开查看 ▾</button>' +
+              '</div>' +
             '</div>' +
-            '<div id="ext-rmap-body"><div class="wis-muted" style="font-size:12px">正在从主路由读取现役端口映射…</div></div>' +
+            '<div id="ext-rmap-body" style="display:none;margin-top:8px"><div class="wis-muted" style="font-size:12px">正在从主路由读取现役端口映射…</div></div>' +
           '</div>' +
         '</div>';
 
       var routerUsedPorts = {};
+      var rmapExpanded = false;
+      function setRmapExpanded(exp) {
+        rmapExpanded = !!exp;
+        var box = document.getElementById('ext-rmap-body');
+        var tbtn = document.getElementById('ext-rmap-toggle');
+        if (box) box.style.display = rmapExpanded ? '' : 'none';
+        if (tbtn) tbtn.textContent = rmapExpanded ? '收起 ▴' : '展开查看 ▾';
+      }
+      var rmapHd = document.getElementById('ext-rmap-hd');
+      if (rmapHd) rmapHd.onclick = function (e) {
+        if (e.target && e.target.id === 'ext-rmap-ref') return;
+        setRmapExpanded(!rmapExpanded);
+      };
       async function loadRouterPortMappingsCard() {
         var box = document.getElementById('ext-rmap-body');
         var badge = document.getElementById('ext-rmap-badge');
