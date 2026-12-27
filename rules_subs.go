@@ -804,6 +804,10 @@ func handleProviderDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	if name == "" || strings.Contains(name, "/") || strings.Contains(name, "\\") || strings.Contains(name, "..") {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid provider name"})
+		return
+	}
 	_ = os.Remove(filepath.Join(filepath.Dir(*mihomoCfgPath), "providers", name+".yaml"))
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

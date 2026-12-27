@@ -744,7 +744,7 @@ func handleProviderURL(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if err := os.WriteFile(*mihomoCfgPath, []byte(next), 0644); err != nil {
+	if err := os.WriteFile(*mihomoCfgPath, []byte(next), 0o600); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -842,7 +842,7 @@ func handleCustomRulesSave(w http.ResponseWriter, r *http.Request) {
 	if getBackendInfo().Active == "sing-box" {
 		if cfgBytes, _, err := compileSingBoxConfig(); err == nil {
 			if _, verr := validateSingBoxConfig(cfgBytes); verr == nil {
-				_ = os.WriteFile(singboxCfgPath, cfgBytes, 0644)
+				_ = os.WriteFile(singboxCfgPath, cfgBytes, 0o600)
 				_ = exec.Command("systemctl", "restart", singboxSvcName).Run()
 				flushMosDNSCache()
 			}
@@ -1182,7 +1182,7 @@ func handleServiceAction(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 				return
 			}
-			_ = os.WriteFile(singboxCfgPath, cfgBytes, 0644)
+			_ = os.WriteFile(singboxCfgPath, cfgBytes, 0o600)
 			out := runCmd("systemctl", "restart", singboxSvcName)
 			writeJSON(w, 200, map[string]any{"ok": true, "msg": "sing-box 配置已重新编译并重载", "out": out})
 			return

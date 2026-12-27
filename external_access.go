@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1188,6 +1189,11 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "请填写域名与 Cloudflare DNS API Token"})
 			return
 		}
+		validDomRe := regexp.MustCompile(`^(\*\.)?[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$`)
+		if !validDomRe.MatchString(dom) {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "域名格式不合法"})
+			return
+		}
 		homeDir, _ := os.UserHomeDir()
 		acmeBin := filepath.Join(homeDir, ".acme.sh", "acme.sh")
 		if _, serr := os.Stat(acmeBin); serr != nil {
@@ -1196,8 +1202,14 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 			if email == "" {
 				email = "admin@" + strings.TrimPrefix(dom, "*.")
 			}
+			validEmailRe := regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
+			if !validEmailRe.MatchString(email) {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "邮箱格式不合法"})
+				return
+			}
 			ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-			out, ierr := exec.CommandContext(ctx, "sh", "-c", "curl -fsSL https://get.acme.sh | sh -s email="+email).CombinedOutput()
+			cmd := exec.CommandContext(ctx, "sh", "-c", `curl -fsSL https://get.acme.sh | sh -s email="$1"`, "--", email)
+			out, ierr := cmd.CombinedOutput()
 			cancel()
 			if ierr != nil {
 				writeJSON(w, 200, map[string]any{"ok": false, "error": "自动安装 acme.sh 失败: " + strings.TrimSpace(string(out))})

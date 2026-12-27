@@ -857,7 +857,7 @@ func validateSingBoxConfig(cfgBytes []byte) (string, error) {
 		return "", fmt.Errorf("未安装 sing-box 二进制 (%s)", singboxBinPath)
 	}
 	tmpPath := "/tmp/ldm-singbox-check.json"
-	if err := os.WriteFile(tmpPath, cfgBytes, 0644); err != nil {
+	if err := os.WriteFile(tmpPath, cfgBytes, 0o600); err != nil {
 		return "", err
 	}
 	defer os.Remove(tmpPath)
@@ -941,7 +941,7 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = os.MkdirAll(filepath.Dir(singboxCfgPath), 0755)
-		if err := os.WriteFile(singboxCfgPath, cfgBytes, 0644); err != nil {
+		if err := os.WriteFile(singboxCfgPath, cfgBytes, 0o600); err != nil {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
