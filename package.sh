@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
 ARCH="${ARCH:-amd64}"
-VER="${VER:-v1.0.0}"
+VER="${VER:-v1.2.0}"
 OUT_DIR="$ROOT/dist"
 PKG_NAME="mam-gateway-${VER}-linux-${ARCH}"
 STAGE="$OUT_DIR/${PKG_NAME}"
@@ -83,14 +83,15 @@ install -m 0755 "$DIR/bin/sing-box" /usr/local/bin/sing-box
 install -m 0755 "$DIR/bin/mam-panel" /usr/local/bin/mam-panel
 
 echo "[4/7] 初始化 MosDNS / Mihomo / sing-box 配置与离线规则（不覆盖已有配置）..."
-mkdir -p /etc/mosdns/rules /etc/mihomo/rules /etc/sing-box /etc/wireguard /etc/mam /var/lib/mam /var/lib/ldm/snapshots
-for f in direct_domains.txt proxy_domains.txt realip_domains.txt block_domains.txt pcdn_domains.txt hosts.txt; do
+mkdir -p /etc/mosdns/rules /etc/mihomo/rules /etc/mihomo/providers /etc/sing-box /etc/wireguard /etc/mam /var/lib/mam /var/lib/ldm/snapshots
+for f in direct_domains.txt proxy_domains.txt realip_domains.txt block_domains.txt pcdn_domains.txt learned_cn.txt hosts.txt; do
   [[ -f "/etc/mosdns/rules/$f" ]] || touch "/etc/mosdns/rules/$f"
 done
 for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_cn.txt ad_block.txt geoip_cn.txt; do
   [[ -s "/etc/mosdns/rules/$f" ]] || [[ ! -f "$DIR/rules/$f" ]] || cp -p "$DIR/rules/$f" "/etc/mosdns/rules/$f"
 done
 [[ -f /etc/mihomo/config.yaml ]] || cp -p "$DIR/docker/mihomo-default.yaml" /etc/mihomo/config.yaml
+chmod 600 /etc/mihomo/config.yaml 2>/dev/null || true
 
 if [[ ! -f /etc/mosdns/config.yaml ]]; then
   cat > /etc/mosdns/config.yaml <<'YAML'
@@ -292,6 +293,24 @@ LimitNOFILE=1048576
 WantedBy=multi-user.target
 UNIT
 
+cat > /etc/systemd/system/mam-ecmp.service <<'UNIT'
+[Unit]
+Description=m@m Standalone ECMP Fast-Path Relay Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Nice=-5
+ExecStart=/usr/local/bin/mam-panel -ecmp-daemon
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
 cat > /etc/systemd/system/mam-panel.service <<UNIT
 [Unit]
 Description=m@m Gateway Web Control Panel
@@ -311,12 +330,13 @@ WantedBy=multi-user.target
 UNIT
 
 systemctl daemon-reload
-systemctl enable mosdns.service mihomo.service mam-panel.service >/dev/null 2>&1 || true
+systemctl enable mosdns.service mihomo.service mam-ecmp.service mam-panel.service >/dev/null 2>&1 || true
 
 echo "[7/7] 启动核心服务 (systemd)..."
 systemctl restart mosdns.service
 systemctl stop sing-box.service 2>/dev/null || true
 systemctl restart mihomo.service
+systemctl restart mam-ecmp.service
 systemctl restart mam-panel.service
 else
   echo "    未检测到 systemd，自动安装轻量 systemctl/journalctl 兼容层 (适配 Alpine / OpenWrt / 无 systemd 容器)..."
