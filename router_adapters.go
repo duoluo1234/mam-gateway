@@ -498,6 +498,25 @@ func ikuaiCall(base string, cli *http.Client, cookieHeader, funcName, action str
 	return io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 }
 
+func sanitizeIKuaiComment(s string) string {
+	s = strings.ReplaceAll(s, "m@m", "mam")
+	var sb strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+			r == '-' || r == '_' || r == '.' || r == ':' ||
+			(r >= 0x4e00 && r <= 0x9fff) {
+			sb.WriteRune(r)
+		} else if r == '/' || r == ' ' {
+			sb.WriteByte('-')
+		}
+	}
+	res := strings.Trim(sb.String(), "-")
+	if len([]rune(res)) > 30 {
+		res = string([]rune(res)[:30])
+	}
+	return res
+}
+
 func ikuaiRespOK(raw []byte) (bool, string) {
 	var r struct {
 		Result  int    `json:"Result"`
@@ -1110,7 +1129,7 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 					"netmask":   mask.String(),
 					"gateway":   gw,
 					"prio":      1,
-					"comment":   "m@m自动对接-" + cidr,
+					"comment":   sanitizeIKuaiComment("mam自动对接-" + cidr),
 				})
 				if cerr == nil {
 					if ok, _ := ikuaiRespOK(respRaw); ok {
@@ -1330,7 +1349,7 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 						"wan_port":  portStr,
 						"lan_addr":  gw,
 						"lan_port":  portStr,
-						"comment":   fmt.Sprintf("【%s】%s", tag, hp.Name),
+						"comment":   sanitizeIKuaiComment(tag + "-" + hp.Name),
 					})
 					if aerr != nil {
 						lastErr = aerr.Error()
@@ -1697,7 +1716,7 @@ func syncIKuaiDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarget)
 			"enabled": "yes",
 			"tagname": iface,
 			"mac":     mac,
-			"comment": "mam-dg:" + t.Name,
+			"comment": "mam-dg:" + sanitizeIKuaiComment(t.Name),
 		})
 		if aerr != nil {
 			return aerr
