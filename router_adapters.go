@@ -1143,3 +1143,279 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"ok": false, "error": "unknown router-adapter endpoint"})
 	}
 }
+
+// ============================================================================
+// 通用主路由设备全网阻断联动（RouterOS / OpenWrt / 爱快）
+//   - 仅管理带专属前缀（【m@m设备管控】 / mam_dg_ / mam-dg:）的规则，绝不触碰用户自有防火墙
+//   - 当设备分组命中 REJECT 定时断网窗口时自动下发，窗口结束自动撤除恢复全网上网
+// ============================================================================
+
+type RouterBlockTarget struct {
+	MAC   string
+	IP    string
+	Name  string
+	Group string
+}
+
+var (
+	routerBlockMu      sync.Mutex
+	lastRouterBlockSig string
+	routerBlockState   struct {
+		Configured bool   `json:"configured"`
+		RouterType string `json:"router_type"`
+		BlockedCnt int    `json:"blocked_count"`
+		LastSyncAt string `json:"last_sync_at"`
+		LastError  string `json:"last_error,omitempty"`
+	}
+)
+
+func getRouterBlockSyncStatus() map[string]any {
+	cfg := loadRouterAdapterConfig()
+	configured := strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.Password) != "" &&
+		(cfg.Type == "routeros" || cfg.Type == "openwrt" || cfg.Type == "ikuai")
+	routerBlockMu.Lock()
+	defer routerBlockMu.Unlock()
+	return map[string]any{
+		"configured":    configured,
+		"router_type":   cfg.Type,
+		"router_url":    cfg.BaseURL,
+		"blocked_count": routerBlockState.BlockedCnt,
+		"last_sync_at":  routerBlockState.LastSyncAt,
+		"last_error":    routerBlockState.LastError,
+	}
+}
+
+func syncRouterDeviceGroupBlocks(targets []RouterBlockTarget) {
+	cfg := loadRouterAdapterConfig()
+	if strings.TrimSpace(cfg.BaseURL) == "" || strings.TrimSpace(cfg.Password) == "" {
+		return
+	}
+	if cfg.Type != "routeros" && cfg.Type != "openwrt" && cfg.Type != "ikuai" {
+		return
+	}
+	// Deterministic signature to skip redundant API calls
+	parts := make([]string, 0, len(targets))
+	for _, t := range targets {
+		parts = append(parts, t.MAC+"|"+t.IP+"|"+t.Group)
+	}
+	// Simple insertion sort (small slice)
+	for i := 1; i < len(parts); i++ {
+		for j := i; j > 0 && parts[j] < parts[j-1]; j-- {
+			parts[j], parts[j-1] = parts[j-1], parts[j]
+		}
+	}
+	sig := cfg.Type + "@" + cfg.BaseURL + "#" + strings.Join(parts, ";")
+
+	routerBlockMu.Lock()
+	if sig == lastRouterBlockSig {
+		routerBlockMu.Unlock()
+		return
+	}
+	routerBlockMu.Unlock()
+
+	var err error
+	switch cfg.Type {
+	case "routeros":
+		err = syncRouterOSDeviceBlocks(cfg, targets)
+	case "openwrt":
+		err = syncOpenWrtDeviceBlocks(cfg, targets)
+	case "ikuai":
+		err = syncIKuaiDeviceBlocks(cfg, targets)
+	}
+
+	routerBlockMu.Lock()
+	routerBlockState.Configured = true
+	routerBlockState.RouterType = cfg.Type
+	routerBlockState.BlockedCnt = len(targets)
+	routerBlockState.LastSyncAt = time.Now().Format("2006-01-02 15:04:05")
+	if err != nil {
+		routerBlockState.LastError = err.Error()
+	} else {
+		routerBlockState.LastError = ""
+		lastRouterBlockSig = sig
+	}
+	routerBlockMu.Unlock()
+}
+
+func syncRouterOSDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarget) error {
+	const prefix = "【m@m设备管控】"
+	raw, err := rosAdapterReq(cfg, "GET", "/rest/ip/firewall/filter", nil)
+	if err != nil {
+		return err
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return err
+	}
+	firstForwardID := ""
+	existing := map[string]string{} // ip -> .id
+	for _, r := range rows {
+		id, _ := r[".id"].(string)
+		ch, _ := r["chain"].(string)
+		if ch == "forward" && firstForwardID == "" && id != "" {
+			firstForwardID = id
+		}
+		cmt, _ := r["comment"].(string)
+		if strings.HasPrefix(cmt, prefix) {
+			ip, _ := r["src-address"].(string)
+			if ip != "" && id != "" {
+				existing[ip] = id
+			}
+		}
+	}
+	want := map[string]RouterBlockTarget{}
+	for _, t := range targets {
+		if t.IP != "" {
+			want[t.IP] = t
+		}
+	}
+	// Remove obsolete managed block rules
+	for ip, id := range existing {
+		if _, keep := want[ip]; !keep {
+			_, _ = rosAdapterReq(cfg, "DELETE", "/rest/ip/firewall/filter/"+id, nil)
+		}
+	}
+	// Add missing managed block rules at top of forward chain
+	for ip, t := range want {
+		if _, ok := existing[ip]; ok {
+			continue
+		}
+		nm := t.Name
+		if nm == "" {
+			nm = ip
+		}
+		body := map[string]any{
+			"chain":              "forward",
+			"action":             "drop",
+			"src-address":        ip,
+			"out-interface-list": "WAN",
+			"comment":            fmt.Sprintf("%s%s (%s)", prefix, nm, t.Group),
+		}
+		if firstForwardID != "" {
+			body["place-before"] = firstForwardID
+		}
+		if _, perr := rosAdapterReq(cfg, "PUT", "/rest/ip/firewall/filter", body); perr != nil {
+			return perr
+		}
+	}
+	return nil
+}
+
+func syncOpenWrtDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarget) error {
+	tok, err := openwrtLogin(cfg)
+	if err != nil {
+		return err
+	}
+	res, err := openwrtUbusCall(cfg, tok, "uci", "get", map[string]any{"config": "firewall"})
+	if err != nil {
+		return err
+	}
+	var fw struct {
+		Values map[string]map[string]any `json:"values"`
+	}
+	_ = json.Unmarshal(res, &fw)
+
+	existing := map[string]string{} // mac -> section
+	for sec, vals := range fw.Values {
+		nm, _ := vals["name"].(string)
+		if strings.HasPrefix(nm, "mam_dg_") {
+			mac := normalizeMAC(fmt.Sprintf("%v", vals["src_mac"]))
+			if mac != "" {
+				existing[mac] = sec
+			}
+		}
+	}
+	want := map[string]RouterBlockTarget{}
+	for _, t := range targets {
+		mac := normalizeMAC(t.MAC)
+		if mac != "" {
+			want[mac] = t
+		}
+	}
+	changed := false
+	for mac, sec := range existing {
+		if _, keep := want[mac]; !keep {
+			_, _ = openwrtUbusCall(cfg, tok, "uci", "delete", map[string]any{"config": "firewall", "section": sec})
+			changed = true
+		}
+	}
+	for mac, t := range want {
+		if _, ok := existing[mac]; ok {
+			continue
+		}
+		secName := "mam_dg_" + strings.ReplaceAll(strings.ToLower(mac), ":", "")
+		_, _ = openwrtUbusCall(cfg, tok, "uci", "add", map[string]any{"config": "firewall", "type": "rule", "name": secName})
+		_, _ = openwrtUbusCall(cfg, tok, "uci", "set", map[string]any{
+			"config":  "firewall",
+			"section": secName,
+			"values": map[string]any{
+				"name":    secName + "_" + t.Group,
+				"src":     "lan",
+				"dest":    "wan",
+				"src_mac": mac,
+				"target":  "REJECT",
+			},
+		})
+		changed = true
+	}
+	if changed {
+		_, _ = openwrtUbusCall(cfg, tok, "uci", "commit", map[string]any{"config": "firewall"})
+		_, _ = openwrtUbusCall(cfg, tok, "file", "exec", map[string]any{"command": "/etc/init.d/firewall", "params": []string{"reload"}})
+	}
+	return nil
+}
+
+func syncIKuaiDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarget) error {
+	cli, ck, err := ikuaiLogin(cfg)
+	if err != nil {
+		return err
+	}
+	raw, err := ikuaiCall(cfg, cli, ck, "acl_mac", "show", map[string]any{"TYPE": "data", "limit": "0,500"})
+	if err != nil {
+		return err
+	}
+	var resp struct {
+		Data struct {
+			Data []struct {
+				ID      int    `json:"id"`
+				MAC     string `json:"mac"`
+				Comment string `json:"comment"`
+			} `json:"data"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(raw, &resp)
+
+	existing := map[string]int{} // mac -> id
+	for _, r := range resp.Data.Data {
+		if strings.HasPrefix(r.Comment, "mam-dg:") {
+			existing[normalizeMAC(r.MAC)] = r.ID
+		}
+	}
+	want := map[string]RouterBlockTarget{}
+	for _, t := range targets {
+		mac := normalizeMAC(t.MAC)
+		if mac != "" {
+			want[mac] = t
+		}
+	}
+	var delIDs []string
+	for mac, id := range existing {
+		if _, keep := want[mac]; !keep {
+			delIDs = append(delIDs, fmt.Sprintf("%d", id))
+		}
+	}
+	if len(delIDs) > 0 {
+		_, _ = ikuaiCall(cfg, cli, ck, "acl_mac", "del", map[string]any{"id": strings.Join(delIDs, ",")})
+	}
+	for mac, t := range want {
+		if _, ok := existing[mac]; ok {
+			continue
+		}
+		_, _ = ikuaiCall(cfg, cli, ck, "acl_mac", "add", map[string]any{
+			"enabled": "yes",
+			"mac":     mac,
+			"comment": "mam-dg:" + t.Name,
+		})
+	}
+	return nil
+}

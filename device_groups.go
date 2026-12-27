@@ -258,6 +258,7 @@ func reconcileDeviceGroupsAndForwards() {
 	defer clientPolicyMu.Unlock()
 
 	merged := loadClientPolicies()
+	var routerBlocks []RouterBlockTarget
 	for _, mem := range st.Members {
 		ip := strings.TrimSpace(mem.LastIP)
 		if parsed := net.ParseIP(ip); parsed == nil || parsed.To4() == nil {
@@ -272,8 +273,19 @@ func reconcileDeviceGroupsAndForwards() {
 			delete(merged, ip)
 		} else {
 			merged[ip] = tgt
+			if strings.EqualFold(tgt, "REJECT") {
+				routerBlocks = append(routerBlocks, RouterBlockTarget{
+					MAC:   mem.MAC,
+					IP:    ip,
+					Name:  mem.Name,
+					Group: g.Name,
+				})
+			}
 		}
 	}
+
+	// Universal router-level full-network block sync (RouterOS / OpenWrt / iKuai)
+	go syncRouterDeviceGroupBlocks(routerBlocks)
 
 	// Compute deterministic signature to skip unnecessary proxy reloads
 	keys := make([]string, 0, len(merged))
@@ -367,10 +379,11 @@ func handleDeviceGroupsAPI(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		writeJSON(w, 200, map[string]any{
-			"ok":       true,
-			"groups":   gViews,
-			"members":  st.Members,
-			"live_arp": macIPs,
+			"ok":            true,
+			"groups":        gViews,
+			"members":       st.Members,
+			"live_arp":      macIPs,
+			"router_status": getRouterBlockSyncStatus(),
 		})
 
 	case sub == "" && (r.Method == http.MethodPut || r.Method == http.MethodPost):

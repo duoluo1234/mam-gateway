@@ -8265,6 +8265,7 @@
       var dg = res[0] || {};
       var groups = dg.groups || [];
       var members = dg.members || [];
+      var rSt = dg.router_status || {};
       var clients = ((res[1] && res[1].clients) || []);
       var liveProxies = (res[2] && res[2].proxies) || {};
 
@@ -8275,20 +8276,30 @@
       var tgtLabel = function (t) {
         if (!t) return '跟随网关全局分流规则';
         if (t === 'DIRECT') return 'DIRECT (纯直连免代理)';
-        if (t === 'REJECT') return 'REJECT (断网拦截)';
+        if (t === 'REJECT') return 'REJECT (全网断网拦截)';
         return t;
       };
+      var routerBanner = rSt.configured
+        ? '<div style="margin-bottom:12px;padding:9px 12px;border-radius:10px;background:rgba(16,185,129,.11);border:1px solid rgba(52,211,153,.3);font-size:12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
+            '<span style="color:#6ee7b7">✅ 已通用对接主路由（<b>' + esc(String(rSt.router_type || '').toUpperCase()) + '</b>）：当分组进入「断网拦截 (REJECT)」时，自动向主路由防火墙下发真全网阻断（含国内直连），定时结束自动恢复</span>' +
+            (rSt.blocked_count > 0 ? '<span class="wis-pill warn">当前主路由阻断 ' + rSt.blocked_count + ' 台</span>' : '<span class="wis-pill ok">当前无阻断设备</span>') +
+          '</div>'
+        : '<div style="margin-bottom:12px;padding:9px 12px;border-radius:10px;background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.28);font-size:12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
+            '<span>⚠️ 尚未配置主路由对接凭据：当前断网仅拦截走代理的流量；在「设置 → 主路由自动对接」填好地址密码（支持 RouterOS / OpenWrt / 爱快）后，将自动开启主路由全网真断网与自动恢复。</span>' +
+            '<button type="button" class="wis-btn sm" id="dg-go-router">去对接主路由 →</button>' +
+          '</div>';
 
       root.innerHTML =
         '<div style="display:flex;flex-direction:column;gap:14px">' +
           '<div class="wis-card">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
-              '<div><div class="wis-card-t">👨‍👩‍👧‍👦 设备分组管控与儿童定时策略 (MAC 身份跟随)</div><div class="wis-muted" style="font-size:12px">以设备 MAC 地址为主键绑定分组，设备 DHCP 换 IP 后后台 30 秒内自动跟随更新规则；支持跨午夜定时断网/切换策略（如 22:30-07:00）</div></div>' +
+              '<div><div class="wis-card-t">设备分组管控与儿童定时策略 (MAC 身份跟随 · 通用主路由联动)</div><div class="wis-muted" style="font-size:12px">以设备 MAC 地址为主键绑定分组，设备 DHCP 换 IP 后后台 30 秒内自动跟随更新规则；支持跨午夜定时真断网/切换策略（如 22:30-07:00）</div></div>' +
               '<div style="display:flex;gap:8px">' +
                 '<button type="button" class="wis-btn sm" id="dg-add-grp">+ 新增自定义分组</button>' +
                 '<button type="button" class="wis-btn sm pri" id="dg-save-grps">💾 保存分组策略</button>' +
               '</div>' +
             '</div>' +
+            routerBanner +
             '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px" id="dg-grp-grid">' +
               groups.map(function (g, gi) {
                 return '<div style="padding:12px 14px;border-radius:12px;border:1px solid rgba(148,163,184,.18);background:rgba(15,23,42,.38);display:flex;flex-direction:column;gap:8px">' +
@@ -8368,6 +8379,8 @@
           document.getElementById('dg-in-name').value = pts[2] || '';
         };
       }
+      var goRouterBtn = document.getElementById('dg-go-router');
+      if (goRouterBtn) goRouterBtn.onclick = function () { navigate('settings', 'router-adapter'); };
       document.getElementById('dg-add-grp').onclick = async function () {
         var nm = prompt('请输入新设备分组名称（如：游戏主机专线组）：');
         if (!nm || !nm.trim()) return;
