@@ -1139,6 +1139,46 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 
+	case sub == "port-mappings" && r.Method == http.MethodGet:
+		cfg := loadRouterAdapterConfig()
+		if strings.TrimSpace(cfg.Password) == "" {
+			if rosCfg, ok := loadROSTelemetryConfig(); ok && rosCfg.Pass != "" {
+				cfg.Type = "routeros"
+				cfg.BaseURL = rosCfg.URL
+				cfg.Username = rosCfg.User
+				cfg.Password = rosCfg.Pass
+				cfg.SkipTLSVerify = true
+			}
+		}
+		if strings.TrimSpace(cfg.BaseURL) == "" || strings.TrimSpace(cfg.Password) == "" {
+			writeJSON(w, 200, map[string]any{
+				"ok":          true,
+				"configured":  false,
+				"router_type": cfg.Type,
+				"items":       []RouterPortMapping{},
+			})
+			return
+		}
+		items, err := fetchRouterPortMappings(cfg)
+		if err != nil {
+			writeJSON(w, 200, map[string]any{
+				"ok":          false,
+				"configured":  true,
+				"router_type": cfg.Type,
+				"error":       err.Error(),
+				"items":       []RouterPortMapping{},
+			})
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok":          true,
+			"configured":  true,
+			"router_type": cfg.Type,
+			"router_url":  cfg.BaseURL,
+			"count":       len(items),
+			"items":       items,
+		})
+
 	default:
 		writeJSON(w, 404, map[string]any{"ok": false, "error": "unknown router-adapter endpoint"})
 	}
@@ -1418,4 +1458,196 @@ func syncIKuaiDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarget)
 		})
 	}
 	return nil
+}
+
+// ============================================================================
+// 通用主路由现役端口映射只读拉取（RouterOS / OpenWrt / 爱快）
+// ============================================================================
+
+type RouterPortMapping struct {
+	ID         string `json:"id"`
+	Source     string `json:"source"`      // "routeros" | "openwrt" | "ikuai"
+	Stack      string `json:"stack"`       // "ipv4" | "ipv6"
+	Protocol   string `json:"protocol"`    // "TCP" | "UDP" | "TCP/UDP"
+	ListenPort string `json:"listen_port"`
+	TargetAddr string `json:"target_addr"`
+	TargetPort string `json:"target_port"`
+	Enabled    bool   `json:"enabled"`
+	Comment    string `json:"comment"`
+	InIface    string `json:"in_iface,omitempty"`
+}
+
+func fetchRouterPortMappings(cfg RouterAdapterConfig) ([]RouterPortMapping, error) {
+	switch cfg.Type {
+	case "routeros":
+		var out []RouterPortMapping
+		if b, err := rosAdapterReq(cfg, "GET", "/rest/ip/firewall/nat", nil); err == nil {
+			var rows []map[string]any
+			_ = json.Unmarshal(b, &rows)
+			for _, r := range rows {
+				if r["chain"] != "dstnat" || r["action"] != "dst-nat" {
+					continue
+				}
+				dp, _ := r["dst-port"].(string)
+				if dp == "" || dp == "53" {
+					continue
+				}
+				ta, _ := r["to-addresses"].(string)
+				tp, _ := r["to-ports"].(string)
+				if tp == "" {
+					tp = dp
+				}
+				proto, _ := r["protocol"].(string)
+				cmt, _ := r["comment"].(string)
+				inIf, _ := r["in-interface-list"].(string)
+				if inIf == "" {
+					inIf, _ = r["in-interface"].(string)
+				}
+				dis, _ := r["disabled"].(string)
+				id, _ := r[".id"].(string)
+				out = append(out, RouterPortMapping{
+					ID:         "v4-" + id,
+					Source:     "routeros",
+					Stack:      "ipv4",
+					Protocol:   strings.ToUpper(proto),
+					ListenPort: dp,
+					TargetAddr: ta,
+					TargetPort: tp,
+					Enabled:    dis != "true",
+					Comment:    cmt,
+					InIface:    inIf,
+				})
+			}
+		} else {
+			return nil, err
+		}
+		if b6, err := rosAdapterReq(cfg, "GET", "/rest/ipv6/firewall/nat", nil); err == nil {
+			var rows []map[string]any
+			_ = json.Unmarshal(b6, &rows)
+			for _, r := range rows {
+				if r["chain"] != "dstnat" || r["action"] != "dst-nat" {
+					continue
+				}
+				dp, _ := r["dst-port"].(string)
+				if dp == "" {
+					continue
+				}
+				ta, _ := r["to-address"].(string)
+				tp, _ := r["to-ports"].(string)
+				if tp == "" {
+					tp = dp
+				}
+				proto, _ := r["protocol"].(string)
+				cmt, _ := r["comment"].(string)
+				inIf, _ := r["in-interface-list"].(string)
+				dis, _ := r["disabled"].(string)
+				id, _ := r[".id"].(string)
+				out = append(out, RouterPortMapping{
+					ID:         "v6-" + id,
+					Source:     "routeros",
+					Stack:      "ipv6",
+					Protocol:   strings.ToUpper(proto),
+					ListenPort: dp,
+					TargetAddr: strings.TrimSuffix(ta, "/128"),
+					TargetPort: tp,
+					Enabled:    dis != "true",
+					Comment:    cmt,
+					InIface:    inIf,
+				})
+			}
+		}
+		return out, nil
+
+	case "openwrt":
+		tok, err := openwrtLogin(cfg)
+		if err != nil {
+			return nil, err
+		}
+		res, err := openwrtUbusCall(cfg, tok, "uci", "get", map[string]any{"config": "firewall"})
+		if err != nil {
+			return nil, err
+		}
+		var fw struct {
+			Values map[string]map[string]any `json:"values"`
+		}
+		_ = json.Unmarshal(res, &fw)
+		var out []RouterPortMapping
+		for sec, v := range fw.Values {
+			if v[".type"] != "redirect" {
+				continue
+			}
+			dp := fmt.Sprintf("%v", v["src_dport"])
+			if dp == "" || dp == "<nil>" {
+				continue
+			}
+			ta := fmt.Sprintf("%v", v["dest_ip"])
+			tp := fmt.Sprintf("%v", v["dest_port"])
+			if tp == "" || tp == "<nil>" {
+				tp = dp
+			}
+			proto := strings.ToUpper(fmt.Sprintf("%v", v["proto"]))
+			if proto == "<NIL>" || proto == "" {
+				proto = "TCP/UDP"
+			}
+			nm, _ := v["name"].(string)
+			en := fmt.Sprintf("%v", v["enabled"]) != "0"
+			out = append(out, RouterPortMapping{
+				ID:         sec,
+				Source:     "openwrt",
+				Stack:      "ipv4",
+				Protocol:   proto,
+				ListenPort: dp,
+				TargetAddr: ta,
+				TargetPort: tp,
+				Enabled:    en,
+				Comment:    nm,
+				InIface:    fmt.Sprintf("%v", v["src"]),
+			})
+		}
+		return out, nil
+
+	case "ikuai":
+		cli, ck, err := ikuaiLogin(cfg)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := ikuaiCall(cfg, cli, ck, "dnat", "show", map[string]any{"TYPE": "data", "limit": "0,500"})
+		if err != nil {
+			return nil, err
+		}
+		var resp struct {
+			Data struct {
+				Data []struct {
+					ID        int    `json:"id"`
+					Enabled   string `json:"enabled"`
+					Protocol  string `json:"protocol"`
+					WanPort   string `json:"wan_port"`
+					LanAddr   string `json:"lan_addr"`
+					LanPort   string `json:"lan_port"`
+					Interface string `json:"interface"`
+					Comment   string `json:"comment"`
+				} `json:"data"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(raw, &resp)
+		var out []RouterPortMapping
+		for _, r := range resp.Data.Data {
+			out = append(out, RouterPortMapping{
+				ID:         fmt.Sprintf("%d", r.ID),
+				Source:     "ikuai",
+				Stack:      "ipv4",
+				Protocol:   strings.ToUpper(r.Protocol),
+				ListenPort: r.WanPort,
+				TargetAddr: r.LanAddr,
+				TargetPort: r.LanPort,
+				Enabled:    r.Enabled != "no",
+				Comment:    r.Comment,
+				InIface:    r.Interface,
+			})
+		}
+		return out, nil
+
+	default:
+		return []RouterPortMapping{}, nil
+	}
 }

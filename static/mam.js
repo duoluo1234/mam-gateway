@@ -8734,10 +8734,66 @@
                   '<td class="wis-mono" style="font-size:11.5px">' + stObj.active_conns + ' 连接 · ↓' + fmtBytes(stObj.rx_bytes) + ' / ↑' + fmtBytes(stObj.tx_bytes) + '</td>' +
                   '<td style="text-align:right"><button type="button" class="wis-btn sm" data-pf-del="' + pi + '" style="color:#f87171">删除</button></td>' +
                 '</tr>';
-              }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:14px">暂无端口映射规则</td></tr>') + '</tbody>' +
+              }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:14px">暂无本机托管端口映射规则</td></tr>') + '</tbody>' +
             '</table></div>' +
           '</div>' +
+
+          /* 5. Main Router Active Port Mappings (Read-only Universal Sync) */
+          '<div class="wis-card">' +
+            '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
+              '<div><div class="wis-card-t">📡 主路由现役端口映射总表 <span class="wis-pill acc" id="ext-rmap-badge">同步中…</span></div><div class="wis-muted" style="font-size:12px">从已对接主路由（RouterOS / OpenWrt / 爱快）自动拉取全部 WAN 端口映射，一屏总览防冲突；高速直通映射保留在主路由硬件转发，无需迁至本机</div></div>' +
+              '<button type="button" class="wis-btn sm" id="ext-rmap-ref">🔄 重新拉取</button>' +
+            '</div>' +
+            '<div id="ext-rmap-body"><div class="wis-muted" style="font-size:12px">正在从主路由读取现役端口映射…</div></div>' +
+          '</div>' +
         '</div>';
+
+      var routerUsedPorts = {};
+      async function loadRouterPortMappingsCard() {
+        var box = document.getElementById('ext-rmap-body');
+        var badge = document.getElementById('ext-rmap-badge');
+        if (!box) return;
+        try {
+          var pm = await api('/router-adapter/port-mappings');
+          if (!pm.configured) {
+            if (badge) { badge.className = 'wis-pill warn'; badge.textContent = '未对接主路由'; }
+            box.innerHTML = '<div class="wis-muted" style="font-size:12px">尚未在「设置 → 主路由自动对接」填写主路由凭据，配置后将自动拉取主路由现役端口映射总表。</div>';
+            return;
+          }
+          if (!pm.ok) {
+            if (badge) { badge.className = 'wis-pill bad'; badge.textContent = '拉取失败'; }
+            box.innerHTML = '<div class="wis-muted" style="font-size:12px;color:#f87171">' + esc(pm.error || '无法连接主路由') + '</div>';
+            return;
+          }
+          var items = pm.items || [];
+          routerUsedPorts = {};
+          items.forEach(function (it) { if (it.enabled && it.listen_port) routerUsedPorts[String(it.listen_port)] = it.comment || it.target_addr; });
+          if (badge) { badge.className = 'wis-pill ok'; badge.textContent = String(pm.router_type || '').toUpperCase() + ' · ' + items.length + ' 条'; }
+          if (!items.length) {
+            box.innerHTML = '<div class="wis-muted" style="font-size:12px;text-align:center;padding:12px">主路由当前暂无 WAN 端口映射规则</div>';
+            return;
+          }
+          box.innerHTML = '<div style="overflow-x:auto"><table class="wis-tbl" style="width:100%">' +
+            '<thead><tr><th>协议栈</th><th>协议 / 外部端口</th><th>内网映射目标</th><th>状态</th><th>主路由备注</th></tr></thead>' +
+            '<tbody>' + items.map(function (it) {
+              var stkCls = it.stack === 'ipv6' ? 'acc' : 'ok';
+              var tgt = (it.target_addr || '-') + (it.target_port ? (':' + it.target_port) : '');
+              return '<tr>' +
+                '<td><span class="wis-pill ' + stkCls + '">' + esc((it.stack || 'ipv4').toUpperCase()) + '</span></td>' +
+                '<td class="wis-mono"><span class="wis-pill">' + esc(it.protocol || '-') + '</span> <b>:' + esc(it.listen_port || '-') + '</b></td>' +
+                '<td class="wis-mono" style="font-size:11.5px">' + esc(tgt) + '</td>' +
+                '<td>' + (it.enabled ? '<span class="wis-pill ok">已启用</span>' : '<span class="wis-pill">已停用</span>') + '</td>' +
+                '<td style="font-size:12px">' + esc(it.comment || '-') + '</td>' +
+              '</tr>';
+            }).join('') + '</tbody></table></div>';
+        } catch (e) {
+          if (badge) { badge.className = 'wis-pill bad'; badge.textContent = '异常'; }
+          box.innerHTML = '<div class="wis-muted" style="font-size:12px;color:#f87171">' + esc(e.message) + '</div>';
+        }
+      }
+      var rmapRefBtn = document.getElementById('ext-rmap-ref');
+      if (rmapRefBtn) rmapRefBtn.onclick = loadRouterPortMappingsCard;
+      loadRouterPortMappingsCard();
 
       // Bind handlers
       document.getElementById('ddns-add').onclick = function () {
@@ -8861,6 +8917,7 @@
         var tip = document.getElementById('pf-tip').value.trim();
         var tmac = document.getElementById('pf-mac').value.trim();
         if (!lp || !tp || (!tip && !tmac)) { toast('请完整填写外部端口、目标设备 IP/MAC 与内部端口', true); return; }
+        if (routerUsedPorts[String(lp)] && !confirm('⚠️ 主路由已存在外部端口 :' + lp + ' 的映射（' + routerUsedPorts[String(lp)] + '），是否仍要在本机添加监听？')) return;
         pFwds.push({ id: 'pf-' + Date.now(), name: document.getElementById('pf-name').value.trim() || ('端口 ' + lp), enabled: true, protocol: document.getElementById('pf-proto').value, listen_port: lp, target_mac: tmac, target_ip: tip, target_port: tp });
         saveExtState('端口映射已生效');
       };
