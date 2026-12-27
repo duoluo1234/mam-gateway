@@ -28,9 +28,10 @@ import (
 const deviceGroupsStateFile = "/etc/mam/device-groups.json"
 
 var (
-	deviceGroupsMu        sync.Mutex
-	lastAppliedGroupMapMu sync.Mutex
-	lastAppliedGroupSig   string
+	deviceGroupsMu         sync.Mutex
+	lastAppliedGroupMapMu  sync.Mutex
+	lastAppliedGroupSig    string
+	lastAppliedGroupInited bool
 )
 
 type DeviceGroupDef struct {
@@ -300,7 +301,7 @@ func reconcileDeviceGroupsAndForwards() {
 	sig := sigBuilder.String()
 
 	lastAppliedGroupMapMu.Lock()
-	same := (sig == lastAppliedGroupSig)
+	same := lastAppliedGroupInited && (sig == lastAppliedGroupSig)
 	lastAppliedGroupMapMu.Unlock()
 	if same {
 		return
@@ -321,6 +322,7 @@ func reconcileDeviceGroupsAndForwards() {
 	}
 	lastAppliedGroupMapMu.Lock()
 	lastAppliedGroupSig = sig
+	lastAppliedGroupInited = true
 	lastAppliedGroupMapMu.Unlock()
 }
 
