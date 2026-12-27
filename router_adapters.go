@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"crypto/tls"
 	"encoding/base64"
@@ -150,6 +151,7 @@ func saveRouterAdapterConfig(cfg RouterAdapterConfig) error {
 }
 
 func newAdapterHTTPClient(skipVerify bool, timeout time.Duration) *http.Client {
+	baseDialer := &net.Dialer{Timeout: timeout}
 	return &http.Client{
 		Timeout: timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -162,8 +164,39 @@ func newAdapterHTTPClient(skipVerify bool, timeout time.Duration) *http.Client {
 			return nil
 		},
 		Transport: &http.Transport{
+			Proxy:             nil,
 			TLSClientConfig:   &tls.Config{InsecureSkipVerify: skipVerify},
 			DisableKeepAlives: true,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				cleanHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+				if cleanHost == "" || cleanHost == "localhost" || strings.HasSuffix(cleanHost, ".localhost") {
+					return nil, fmt.Errorf("禁止连接回环地址 (%s)", host)
+				}
+				if ip := net.ParseIP(cleanHost); ip != nil {
+					if isForbiddenRouterIP(ip) {
+						return nil, fmt.Errorf("禁止连接回环/链路本地/多播地址 (%s)", ip.String())
+					}
+					return baseDialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				}
+				ips, lerr := net.DefaultResolver.LookupIPAddr(ctx, cleanHost)
+				if lerr != nil || len(ips) == 0 {
+					return nil, fmt.Errorf("无法解析主路由主机 %s: %v", host, lerr)
+				}
+				var allowedIP net.IP
+				for _, r := range ips {
+					if isForbiddenRouterIP(r.IP) {
+						return nil, fmt.Errorf("主路由主机 %s 解析到禁止连接的地址 (%s)", host, r.IP.String())
+					}
+					if allowedIP == nil {
+						allowedIP = r.IP
+					}
+				}
+				return baseDialer.DialContext(ctx, network, net.JoinHostPort(allowedIP.String(), port))
+			},
 		},
 	}
 }
@@ -449,6 +482,9 @@ func ikuaiLogin(cfg RouterAdapterConfig) (*http.Client, string, string, error) {
 			}
 		} else if strings.HasPrefix(base, "http://") {
 			base = strings.Replace(base, "http://", "https://", 1)
+		}
+		if verr := validateRouterBaseURL(base); verr != nil {
+			return nil, "", "", fmt.Errorf("爱快重定向目标被安全拦截: %w", verr)
 		}
 		resp, err = cli.Post(base+"/Action/login", "application/json", bytes.NewReader(b))
 		if err != nil {
@@ -775,7 +811,7 @@ func isSafeRouterIface(s string) bool {
 }
 
 func isForbiddenRouterIP(ip net.IP) bool {
-	return ip != nil && (ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified())
+	return ip != nil && (ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast())
 }
 
 func validateRouterBaseURL(raw string) error {
@@ -793,11 +829,15 @@ func validateRouterBaseURL(raw string) error {
 		}
 		return nil
 	}
-	if ips, lerr := net.LookupIP(host); lerr == nil {
-		for _, ip := range ips {
-			if isForbiddenRouterIP(ip) {
-				return fmt.Errorf("主路由域名 %s 解析到禁止访问的地址 (%s)", host, ip.String())
-			}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	ips, lerr := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if lerr != nil || len(ips) == 0 {
+		return fmt.Errorf("无法解析主路由域名 %s，已拒绝访问", host)
+	}
+	for _, r := range ips {
+		if isForbiddenRouterIP(r.IP) {
+			return fmt.Errorf("主路由域名 %s 解析到禁止访问的地址 (%s)", host, r.IP.String())
 		}
 	}
 	return nil
@@ -1127,6 +1167,10 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 
 	case sub == "apply" && r.Method == http.MethodPost:
 		cfg := loadRouterAdapterConfig()
+		if err := validateRouterBaseURL(cfg.BaseURL); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 		gw := strings.TrimSpace(cfg.GatewayIP)
 		if net.ParseIP(gw) == nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "无效的 m@m 网关 IP"})
@@ -1262,6 +1306,10 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 
 	case sub == "sync-inbounds" && r.Method == http.MethodPost:
 		cfg := loadRouterAdapterConfig()
+		if err := validateRouterBaseURL(cfg.BaseURL); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 		gw := strings.TrimSpace(cfg.GatewayIP)
 		if net.ParseIP(gw) == nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "无效的 m@m 网关 IPv4 地址"})
@@ -1510,6 +1558,10 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		if err := validateRouterBaseURL(cfg.BaseURL); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "configured": true, "router_type": cfg.Type, "error": err.Error(), "items": []RouterPortMapping{}})
+			return
+		}
 		items, err := fetchRouterPortMappings(cfg)
 		if err != nil {
 			writeJSON(w, 200, map[string]any{
@@ -1582,6 +1634,12 @@ func syncRouterDeviceGroupBlocks(targets []RouterBlockTarget) {
 		return
 	}
 	if cfg.Type != "routeros" && cfg.Type != "openwrt" && cfg.Type != "ikuai" {
+		return
+	}
+	if err := validateRouterBaseURL(cfg.BaseURL); err != nil {
+		routerBlockMu.Lock()
+		routerBlockState.LastError = err.Error()
+		routerBlockMu.Unlock()
 		return
 	}
 	// Deterministic signature to skip redundant API calls

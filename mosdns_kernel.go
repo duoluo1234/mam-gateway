@@ -111,7 +111,10 @@ func installMosDNSBinaryBytesOpts(raw []byte, saveBackup bool) (string, error) {
 	}
 
 	// 备份旧版（跳过回滚场景，防止损坏版本覆盖唯一好备份）
-	oldBytes, _ := os.ReadFile(mosdnsBinPath)
+	oldBytes, oldReadErr := os.ReadFile(mosdnsBinPath)
+	if oldReadErr != nil && !os.IsNotExist(oldReadErr) {
+		return "", fmt.Errorf("读取当前 mosdns 二进制失败，已中止更新: %w", oldReadErr)
+	}
 	if saveBackup && len(oldBytes) > 0 {
 		if err := os.WriteFile(mosdnsBackupPath, oldBytes, 0o755); err != nil {
 			return "", fmt.Errorf("备份旧 mosdns 失败，已中止更新: %w", err)
@@ -123,21 +126,29 @@ func installMosDNSBinaryBytesOpts(raw []byte, saveBackup bool) (string, error) {
 	_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
 	out, err := exec.Command("systemctl", "restart", "mosdns.service").CombinedOutput()
 	if err != nil || !waitMosDNSActive(4*time.Second) {
+		rbOK := false
 		if len(oldBytes) > 0 {
 			if rtf, rerr := os.CreateTemp(filepath.Dir(mosdnsBinPath), ".mosdns-rb-*"); rerr == nil {
 				rbPath := rtf.Name()
 				_ = rtf.Close()
-				_ = os.WriteFile(rbPath, oldBytes, 0o755)
-				_ = os.Chmod(rbPath, 0o755)
-				_ = os.Rename(rbPath, mosdnsBinPath)
+				if os.WriteFile(rbPath, oldBytes, 0o755) == nil && os.Chmod(rbPath, 0o755) == nil && os.Rename(rbPath, mosdnsBinPath) == nil {
+					_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
+					if exec.Command("systemctl", "restart", "mosdns.service").Run() == nil && waitMosDNSActive(4*time.Second) {
+						rbOK = true
+					}
+				} else {
+					_ = os.Remove(rbPath)
+				}
 			}
-			_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
-			_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
+		}
+		rbNote := "已自动回滚并恢复旧版"
+		if !rbOK {
+			rbNote = "自动回滚失败，请人工检查 /usr/local/bin/mosdns"
 		}
 		if err != nil {
-			return "", fmt.Errorf("重启 mosdns 失败（已自动回滚旧版）: %v (%s)", err, strings.TrimSpace(string(out)))
+			return "", fmt.Errorf("重启 mosdns 失败（%s）: %v (%s)", rbNote, err, strings.TrimSpace(string(out)))
 		}
-		return "", fmt.Errorf("新 mosdns 启动后未保持存活，已自动回滚旧版")
+		return "", fmt.Errorf("新 mosdns 启动后未保持存活（%s）", rbNote)
 	}
 	sysCache.mu.Lock()
 	sysCache.mosdnsVer = ver

@@ -649,8 +649,16 @@ func saveAndApplyMosDNSConfig(cfg MosDNSConfig, restart bool) error {
 	}
 	cfg.UpdatedAt = time.Now().Unix()
 
-	oldState, _ := os.ReadFile(mosdnsStateJSON)
-	oldYAML, _ := os.ReadFile(mosdnsCfgYAML)
+	oldState, oldStateErr := os.ReadFile(mosdnsStateJSON)
+	if oldStateErr != nil && !os.IsNotExist(oldStateErr) {
+		return fmt.Errorf("读取旧 mosdns-state.json 失败，已中止保存: %w", oldStateErr)
+	}
+	hadOldState := (oldStateErr == nil)
+	oldYAML, oldYAMLErr := os.ReadFile(mosdnsCfgYAML)
+	if oldYAMLErr != nil && !os.IsNotExist(oldYAMLErr) {
+		return fmt.Errorf("读取旧 mosdns.yaml 失败，已中止保存: %w", oldYAMLErr)
+	}
+	hadOldYAML := (oldYAMLErr == nil)
 
 	b, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -663,19 +671,32 @@ func saveAndApplyMosDNSConfig(cfg MosDNSConfig, restart bool) error {
 	// 若上游配置绑定了指定国家策略组/节点，自动同步本地专属 SOCKS5 listeners 到代理内核
 	syncMosDNSSocksListenersToProxy()
 
-	rollbackAll := func() {
-		if len(oldState) > 0 {
-			_ = atomicWriteFile(mosdnsStateJSON, oldState, 0o600)
+	rollbackAll := func() error {
+		var rbErrs []string
+		if hadOldState {
+			if e := atomicWriteFile(mosdnsStateJSON, oldState, 0o600); e != nil {
+				rbErrs = append(rbErrs, "恢复 state 失败: "+e.Error())
+			}
+		} else {
+			_ = os.Remove(mosdnsStateJSON)
 		}
-		if len(oldYAML) > 0 {
-			_ = atomicWriteFile(mosdnsCfgYAML, oldYAML, 0o644)
+		if hadOldYAML {
+			if e := atomicWriteFile(mosdnsCfgYAML, oldYAML, 0o644); e != nil {
+				rbErrs = append(rbErrs, "恢复 YAML 失败: "+e.Error())
+			}
+		} else {
+			_ = os.Remove(mosdnsCfgYAML)
 		}
 		syncMosDNSSocksListenersToProxy()
+		if len(rbErrs) > 0 {
+			return fmt.Errorf("%s", strings.Join(rbErrs, "; "))
+		}
+		return nil
 	}
 
 	yamlText := renderMosDNSYAML(cfg)
 	if err := atomicWriteFile(mosdnsCfgYAML, []byte(yamlText), 0o644); err != nil {
-		rollbackAll()
+		_ = rollbackAll()
 		return err
 	}
 
@@ -683,13 +704,18 @@ func saveAndApplyMosDNSConfig(cfg MosDNSConfig, restart bool) error {
 		_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
 		out, err := exec.Command("systemctl", "restart", "mosdns.service").CombinedOutput()
 		if err != nil || !waitMosDNSActive(4*time.Second) {
-			rollbackAll()
+			rbErr := rollbackAll()
 			_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
-			_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
-			if err != nil {
-				return fmt.Errorf("重启 mosdns.service 失败（已自动回滚旧配置）: %v (%s)", err, strings.TrimSpace(string(out)))
+			rbOut, rbRestartErr := exec.Command("systemctl", "restart", "mosdns.service").CombinedOutput()
+			rbHealthy := (rbRestartErr == nil && waitMosDNSActive(4*time.Second))
+			rbNote := "已自动回滚并恢复旧配置"
+			if rbErr != nil || !rbHealthy {
+				rbNote = fmt.Sprintf("回滚恢复异常(%v / %v %s)", rbErr, rbRestartErr, strings.TrimSpace(string(rbOut)))
 			}
-			return fmt.Errorf("mosdns.service 启动后未保持存活，已自动回滚旧配置")
+			if err != nil {
+				return fmt.Errorf("重启 mosdns.service 失败（%s）: %v (%s)", rbNote, err, strings.TrimSpace(string(out)))
+			}
+			return fmt.Errorf("mosdns.service 启动后未保持存活（%s）", rbNote)
 		}
 		mosdnsProbeCache.mu.Lock()
 		mosdnsProbeCache.at = time.Time{}
@@ -1143,19 +1169,30 @@ func handleMosDNSRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := filepath.Join(mosdnsRulesDir, fn)
-	oldRuleBytes, hadOldRuleErr := os.ReadFile(p)
+	oldRuleBytes, oldRuleErr := os.ReadFile(p)
+	if oldRuleErr != nil && !os.IsNotExist(oldRuleErr) {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "读取旧规则文件失败: " + oldRuleErr.Error()})
+		return
+	}
+	hadOldRule := (oldRuleErr == nil)
 	if err := atomicWriteFile(p, []byte(strings.ReplaceAll(req.Content, "\r\n", "\n")), 0o644); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
 	if out, rerr := exec.Command("systemctl", "restart", "mosdns.service").CombinedOutput(); rerr != nil || !waitMosDNSActive(4*time.Second) {
-		if hadOldRuleErr == nil {
+		if hadOldRule {
 			_ = atomicWriteFile(p, oldRuleBytes, 0o644)
-			_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
-			_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
+		} else {
+			_ = os.Remove(p)
 		}
-		writeJSON(w, 500, map[string]any{"ok": false, "error": fmt.Sprintf("规则写入后重启 mosdns 失败（已回滚）: %v %s", rerr, strings.TrimSpace(string(out)))})
+		_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
+		rbErr := exec.Command("systemctl", "restart", "mosdns.service").Run()
+		rbStatus := "已回滚"
+		if rbErr != nil || !waitMosDNSActive(3*time.Second) {
+			rbStatus = "回滚重启异常，请检查 mosdns 状态"
+		}
+		writeJSON(w, 500, map[string]any{"ok": false, "error": fmt.Sprintf("规则写入后重启 mosdns 失败（%s）: %v %s", rbStatus, rerr, strings.TrimSpace(string(out)))})
 		return
 	}
 

@@ -129,7 +129,7 @@ func saveDNSHostsOptState(st DNSHostsOptState) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dnsHostsOptStateFile, append(b, '\n'), 0o644)
+	return atomicWriteFile(dnsHostsOptStateFile, append(b, '\n'), 0o600)
 }
 
 func sampleRandomIPFromCIDR(cidr string, rng *rand.Rand) string {
@@ -169,11 +169,14 @@ func sampleRandomIPFromCIDR(cidr string, rng *rand.Rand) string {
 
 func probeTCPOrCFEdge(ipStr string, port int, checkCFTrace bool, physIface string) (ms int64, colo string, ok bool) {
 	parsed := net.ParseIP(strings.TrimSpace(ipStr))
-	if parsed == nil {
+	if !isAllowedHostsProbeIP(parsed) {
 		return 0, "", false
 	}
 	if port <= 0 {
 		port = 443
+	}
+	if port != 80 && port != 443 && port != 8080 && port != 8443 {
+		return 0, "", false
 	}
 	network := "tcp4"
 	if parsed.To4() == nil {
@@ -473,12 +476,18 @@ func syncOptimizedHostsToMosDNS(st DNSHostsOptState) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "systemctl", "restart", "mosdns.service").CombinedOutput(); err != nil {
-		if len(rawBytes) > 0 {
+	if out, err := exec.CommandContext(ctx, "systemctl", "restart", "mosdns.service").CombinedOutput(); err != nil || !waitMosDNSActive(4*time.Second) {
+		if rawBytes != nil {
 			_ = atomicWriteFile(hostsFile, rawBytes, 0o644)
-			_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
+		} else {
+			_ = os.Remove(hostsFile)
 		}
-		return fmt.Errorf("写入 Hosts 后重启 mosdns 失败（已回滚）: %v (%s)", err, strings.TrimSpace(string(out)))
+		rbErr := exec.Command("systemctl", "restart", "mosdns.service").Run()
+		rbNote := "已回滚"
+		if rbErr != nil || !waitMosDNSActive(3*time.Second) {
+			rbNote = "回滚重启异常"
+		}
+		return fmt.Errorf("写入 Hosts 后重启 mosdns 失败（%s）: %v (%s)", rbNote, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -497,8 +506,26 @@ func isSafeHostsDomain(dom string) bool {
 	return true
 }
 
+var cgnatNet = func() *net.IPNet {
+	_, n, _ := net.ParseCIDR("100.64.0.0/10")
+	return n
+}()
+
 func isAllowedHostsProbeIP(ip net.IP) bool {
-	return ip != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsUnspecified()
+	if ip == nil {
+		return false
+	}
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return false
+	}
+	if cgnatNet != nil && cgnatNet.Contains(ip) {
+		return false
+	}
+	return true
+}
+
+func isAllowedHostsProbePort(port int) bool {
+	return port == 0 || port == 80 || port == 443 || port == 8080 || port == 8443
 }
 
 func startDNSHostsOptScheduler() {
@@ -554,11 +581,15 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, 400, map[string]any{"ok": false, "error": "Hosts 域名格式非法或包含控制/空白/注释字符"})
 				return
 			}
+			if !isAllowedHostsProbePort(incoming.Hosts[i].ProbePort) {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "探测端口仅支持 80 / 443 / 8080 / 8443"})
+				return
+			}
 			for _, ipStr := range incoming.Hosts[i].RankedIPs {
 				if strings.TrimSpace(ipStr) != "" {
 					ip := net.ParseIP(strings.TrimSpace(ipStr))
 					if !isAllowedHostsProbeIP(ip) {
-						writeJSON(w, 400, map[string]any{"ok": false, "error": "RankedIPs 包含非法或禁止探测的回环/链路本地 IP"})
+						writeJSON(w, 400, map[string]any{"ok": false, "error": "RankedIPs 仅允许公网单播 IP 地址"})
 						return
 					}
 				}
@@ -567,18 +598,24 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 				if strings.TrimSpace(ipStr) != "" {
 					ip := net.ParseIP(strings.TrimSpace(ipStr))
 					if !isAllowedHostsProbeIP(ip) {
-						writeJSON(w, 400, map[string]any{"ok": false, "error": "候选列表包含非法或禁止探测的回环/链路本地 IP"})
+						writeJSON(w, 400, map[string]any{"ok": false, "error": "候选列表仅允许公网单播 IP 地址"})
 						return
 					}
 				}
 			}
 		}
+		for _, cidr := range incoming.CFCandidateCIDR {
+			ip, ipNet, err := net.ParseCIDR(strings.TrimSpace(cidr))
+			if err != nil || ipNet == nil || !isAllowedHostsProbeIP(ip) {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "CF 候选 CIDR 必须为合法公网网段"})
+				return
+			}
+		}
 		dnsHostsOptMu.Lock()
 		prev := loadDNSHostsOptState()
-		if len(incoming.CFRanked) == 0 {
-			incoming.CFRanked = prev.CFRanked
-			incoming.CFLastRunAt = prev.CFLastRunAt
-		}
+		// Always preserve server-computed CFRanked and CFLastRunAt; ignore client-supplied values
+		incoming.CFRanked = prev.CFRanked
+		incoming.CFLastRunAt = prev.CFLastRunAt
 		if len(incoming.CFCandidateCIDR) == 0 {
 			incoming.CFCandidateCIDR = prev.CFCandidateCIDR
 		}

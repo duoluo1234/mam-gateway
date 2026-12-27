@@ -68,11 +68,12 @@ func ensureBootstrapTokenLocked() string {
 	}
 	p := getBootstrapTokenPath()
 	if b, err := os.ReadFile(p); err == nil {
-		if tok := strings.TrimSpace(string(b)); len(tok) >= 12 {
+		if tok := strings.TrimSpace(string(b)); strings.HasPrefix(tok, "v2:") && len(tok) >= 15 {
 			return tok
 		}
+		// Legacy token without v2: prefix (from older versions that logged token): rotate immediately
 	}
-	tok := randomHex(12)
+	tok := "v2:" + randomHex(12)
 	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	if err := atomicWriteFile(p, []byte(tok+"\n"), 0o600); err == nil {
 		log.Printf("[auth] 首次启动尚未设置管理员密码，一次性引导码已安全写入 %s (权限 0600，请从本机读取)", p)
@@ -620,7 +621,7 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 			recordAuthFailureLocked(ip)
 			writeJSON(w, http.StatusForbidden, map[string]any{
 				"ok":             false,
-				"error":          "首次初始化需要提供有效引导码（查看 /etc/mam/.bootstrap-token 或 journalctl -u mam-panel）",
+				"error":          "首次初始化需要提供有效引导码（请在本机查看 /etc/mam/.bootstrap-token，或在启动前设置 >=12 位的 MAM_BOOTSTRAP_TOKEN 环境变量）",
 				"setup_required": true,
 			})
 			return

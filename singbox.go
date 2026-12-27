@@ -630,20 +630,18 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 					"update_interval": "24h",
 				})
 			}
-			// Resolve domain/Fake-IP targets for UDP/443 before evaluating IP-based CN exclusion
-			routeRules = append(routeRules,
-				map[string]any{"network": "udp", "port": 443, "action": "resolve"},
-				map[string]any{
-					"type": "logical",
-					"mode": "and",
-					"rules": []map[string]any{
-						{"network": "udp", "port": 443},
-						{"ip_is_private": true, "invert": true},
-						{"rule_set": []string{cnTag}, "invert": true},
-					},
-					"action": "reject",
+			// Do NOT force global UDP/443 resolve through dns-local (223.5.5.5), which would leak overseas domains.
+			// Evaluate IP-based CN exclusion without bypassing MosDNS split routing.
+			routeRules = append(routeRules, map[string]any{
+				"type": "logical",
+				"mode": "and",
+				"rules": []map[string]any{
+					{"network": "udp", "port": 443},
+					{"ip_is_private": true, "invert": true},
+					{"rule_set": []string{cnTag}, "invert": true},
 				},
-			)
+				"action": "reject",
+			})
 		} else {
 			routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "action": "reject"})
 		}

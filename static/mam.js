@@ -7254,7 +7254,7 @@
     var isLogin = mode === 'login';
     var isManage = mode === 'manage';
     var titleText = isLogin ? '🔐 登录 m@m 网关面板' : (isManage ? '🔒 面板安全锁设置' : (requiredSetup ? '🛡️ 首次启动：设置管理员密码' : '🛡️ 开启面板登录保护'));
-    var subText = isLogin ? '请输入管理员账号与密码以访问管理接口' : (requiredSetup ? '请在网关终端查看 /etc/mam/.bootstrap-token 或日志中的一次性引导码完成初始化' : '开启后所有管理 API、凭据与升级入口均需登录验证');
+    var subText = isLogin ? '请输入管理员账号与密码以访问管理接口' : (requiredSetup ? '请在网关终端读取 /etc/mam/.bootstrap-token（或使用启动前设置的 MAM_BOOTSTRAP_TOKEN 环境变量）完成初始化' : '开启后所有管理 API、凭据与升级入口均需登录验证');
     wrap.innerHTML =
       '<div style="width:100%;max-width:360px;background:#111827;border:1px solid rgba(148,163,184,.25);border-radius:16px;padding:24px;color:#e5e7eb;box-shadow:0 24px 64px rgba(0,0,0,.55);font-family:inherit">' +
         '<div style="font-size:17px;font-weight:700;margin-bottom:6px">' + titleText + '</div>' +
