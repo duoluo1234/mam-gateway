@@ -1302,6 +1302,8 @@ func main() {
 	mux.HandleFunc("/api/mam/providers/add", handleProviderAdd)
 	mux.HandleFunc("/api/mam/providers/mount", handleProviderMountToggle)
 	mux.HandleFunc("/api/mam/providers/", handleProviderDelete)
+	mux.HandleFunc("/api/mam/nodes/manual", handleManualNodesAPI)
+	mux.HandleFunc("/api/mam/nodes/manual/", handleManualNodesAPI)
 	mux.HandleFunc("/api/mam/rules", handleRules)
 	mux.HandleFunc("/api/mam/rules/dryrun", handleRulesDryRun)
 	mux.HandleFunc("/api/mam/rules/custom", handleCustomRulesSave)
