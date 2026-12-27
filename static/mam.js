@@ -3302,17 +3302,19 @@
     if (!root) return;
     root.innerHTML = '<div class="wis-card">加载订阅与节点中…</div>';
     try {
-      var res = await Promise.all([api('/providers'), api('/proxies')]);
+      var res = await Promise.all([api('/providers'), api('/proxies'), api('/nodes/manual').catch(function () { return { items: [] }; })]);
       var provs = res[0].providers || {}, urls = res[0].urls || {}, mounted = res[0].mounted || {};
       var proxies = res[1].proxies || {};
+      var manualItems = (res[2] && res[2].items) || [];
       var subNames = Object.keys(provs).filter(function (k) { return provs[k].vehicleType === 'HTTP'; });
       Object.keys(urls).forEach(function (k) { if (subNames.indexOf(k) === -1) subNames.push(k); });
 
-      // Flatten all leaf nodes
+      // Flatten all leaf nodes (both HTTP subscriptions and manual file providers)
       var allNodes = [];
-      subNames.forEach(function (sn) {
+      Object.keys(provs).forEach(function (sn) {
+        if (provs[sn].vehicleType !== 'HTTP' && sn !== 'manual-nodes' && sn !== 'manual-yaml') return;
         ((provs[sn] && provs[sn].proxies) || []).forEach(function (n) {
-          allNodes.push({ name: n.name, type: n.type || '-', source: sn, delay: getDelay(proxies, n.name) });
+          allNodes.push({ name: n.name, type: n.type || '-', source: (sn === 'manual-nodes' || sn === 'manual-yaml') ? '自建单节点' : sn, delay: getDelay(proxies, n.name) });
         });
       });
 
@@ -3320,7 +3322,19 @@
         '<div class="wis-card" style="margin-bottom:14px">' +
           '<div class="wis-card-hd">' +
             '<div class="wis-card-t">订阅管理 <span class="wis-pill acc">' + subNames.length + ' 个订阅 · ' + allNodes.length + ' 节点</span></div>' +
-            '<div class="wis-row"><button type="button" class="wis-btn sm" id="ns-ref-all">全部刷新</button><button type="button" class="wis-btn sm pri" id="ns-add-btn">＋ 添加订阅</button></div>' +
+            '<div class="wis-row">' +
+              '<button type="button" class="wis-btn sm" id="ns-ref-all">全部刷新</button>' +
+              '<button type="button" class="wis-btn sm" id="ns-add-node-btn">＋ 添加单节点</button>' +
+              '<button type="button" class="wis-btn sm pri" id="ns-add-btn">＋ 添加订阅</button>' +
+            '</div>' +
+          '</div>' +
+          '<div id="ns-add-node-box" style="display:none;margin-bottom:12px" class="wis-tile">' +
+            '<div style="font-weight:700;font-size:12.5px;margin-bottom:6px">手工导入单节点（支持 vless:// · trojan:// · ss:// · vmess:// · hy2:// · tuic:// · socks5:// 或 Clash YAML，支持多行批量）</div>' +
+            '<div class="wis-row" style="margin-bottom:8px">' +
+              '<input class="wis-inp" id="ns-mn-name" style="flex:0 0 180px;min-width:140px" placeholder="自定义名称（可选，单条时生效）" />' +
+              '<button type="button" class="wis-btn sm pri" id="ns-mn-ok">校验并导入节点</button>' +
+            '</div>' +
+            '<textarea class="wis-inp wis-mono" id="ns-mn-raw" rows="3" style="width:100%;box-sizing:border-box;font-size:12px" placeholder="粘贴单条或多行节点分享链接（如 vless://...、trojan://...、ss://...）或单行 Clash YAML…"></textarea>' +
           '</div>' +
           '<div id="ns-add-box" style="display:none;margin-bottom:12px" class="wis-tile">' +
             '<div class="wis-row">' +
@@ -3344,6 +3358,21 @@
               '<div class="wis-row"><input class="wis-inp" data-su="' + esc(name) + '" value="' + esc(urls[name] || '') + '" /><button type="button" class="wis-btn sm" data-ss="' + esc(name) + '">保存地址</button></div>' +
             '</div>';
           }).join('') + '</div>' +
+          (manualItems.length ? (
+            '<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--w-line)">' +
+              '<div style="font-size:12.5px;font-weight:700;margin-bottom:8px">自建单节点库 <span class="wis-pill ok">' + manualItems.length + ' 条</span> <span class="wis-muted" style="font-weight:400;font-size:11.5px">已自动挂载到地区策略组（Mihomo / sing-box 双核通用）</span></div>' +
+              '<div style="display:flex;flex-direction:column;gap:6px">' + manualItems.map(function (it) {
+                return '<div class="wis-tile" style="padding:8px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
+                  '<div style="display:flex;align-items:center;gap:8px;min-width:0">' +
+                    '<span class="wis-pill acc wis-mono">' + esc(it.protocol) + '</span>' +
+                    '<b style="font-size:12.5px">' + esc(it.name) + '</b>' +
+                    '<span class="wis-muted" style="font-size:11px">' + esc(it.created_at || '') + '</span>' +
+                  '</div>' +
+                  '<button type="button" class="wis-btn sm danger" data-mn-del="' + esc(it.id) + '">删除</button>' +
+                '</div>';
+              }).join('') + '</div>' +
+            '</div>'
+          ) : '') +
         '</div>' +
         '<div class="wis-card">' +
           '<div class="wis-card-hd">' +
@@ -3410,6 +3439,29 @@
         loadNodesAndSubsPage();
       };
 
+      document.getElementById('ns-add-node-btn').onclick = function () {
+        var b = document.getElementById('ns-add-node-box');
+        b.style.display = b.style.display === 'none' ? 'block' : 'none';
+      };
+      document.getElementById('ns-mn-ok').onclick = async function () {
+        var btn = this;
+        var raw = (document.getElementById('ns-mn-raw').value || '').trim();
+        var nm = (document.getElementById('ns-mn-name').value || '').trim();
+        if (!raw) return toast('请粘贴节点分享链接或 YAML', true);
+        btn.disabled = true; btn.textContent = '校验导入中…';
+        try {
+          var r = await api('/nodes/manual', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ raw: raw, name: nm }) });
+          toast(r.message || '自建节点已导入');
+          loadNodesAndSubsPage();
+        } catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = '校验并导入节点'; }
+      };
+      root.querySelectorAll('[data-mn-del]').forEach(function (b) {
+        b.onclick = async function () {
+          if (!confirm('确认删除这条自建单节点？')) return;
+          try { await api('/nodes/manual/' + encodeURIComponent(b.dataset.mnDel), { method: 'DELETE' }); toast('已删除自建节点'); loadNodesAndSubsPage(); }
+          catch (e) { toast(e.message, true); }
+        };
+      });
       document.getElementById('ns-add-btn').onclick = function () {
         var b = document.getElementById('ns-add-box'); b.style.display = b.style.display === 'none' ? 'block' : 'none';
       };
@@ -6375,6 +6427,7 @@
           '<div class="rd-sbx-bar">' +
             '<select id="rd-sbx-sel" class="wis-sel" style="flex:1;min-width:220px;height:34px;box-sizing:border-box"><option value="">正在加载节点列表…</option></select>' +
             '<input type="text" id="rd-sbx-raw" class="wis-inp wis-mono" placeholder="粘贴 vless:// trojan:// ss:// vmess:// hysteria2:// tuic:// socks5:// 或 Clash YAML 节点…" style="display:none;flex:1;min-width:240px;height:34px;font-size:12px;box-sizing:border-box">' +
+            '<button type="button" class="wis-btn sm" id="rd-sbx-save" style="display:none;height:34px;padding:0 12px;flex:none" title="校验并直接导入到自建单节点库">➕ 一键入库</button>' +
             '<button type="button" class="wis-btn sm pri" id="rd-sbx-run" style="height:34px;padding:0 16px;flex:none">🚀 开始全项沙盒验货</button>' +
           '</div>' +
           '<div id="rd-sbx-out"></div>' +
@@ -6820,6 +6873,7 @@
     var sbxTabRaw = document.getElementById('rd-sbx-tab-raw');
     var sbxSel = document.getElementById('rd-sbx-sel');
     var sbxRaw = document.getElementById('rd-sbx-raw');
+    var sbxSaveBtn = document.getElementById('rd-sbx-save');
     var sbxBtn = document.getElementById('rd-sbx-run');
     var sbxOut = document.getElementById('rd-sbx-out');
 
@@ -6829,7 +6883,18 @@
       if (sbxTabRaw) sbxTabRaw.classList.toggle('on', m === 'raw');
       if (sbxSel) sbxSel.style.display = m === 'existing' ? '' : 'none';
       if (sbxRaw) sbxRaw.style.display = m === 'raw' ? '' : 'none';
+      if (sbxSaveBtn) sbxSaveBtn.style.display = m === 'raw' ? '' : 'none';
     }
+    if (sbxSaveBtn) sbxSaveBtn.onclick = async function () {
+      var rawVal = (sbxRaw && sbxRaw.value || '').trim();
+      if (!rawVal) return toast('请先粘贴节点分享链接或 YAML', true);
+      sbxSaveBtn.disabled = true; sbxSaveBtn.textContent = '入库中…';
+      try {
+        var r = await api('/nodes/manual', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ raw: rawVal }) });
+        toast(r.message || '已导入自建单节点库');
+      } catch (e) { toast(e.message, true); }
+      finally { sbxSaveBtn.disabled = false; sbxSaveBtn.textContent = '➕ 一键入库'; }
+    };
     if (sbxTabEx) sbxTabEx.onclick = function () { switchSbxMode('existing'); };
     if (sbxTabRaw) sbxTabRaw.onclick = function () { switchSbxMode('raw'); };
 
