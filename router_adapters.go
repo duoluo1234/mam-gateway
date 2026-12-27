@@ -1124,7 +1124,7 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 					"enabled":   "yes",
 					"ip_type":   4,
 					"interface": iface,
-					"tagname":   iface,
+					"tagname":   sanitizeIKuaiComment("mam-rt-" + cidr),
 					"dst_addr":  ip.String(),
 					"netmask":   mask.String(),
 					"gateway":   gw,
@@ -1344,7 +1344,7 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 					respRaw, aerr := ikuaiCall(base, cli, ck, "dnat", "add", map[string]any{
 						"enabled":   "yes",
 						"interface": wanIf,
-						"tagname":   wanIf,
+						"tagname":   fmt.Sprintf("mam-%s-%d", strings.ToLower(np), hp.Port),
 						"protocol":  strings.ToLower(np),
 						"wan_port":  portStr,
 						"lan_addr":  gw,
@@ -1714,7 +1714,7 @@ func syncIKuaiDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarget)
 		}
 		respRaw, aerr := ikuaiCall(base, cli, ck, "acl_mac", "add", map[string]any{
 			"enabled": "yes",
-			"tagname": iface,
+			"tagname": "mam-dg-" + strings.ReplaceAll(strings.ToLower(mac), ":", ""),
 			"mac":     mac,
 			"comment": "mam-dg:" + sanitizeIKuaiComment(t.Name),
 		})
