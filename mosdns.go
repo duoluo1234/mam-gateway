@@ -52,29 +52,29 @@ type MosDNSRemoteRuleSet struct {
 
 // MosDNSConfig 结构化配置（用于渲染 /etc/mosdns/config.yaml）
 type MosDNSConfig struct {
-	Mode               string                `json:"mode"`                 // "fakeip" | "realip" | "realip-geoip"
-	ListenPort         int                   `json:"listen_port"`          // 默认 53
-	APIPort            int                   `json:"api_port"`             // 默认 9099
-	CacheEnabled       bool                  `json:"cache_enabled"`        // 缓存总开关
-	LazyCacheEnabled   bool                  `json:"lazy_cache_enabled"`   // 乐观缓存开关
-	CacheDumpEnabled   bool                  `json:"cache_dump_enabled"`   // 缓存落盘持久化开关
-	CacheSize          int                   `json:"cache_size"`           // 默认 20000
-	LazyCacheTTL       int                   `json:"lazy_cache_ttl"`       // 默认 86400
-	BlockSpecialQTypes bool                  `json:"block_special_qtypes"` // 屏蔽 Type64/65 (SVCB/HTTPS/ECH)
-	IPv6Policy         string                `json:"ipv6_policy"`          // "drop_foreign" | "allow_all" | "drop_all"
-	DropForeignAAAA    bool                  `json:"drop_foreign_aaaa"`    // 兼容字段，与 ipv6_policy 联动
-	EnableCN           bool                  `json:"enable_cn"`            // 国内直连 (geosite_cn)
-	EnableAppleCN      bool                  `json:"enable_apple_cn"`      // 苹果国内直连
-	EnableMicrosoftCN  bool                  `json:"enable_microsoft_cn"`  // 微软国内直连
-	EnableGoogleCN     bool                  `json:"enable_google_cn"`     // Google 国内直连
-	EnableNonCN        bool                  `json:"enable_non_cn"`        // 海外非国内代理
-	EnableAdBlock      bool                  `json:"enable_ad_block"`      // 广告拦截 (21万+)
-	EnablePCDNBlock    bool                  `json:"enable_pcdn_block"`    // PCDN 屏蔽
-	EnableAutoLearn    bool                  `json:"enable_auto_learn"`    // 国内域名自学习 (Real-IP 智能分流命中 CN IP 自动收录)
-	AutoUpdateGeo      bool                  `json:"auto_update_geo"`      // 定时自动更新 DNS 规则库开关
-	AutoUpdateGeoHours int                   `json:"auto_update_geo_hours"`// 自动更新周期（小时，默认 168 = 1 星期）
+	Mode               string                `json:"mode"`                  // "fakeip" | "realip" | "realip-geoip"
+	ListenPort         int                   `json:"listen_port"`           // 默认 53
+	APIPort            int                   `json:"api_port"`              // 默认 9099
+	CacheEnabled       bool                  `json:"cache_enabled"`         // 缓存总开关
+	LazyCacheEnabled   bool                  `json:"lazy_cache_enabled"`    // 乐观缓存开关
+	CacheDumpEnabled   bool                  `json:"cache_dump_enabled"`    // 缓存落盘持久化开关
+	CacheSize          int                   `json:"cache_size"`            // 默认 20000
+	LazyCacheTTL       int                   `json:"lazy_cache_ttl"`        // 默认 86400
+	BlockSpecialQTypes bool                  `json:"block_special_qtypes"`  // 屏蔽 Type64/65 (SVCB/HTTPS/ECH)
+	IPv6Policy         string                `json:"ipv6_policy"`           // "drop_foreign" | "allow_all" | "drop_all"
+	DropForeignAAAA    bool                  `json:"drop_foreign_aaaa"`     // 兼容字段，与 ipv6_policy 联动
+	EnableCN           bool                  `json:"enable_cn"`             // 国内直连 (geosite_cn)
+	EnableAppleCN      bool                  `json:"enable_apple_cn"`       // 苹果国内直连
+	EnableMicrosoftCN  bool                  `json:"enable_microsoft_cn"`   // 微软国内直连
+	EnableGoogleCN     bool                  `json:"enable_google_cn"`      // Google 国内直连
+	EnableNonCN        bool                  `json:"enable_non_cn"`         // 海外非国内代理
+	EnableAdBlock      bool                  `json:"enable_ad_block"`       // 广告拦截 (21万+)
+	EnablePCDNBlock    bool                  `json:"enable_pcdn_block"`     // PCDN 屏蔽
+	EnableAutoLearn    bool                  `json:"enable_auto_learn"`     // 国内域名自学习 (Real-IP 智能分流命中 CN IP 自动收录)
+	AutoUpdateGeo      bool                  `json:"auto_update_geo"`       // 定时自动更新 DNS 规则库开关
+	AutoUpdateGeoHours int                   `json:"auto_update_geo_hours"` // 自动更新周期（小时，默认 168 = 1 星期）
 	LastGeoUpdateAt    int64                 `json:"last_geo_update_at,omitempty"`
-	RuleURLs           map[string]string     `json:"rule_urls,omitempty"`  // 自定义覆盖内置规则集的获取链接
+	RuleURLs           map[string]string     `json:"rule_urls,omitempty"` // 自定义覆盖内置规则集的获取链接
 	CustomRuleSets     []MosDNSRemoteRuleSet `json:"custom_rulesets,omitempty"`
 	CNUpstreams        []MosDNSUpstream      `json:"cn_upstreams"`
 	ForeignUpstreams   []MosDNSUpstream      `json:"foreign_upstreams"`
@@ -1181,16 +1181,20 @@ func handleMosDNSRules(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
 	if out, rerr := exec.Command("systemctl", "restart", "mosdns.service").CombinedOutput(); rerr != nil || !waitMosDNSActive(4*time.Second) {
+		var restoreErr error
 		if hadOldRule {
-			_ = atomicWriteFile(p, oldRuleBytes, 0o644)
+			restoreErr = atomicWriteFile(p, oldRuleBytes, 0o644)
 		} else {
-			_ = os.Remove(p)
+			restoreErr = os.Remove(p)
+			if os.IsNotExist(restoreErr) {
+				restoreErr = nil
+			}
 		}
 		_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
 		rbErr := exec.Command("systemctl", "restart", "mosdns.service").Run()
 		rbStatus := "已回滚"
-		if rbErr != nil || !waitMosDNSActive(3*time.Second) {
-			rbStatus = "回滚重启异常，请检查 mosdns 状态"
+		if restoreErr != nil || rbErr != nil || !waitMosDNSActive(3*time.Second) {
+			rbStatus = fmt.Sprintf("回滚异常（文件错误: %v，重启错误: %v），请检查 mosdns 状态", restoreErr, rbErr)
 		}
 		writeJSON(w, 500, map[string]any{"ok": false, "error": fmt.Sprintf("规则写入后重启 mosdns 失败（%s）: %v %s", rbStatus, rerr, strings.TrimSpace(string(out)))})
 		return
@@ -1202,7 +1206,18 @@ func handleMosDNSRules(w http.ResponseWriter, r *http.Request) {
 		syncProxy = *req.SyncProxy
 	}
 	if syncProxy && (req.Kind == "direct" || req.Kind == "proxy") {
-		syncedProxy = syncMosDNSListToProxyCustom(req.Kind, req.Content)
+		var proxyErr error
+		syncedProxy, proxyErr = syncMosDNSListToProxyCustom(req.Kind, req.Content)
+		if proxyErr != nil {
+			writeJSON(w, 500, map[string]any{
+				"ok":           false,
+				"kind":         req.Kind,
+				"lines":        countNonEmptyLines(p),
+				"synced_proxy": syncedProxy,
+				"error":        "DNS 规则已保存，但同步到代理内核失败: " + proxyErr.Error(),
+			})
+			return
+		}
 	}
 	msg := "DNS 规则已保存并重载 MosDNS"
 	if syncedProxy {
@@ -1260,8 +1275,25 @@ func extractPureDomainRule(raw string) (mosLine string, ok bool) {
 	return "", false
 }
 
-func writeSyncedMosDNSBlock(filePath string, entries []string) bool {
-	existingBytes, _ := os.ReadFile(filePath)
+func restoreMosDNSFile(path string, oldBytes []byte) error {
+	if oldBytes != nil {
+		return atomicWriteFile(path, oldBytes, 0o644)
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+func writeSyncedMosDNSBlock(filePath string, entries []string) (changed bool, oldBytes []byte, err error) {
+	existingBytes, readErr := os.ReadFile(filePath)
+	if readErr != nil {
+		if !os.IsNotExist(readErr) {
+			return false, nil, readErr
+		}
+	} else {
+		oldBytes = existingBytes
+	}
 	lines := strings.Split(strings.ReplaceAll(string(existingBytes), "\r\n", "\n"), "\n")
 	var kept []string
 	inBlock := false
@@ -1305,30 +1337,77 @@ func writeSyncedMosDNSBlock(filePath string, entries []string) bool {
 		out += "\n"
 	}
 	if out == string(existingBytes) {
-		return false
+		return false, oldBytes, nil
 	}
-	_ = os.MkdirAll(filepath.Dir(filePath), 0o755)
-	return os.WriteFile(filePath, []byte(out), 0o644) == nil
+	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
+		return false, oldBytes, err
+	}
+	if err := atomicWriteFile(filePath, []byte(out), 0o644); err != nil {
+		return false, oldBytes, err
+	}
+	return true, oldBytes, nil
 }
 
-func syncProxyCustomDomainsToMosDNS(directList, proxyList []string) bool {
+func syncProxyCustomDomainsToMosDNS(directList, proxyList []string) (bool, error) {
 	ensureMosDNSRuleFiles()
-	c1 := writeSyncedMosDNSBlock(filepath.Join(mosdnsRulesDir, "direct_domains.txt"), directList)
-	c2 := writeSyncedMosDNSBlock(filepath.Join(mosdnsRulesDir, "proxy_domains.txt"), proxyList)
-	if c1 || c2 {
-		_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
-		_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
-		return true
+	directPath := filepath.Join(mosdnsRulesDir, "direct_domains.txt")
+	proxyPath := filepath.Join(mosdnsRulesDir, "proxy_domains.txt")
+	c1, oldDirect, err := writeSyncedMosDNSBlock(directPath, directList)
+	if err != nil {
+		return false, err
 	}
-	return false
+	c2, oldProxy, err := writeSyncedMosDNSBlock(proxyPath, proxyList)
+	if err != nil {
+		if c1 {
+			_ = restoreMosDNSFile(directPath, oldDirect)
+		}
+		return false, err
+	}
+	if !c1 && !c2 {
+		return false, nil
+	}
+	_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
+	out, rerr := exec.Command("systemctl", "restart", "mosdns.service").CombinedOutput()
+	if rerr != nil || !waitMosDNSActive(4*time.Second) {
+		rollback := func() error {
+			var firstErr error
+			if c1 {
+				if e := restoreMosDNSFile(directPath, oldDirect); e != nil && firstErr == nil {
+					firstErr = e
+				}
+			}
+			if c2 {
+				if e := restoreMosDNSFile(proxyPath, oldProxy); e != nil && firstErr == nil {
+					firstErr = e
+				}
+			}
+			return firstErr
+		}
+		rbErr := rollback()
+		_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
+		rbOut, rbRestartErr := exec.Command("systemctl", "restart", "mosdns.service").CombinedOutput()
+		rbHealthy := rbRestartErr == nil && waitMosDNSActive(4*time.Second)
+		note := "已回滚"
+		if rbErr != nil || !rbHealthy {
+			note = fmt.Sprintf("回滚异常（文件错误: %v，重启错误: %v %s）", rbErr, rbRestartErr, strings.TrimSpace(string(rbOut)))
+		}
+		if rerr != nil {
+			return false, fmt.Errorf("重启 mosdns 失败（%s）: %v (%s)", note, rerr, strings.TrimSpace(string(out)))
+		}
+		return false, fmt.Errorf("mosdns 启动后未保持存活（%s）", note)
+	}
+	return true, nil
 }
 
-func syncMosDNSListToProxyCustom(kind, content string) bool {
+func syncMosDNSListToProxyCustom(kind, content string) (bool, error) {
 	targetFile := filepath.Join(*customDir, "custom-direct.yaml")
 	if kind == "proxy" {
 		targetFile = filepath.Join(*customDir, "custom-proxy.yaml")
 	}
-	existingB, _ := os.ReadFile(targetFile)
+	existingB, readErr := os.ReadFile(targetFile)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return false, readErr
+	}
 	existing := parsePayloadYAML(string(existingB))
 	seen := map[string]bool{}
 	var merged []string
@@ -1364,24 +1443,36 @@ func syncMosDNSListToProxyCustom(kind, content string) bool {
 		}
 	}
 	if !changed {
-		return false
+		return false, nil
 	}
-	_ = os.MkdirAll(*customDir, 0o755)
-	if os.WriteFile(targetFile, []byte(formatPayloadYAML(merged)), 0o644) != nil {
-		return false
+	if err := os.MkdirAll(*customDir, 0o755); err != nil {
+		return false, err
+	}
+	if err := atomicWriteFile(targetFile, []byte(formatPayloadYAML(merged)), 0o644); err != nil {
+		return false, err
 	}
 	if getBackendInfo().Active == "sing-box" {
-		if cfgBytes, _, err := compileSingBoxConfig(); err == nil {
-			if _, verr := validateSingBoxConfig(cfgBytes); verr == nil {
-				_ = os.WriteFile(singboxCfgPath, cfgBytes, 0o600)
-				_ = exec.Command("systemctl", "restart", singboxSvcName).Run()
-			}
+		cfgBytes, _, err := compileSingBoxConfig()
+		if err != nil {
+			return true, fmt.Errorf("编译 sing-box 配置失败: %w", err)
+		}
+		if _, verr := validateSingBoxConfig(cfgBytes); verr != nil {
+			return true, fmt.Errorf("校验 sing-box 配置失败: %w", verr)
+		}
+		if werr := atomicWriteFile(singboxCfgPath, cfgBytes, 0o600); werr != nil {
+			return true, fmt.Errorf("写入 sing-box 配置失败: %w", werr)
+		}
+		if out, rerr := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); rerr != nil {
+			return true, fmt.Errorf("重启 sing-box 失败: %v (%s)", rerr, strings.TrimSpace(string(out)))
 		}
 	} else {
 		reloadPayload, _ := json.Marshal(map[string]string{"path": *mihomoCfgPath})
-		_, _, _ = mihomoReq("PUT", "/configs?force=true", reloadPayload)
+		rb, rcode, rerr := mihomoReq("PUT", "/configs?force=true", reloadPayload)
+		if rerr != nil || rcode < 200 || rcode >= 300 {
+			return true, fmt.Errorf("Mihomo 重载配置失败 (HTTP %d): %v %s", rcode, rerr, strings.TrimSpace(string(rb)))
+		}
 	}
-	return true
+	return true, nil
 }
 
 func sanitizeMosDNSDomainList(raw []byte, onlyCNTag bool, extraLines []string) []byte {
@@ -1733,8 +1824,8 @@ func handleDNSUpstreamsHealth(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 
 	data := map[string]any{
-		"ok":        true,
-		"items":     all,
+		"ok":         true,
+		"items":      all,
 		"checked_at": time.Now().Unix(),
 	}
 	mosdnsProbeCache.mu.Lock()

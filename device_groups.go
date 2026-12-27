@@ -313,12 +313,9 @@ func reconcileDeviceGroupsAndForwards() {
 		}
 		tgt, _ := effectiveGroupTarget(g, now)
 		ip := strings.TrimSpace(mem.LastIP)
-		hasV4 := false
-		if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() != nil {
-			hasV4 = true
-		}
+		parsedIP := net.ParseIP(ip)
 		// MAC-based router full-network block (OpenWrt / iKuai) works even if gateway ARP has no IP yet
-		if strings.EqualFold(tgt, "REJECT") && (normalizeMAC(mem.MAC) != "" || hasV4) {
+		if strings.EqualFold(tgt, "REJECT") && (normalizeMAC(mem.MAC) != "" || parsedIP != nil) {
 			routerBlocks = append(routerBlocks, RouterBlockTarget{
 				MAC:   normalizeMAC(mem.MAC),
 				IP:    ip,
@@ -326,7 +323,7 @@ func reconcileDeviceGroupsAndForwards() {
 				Group: g.Name,
 			})
 		}
-		if !hasV4 {
+		if parsedIP == nil {
 			continue
 		}
 		if tgt == "" {

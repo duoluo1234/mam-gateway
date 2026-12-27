@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -186,16 +187,30 @@ func newAdapterHTTPClient(skipVerify bool, timeout time.Duration) *http.Client {
 				if lerr != nil || len(ips) == 0 {
 					return nil, fmt.Errorf("无法解析主路由主机 %s: %v", host, lerr)
 				}
-				var allowedIP net.IP
+				allowedIPs := make([]net.IP, 0, len(ips))
 				for _, r := range ips {
 					if isForbiddenRouterIP(r.IP) {
 						return nil, fmt.Errorf("主路由主机 %s 解析到禁止连接的地址 (%s)", host, r.IP.String())
 					}
-					if allowedIP == nil {
-						allowedIP = r.IP
+					allowedIPs = append(allowedIPs, r.IP)
+				}
+				if len(allowedIPs) == 0 {
+					return nil, fmt.Errorf("主路由主机 %s 没有可用地址", host)
+				}
+				// Try all validated addresses. A dual-stack hostname may resolve
+				// to an unreachable IPv6 address before a working IPv4 one.
+				var lastErr error
+				for _, ip := range allowedIPs {
+					conn, derr := baseDialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+					if derr == nil {
+						return conn, nil
+					}
+					lastErr = derr
+					if ctx.Err() != nil {
+						break
 					}
 				}
-				return baseDialer.DialContext(ctx, network, net.JoinHostPort(allowedIP.String(), port))
+				return nil, fmt.Errorf("连接主路由 %s 失败: %v", host, lastErr)
 			},
 		},
 	}
@@ -1244,8 +1259,12 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 					Netmask string `json:"netmask"`
 				}
 				var sr struct {
-					Data    struct{ Data []rtRow `json:"data"` } `json:"Data"`
-					Results struct{ Data []rtRow `json:"data"` } `json:"results"`
+					Data struct {
+						Data []rtRow `json:"data"`
+					} `json:"Data"`
+					Results struct {
+						Data []rtRow `json:"data"`
+					} `json:"results"`
 				}
 				if json.Unmarshal(sraw, &sr) == nil {
 					rows := sr.Results.Data
@@ -1437,8 +1456,12 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 					WanPort  string `json:"wan_port"`
 				}
 				var dr struct {
-					Data    struct{ Data []dnatRow `json:"data"` } `json:"Data"`
-					Results struct{ Data []dnatRow `json:"data"` } `json:"results"`
+					Data struct {
+						Data []dnatRow `json:"data"`
+					} `json:"Data"`
+					Results struct {
+						Data []dnatRow `json:"data"`
+					} `json:"results"`
 				}
 				if json.Unmarshal(raw, &dr) == nil {
 					rows := dr.Results.Data
@@ -1466,8 +1489,12 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 					Name string `json:"name"`
 				}
 				var wr struct {
-					Data    struct{ Data []wanRow `json:"data"` } `json:"Data"`
-					Results struct{ Data []wanRow `json:"data"` } `json:"results"`
+					Data struct {
+						Data []wanRow `json:"data"`
+					} `json:"Data"`
+					Results struct {
+						Data []wanRow `json:"data"`
+					} `json:"results"`
 				}
 				if json.Unmarshal(wraw, &wr) == nil {
 					rows := wr.Results.Data
@@ -1687,8 +1714,36 @@ func syncRouterDeviceGroupBlocks(targets []RouterBlockTarget) {
 }
 
 func syncRouterOSDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarget) error {
+	var v4Targets, v6Targets []RouterBlockTarget
+	for _, t := range targets {
+		ip := net.ParseIP(strings.TrimSpace(t.IP))
+		if ip == nil {
+			continue
+		}
+		if ip.To4() != nil {
+			v4Targets = append(v4Targets, t)
+		} else {
+			v6Targets = append(v6Targets, t)
+		}
+	}
+	if err := syncRouterOSDeviceBlocksFamily(cfg, v4Targets, "/rest/ip/firewall/filter"); err != nil {
+		return err
+	}
+	// Attempt to clean up obsolete IPv6 rules even when the current target set
+	// is empty. If the router has no IPv6 firewall support, only ignore that
+	// error when there are no IPv6 targets to apply.
+	if err := syncRouterOSDeviceBlocksFamily(cfg, v6Targets, "/rest/ipv6/firewall/filter"); err != nil {
+		if len(v6Targets) > 0 {
+			return err
+		}
+		log.Printf("[router] IPv6 设备封禁清理失败（当前无 IPv6 目标）: %v", err)
+	}
+	return nil
+}
+
+func syncRouterOSDeviceBlocksFamily(cfg RouterAdapterConfig, targets []RouterBlockTarget, endpoint string) error {
 	const prefix = "【m@m设备管控】"
-	raw, err := rosAdapterReq(cfg, "GET", "/rest/ip/firewall/filter", nil)
+	raw, err := rosAdapterReq(cfg, "GET", endpoint, nil)
 	if err != nil {
 		return err
 	}
@@ -1707,6 +1762,9 @@ func syncRouterOSDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarg
 		cmt, _ := r["comment"].(string)
 		if strings.HasPrefix(cmt, prefix) {
 			ip, _ := r["src-address"].(string)
+			if parsed := net.ParseIP(strings.TrimSpace(ip)); parsed != nil {
+				ip = parsed.String()
+			}
 			if ip != "" && id != "" {
 				existing[ip] = id
 			}
@@ -1714,15 +1772,16 @@ func syncRouterOSDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarg
 	}
 	want := map[string]RouterBlockTarget{}
 	for _, t := range targets {
-		if t.IP != "" {
-			want[t.IP] = t
+		ip := net.ParseIP(strings.TrimSpace(t.IP))
+		if ip != nil {
+			want[ip.String()] = t
 		}
 	}
 	// Remove obsolete managed block rules (propagate errors so signature cache retries on failure)
 	var firstDelErr error
 	for ip, id := range existing {
 		if _, keep := want[ip]; !keep {
-			if _, derr := rosAdapterReq(cfg, "DELETE", "/rest/ip/firewall/filter/"+id, nil); derr != nil && firstDelErr == nil {
+			if _, derr := rosAdapterReq(cfg, "DELETE", endpoint+"/"+id, nil); derr != nil && firstDelErr == nil {
 				firstDelErr = fmt.Errorf("删除旧封禁规则 %s 失败: %w", ip, derr)
 			}
 		}
@@ -1749,7 +1808,7 @@ func syncRouterOSDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarg
 		if firstForwardID != "" {
 			body["place-before"] = firstForwardID
 		}
-		if _, perr := rosAdapterReq(cfg, "PUT", "/rest/ip/firewall/filter", body); perr != nil {
+		if _, perr := rosAdapterReq(cfg, "PUT", endpoint, body); perr != nil {
 			return perr
 		}
 	}
@@ -1845,8 +1904,12 @@ func syncIKuaiDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarget)
 		Comment string `json:"comment"`
 	}
 	var resp struct {
-		Data    struct{ Data []aclRow `json:"data"` } `json:"Data"`
-		Results struct{ Data []aclRow `json:"data"` } `json:"results"`
+		Data struct {
+			Data []aclRow `json:"data"`
+		} `json:"Data"`
+		Results struct {
+			Data []aclRow `json:"data"`
+		} `json:"results"`
 	}
 	_ = json.Unmarshal(raw, &resp)
 	rows := resp.Results.Data
@@ -1912,9 +1975,9 @@ func syncIKuaiDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarget)
 
 type RouterPortMapping struct {
 	ID         string `json:"id"`
-	Source     string `json:"source"`      // "routeros" | "openwrt" | "ikuai"
-	Stack      string `json:"stack"`       // "ipv4" | "ipv6"
-	Protocol   string `json:"protocol"`    // "TCP" | "UDP" | "TCP/UDP"
+	Source     string `json:"source"`   // "routeros" | "openwrt" | "ikuai"
+	Stack      string `json:"stack"`    // "ipv4" | "ipv6"
+	Protocol   string `json:"protocol"` // "TCP" | "UDP" | "TCP/UDP"
 	ListenPort string `json:"listen_port"`
 	TargetAddr string `json:"target_addr"`
 	TargetPort string `json:"target_port"`
@@ -2072,8 +2135,12 @@ func fetchRouterPortMappings(cfg RouterAdapterConfig) ([]RouterPortMapping, erro
 			Comment   string `json:"comment"`
 		}
 		var resp struct {
-			Data    struct{ Data []dnatRow `json:"data"` } `json:"Data"`
-			Results struct{ Data []dnatRow `json:"data"` } `json:"results"`
+			Data struct {
+				Data []dnatRow `json:"data"`
+			} `json:"Data"`
+			Results struct {
+				Data []dnatRow `json:"data"`
+			} `json:"results"`
 		}
 		_ = json.Unmarshal(raw, &resp)
 		rows := resp.Results.Data

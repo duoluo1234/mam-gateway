@@ -40,8 +40,8 @@ type KernelStatus struct {
 }
 
 var (
-	kernelMu        sync.Mutex
-	cachedReleases  struct {
+	kernelMu       sync.Mutex
+	cachedReleases struct {
 		mu        sync.Mutex
 		stable    *KernelRelease
 		alpha     *KernelRelease
@@ -212,8 +212,15 @@ func validateAndSwapMihomo(tmpBin string) (string, error) {
 		return "", fmt.Errorf("新内核校验当前配置失败: %s", strings.TrimSpace(string(out)))
 	}
 	// 3. Backup current binary
-	if oldBytes, err := os.ReadFile(mihomoBinPath); err == nil && len(oldBytes) > 0 {
-		_ = os.WriteFile(mihomoBakPath, oldBytes, 0o755)
+	oldBytes, err := os.ReadFile(mihomoBinPath)
+	if err != nil {
+		return "", fmt.Errorf("读取当前 Mihomo 内核失败，已中止更新: %w", err)
+	}
+	if len(oldBytes) == 0 {
+		return "", fmt.Errorf("当前 Mihomo 内核为空，无法创建可靠备份，已中止更新")
+	}
+	if err := atomicWriteFile(mihomoBakPath, oldBytes, 0o755); err != nil {
+		return "", fmt.Errorf("备份当前 Mihomo 内核失败，已中止更新: %w", err)
 	}
 	// 4. Stop (only if mihomo is currently active), replace, start
 	isRunning := (getBackendInfo().Active == "mihomo")
@@ -253,12 +260,18 @@ func validateAndSwapMihomo(tmpBin string) (string, error) {
 		}
 	}
 	// Rollback!
+	rolledBack := false
 	if bakBytes, err := os.ReadFile(mihomoBakPath); err == nil && len(bakBytes) > 0 {
 		_ = exec.Command("systemctl", "stop", "mihomo.service").Run()
-		_ = os.WriteFile(mihomoBinPath, bakBytes, 0o755)
-		_ = exec.Command("systemctl", "start", "mihomo.service").Run()
+		if werr := os.WriteFile(mihomoBinPath, bakBytes, 0o755); werr == nil {
+			_ = exec.Command("systemctl", "start", "mihomo.service").Run()
+			rolledBack = true
+		}
 	}
-	return "", fmt.Errorf("新内核启动探活超时，已自动回滚至旧版内核")
+	if rolledBack {
+		return "", fmt.Errorf("新内核启动探活超时，已自动回滚至旧版内核")
+	}
+	return "", fmt.Errorf("新内核启动探活超时，且自动回滚旧版内核失败，请人工检查 %s", mihomoBinPath)
 }
 
 func downloadViaProxy(targetURL string) (*http.Response, error) {

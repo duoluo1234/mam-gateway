@@ -17,7 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-		"os"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -47,9 +47,9 @@ var (
 		},
 	}
 	sysCache struct {
-		mu        sync.Mutex
-		groState  string
-		groAt     time.Time
+		mu          sync.Mutex
+		groState    string
+		groAt       time.Time
 		mosdnsState string
 		mosdnsAt    time.Time
 		mosdnsVer   string
@@ -127,8 +127,6 @@ func readEth0GROCached() string {
 	sysCache.mu.Unlock()
 	return groState
 }
-
-
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -421,7 +419,7 @@ func handleOverview(w http.ResponseWriter, r *http.Request) {
 		proxyState = backend.SingBox
 	}
 	writeJSON(w, 200, map[string]any{
-		"ok": true,
+		"ok":            true,
 		"panel_version": panelVersion,
 		"system": map[string]any{
 			"mem_total_mb": totalMB,
@@ -851,19 +849,46 @@ func handleCustomRulesSave(w http.ResponseWriter, r *http.Request) {
 	}
 	dnsSynced := false
 	if syncDNS {
-		dnsSynced = syncProxyCustomDomainsToMosDNS(directList, proxyList)
+		var syncErr error
+		dnsSynced, syncErr = syncProxyCustomDomainsToMosDNS(directList, proxyList)
+		if syncErr != nil {
+			writeJSON(w, 500, map[string]any{
+				"ok":         false,
+				"synced_dns": false,
+				"error":      "自定义规则已写入，但同步 MosDNS 失败: " + syncErr.Error(),
+			})
+			return
+		}
 	}
 	if getBackendInfo().Active == "sing-box" {
-		if cfgBytes, _, err := compileSingBoxConfig(); err == nil {
-			if _, verr := validateSingBoxConfig(cfgBytes); verr == nil {
-				_ = os.WriteFile(singboxCfgPath, cfgBytes, 0o600)
-				_ = exec.Command("systemctl", "restart", singboxSvcName).Run()
-				flushMosDNSCache()
-			}
+		cfgBytes, _, cerr := compileSingBoxConfig()
+		if cerr != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "sing-box 配置编译失败: " + cerr.Error()})
+			return
 		}
+		if _, verr := validateSingBoxConfig(cfgBytes); verr != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "sing-box 配置校验失败: " + verr.Error()})
+			return
+		}
+		if werr := atomicWriteFile(singboxCfgPath, cfgBytes, 0o600); werr != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "写入 sing-box 配置失败: " + werr.Error()})
+			return
+		}
+		if out, rerr := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); rerr != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": fmt.Sprintf("重启 sing-box 失败: %v (%s)", rerr, strings.TrimSpace(string(out)))})
+			return
+		}
+		flushMosDNSCache()
 	} else {
 		reloadPayload, _ := json.Marshal(map[string]string{"path": *mihomoCfgPath})
-		_, _, _ = mihomoReq("PUT", "/configs?force=true", reloadPayload)
+		rb, rcode, rerr := mihomoReq("PUT", "/configs?force=true", reloadPayload)
+		if rerr != nil || rcode < 200 || rcode >= 300 {
+			writeJSON(w, 500, map[string]any{
+				"ok":    false,
+				"error": fmt.Sprintf("Mihomo 重载配置失败 (HTTP %d): %v %s", rcode, rerr, strings.TrimSpace(string(rb))),
+			})
+			return
+		}
 		flushProxyConnectionsAsync()
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "conns_flushed": true, "synced_dns": dnsSynced})
@@ -1233,7 +1258,7 @@ func handleLogs(w http.ResponseWriter, r *http.Request) {
 		"mihomo":    "mihomo.service",
 		"sing-box":  "sing-box.service",
 		"mam-panel": "mam-panel.service",
-		"mosdns":  "mosdns.service",
+		"mosdns":    "mosdns.service",
 	}
 	unit := unitMap[r.URL.Query().Get("unit")]
 	if unit == "" {
@@ -1258,6 +1283,9 @@ func main() {
 	if *ecmpDaemon {
 		runECMPDaemonMode()
 		return
+	}
+	if err := hardenProviderCachePermissions(filepath.Join(filepath.Dir(*mihomoCfgPath), "providers")); err != nil {
+		log.Printf("[security] 收紧 provider 缓存权限失败: %v", err)
 	}
 	ensureMosDNSRuleFiles()
 	policyMgr = newPolicyManager(*policyFilePath)
@@ -1420,7 +1448,7 @@ func main() {
 	panelListenAddr = *listenAddr
 	srv := &http.Server{
 		Addr:              *listenAddr,
-		Handler:           authMiddleware(mux),
+		Handler:           withPanelTimeouts(authMiddleware(mux)),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    64 << 10,

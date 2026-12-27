@@ -332,8 +332,23 @@ func isBinaryUploadPath(p string) bool {
 }
 
 func isAuthFileMissingLocked() bool {
-	_, err := os.Stat(getAuthConfigPath())
-	return os.IsNotExist(err)
+	b, err := os.ReadFile(getAuthConfigPath())
+	if err != nil {
+		// Missing or unreadable: require the local bootstrap token instead of
+		// silently disabling authentication or permanently locking the panel.
+		return true
+	}
+	var cfg panelAuthConfig
+	if json.Unmarshal(b, &cfg) != nil {
+		return true
+	}
+	// An enabled configuration without usable credentials is corrupt. Treat it
+	// like a fresh install so an operator with local access can re-initialize
+	// using the bootstrap token, while remote clients still cannot take over.
+	if cfg.Enabled && (cfg.PasswordSalt == "" || cfg.PasswordHash == "" || cfg.SessionSecret == "") {
+		return true
+	}
+	return false
 }
 
 func authMiddleware(next http.Handler) http.Handler {

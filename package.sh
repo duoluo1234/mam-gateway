@@ -89,6 +89,8 @@ install -m 0755 "$DIR/bin/mam-panel" /usr/local/bin/mam-panel
 
 echo "[4/7] 初始化 MosDNS / Mihomo / sing-box 配置与离线规则（不覆盖已有配置）..."
 mkdir -p /etc/mosdns/rules /etc/mihomo/rules /etc/mihomo/providers /etc/sing-box /etc/wireguard /etc/mam /var/lib/mam /var/lib/ldm/snapshots
+chmod 700 /etc/mihomo/providers 2>/dev/null || true
+find /etc/mihomo/providers -type f -exec chmod 600 {} + 2>/dev/null || true
 for f in direct_domains.txt proxy_domains.txt realip_domains.txt block_domains.txt pcdn_domains.txt learned_cn.txt hosts.txt; do
   [[ -f "/etc/mosdns/rules/$f" ]] || touch "/etc/mosdns/rules/$f"
 done
@@ -274,6 +276,7 @@ After=network-online.target mosdns.service
 [Service]
 Type=simple
 Nice=-5
+UMask=0077
 ExecStart=/usr/local/bin/mihomo -d /etc/mihomo -f /etc/mihomo/config.yaml
 Restart=always
 RestartSec=2
@@ -291,6 +294,7 @@ After=network-online.target mosdns.service
 [Service]
 Type=simple
 Nice=-5
+UMask=0077
 ExecStart=/usr/local/bin/sing-box run -c /etc/sing-box/config.json
 Restart=always
 RestartSec=2

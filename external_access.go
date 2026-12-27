@@ -744,7 +744,7 @@ func reconcileReverseProxyServers() {
 			ReadHeaderTimeout: 10 * time.Second,
 			IdleTimeout:       120 * time.Second,
 			MaxHeaderBytes:    64 << 10,
-			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			Handler: withProxyTimeouts(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if redir {
 					h := r.Host
 					if idx := strings.IndexByte(h, ':'); idx >= 0 {
@@ -758,7 +758,7 @@ func reconcileReverseProxyServers() {
 					return
 				}
 				serveDynamicReverseProxy(w, r)
-			}),
+			})),
 		}
 		revHTTPServer = srv
 		go func() { _ = srv.ListenAndServe() }()
@@ -770,7 +770,7 @@ func reconcileReverseProxyServers() {
 			ReadHeaderTimeout: 10 * time.Second,
 			IdleTimeout:       120 * time.Second,
 			MaxHeaderBytes:    64 << 10,
-			Handler:           http.HandlerFunc(serveDynamicReverseProxy),
+			Handler:           withProxyTimeouts(http.HandlerFunc(serveDynamicReverseProxy)),
 			TLSConfig: &tls.Config{
 				GetCertificate: selectSNICertificate,
 				MinVersion:     tls.VersionTLS12,

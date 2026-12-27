@@ -1,0 +1,71 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestExtractConfigSnapshot(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	add := func(name, content string, typ byte) {
+		t.Helper()
+		size := int64(len(content))
+		if typ != tar.TypeReg {
+			size = 0
+		}
+		hdr := &tar.Header{Name: name, Mode: 0o644, Size: size, Typeflag: typ}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if typ == tar.TypeReg {
+			if _, err := tw.Write([]byte(content)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	add("etc/mam/auth.json", `{"enabled":true}`, tar.TypeReg)
+	add("etc/mihomo/config.yaml", "mixed-port: 7890\n", tar.TypeReg)
+	add("etc/mosdns/rules/hosts.txt", "example.com 1.2.3.4\n", tar.TypeReg)
+	add("etc/mihomo/../../evil", "ignored", tar.TypeReg)
+	add("etc/passwd", "ignored", tar.TypeReg)
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	gzr, err := gzip.NewReader(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gzr.Close()
+	count, err := extractConfigSnapshot(gzr, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 3 {
+		t.Fatalf("restored %d files, want 3", count)
+	}
+	for _, rel := range []string{"etc/mam/auth.json", "etc/mihomo/config.yaml", "etc/mosdns/rules/hosts.txt"} {
+		fi, err := os.Stat(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("missing restored file %s: %v", rel, err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode = %o, want 600", rel, fi.Mode().Perm())
+		}
+	}
+	for _, rel := range []string{"evil", "etc/passwd"} {
+		if _, err := os.Stat(filepath.Join(root, rel)); !os.IsNotExist(err) {
+			t.Fatalf("forbidden path %s was created", rel)
+		}
+	}
+}

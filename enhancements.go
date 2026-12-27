@@ -23,9 +23,9 @@ import (
 )
 
 const (
-	mamStateRoot = "/etc/mam"
-	ldmSnapshotDir  = "/var/lib/ldm/snapshots"
-	ldmROSCfgPath   = "/etc/mam/ros.json"
+	mamStateRoot   = "/etc/mam"
+	ldmSnapshotDir = "/var/lib/ldm/snapshots"
+	ldmROSCfgPath  = "/etc/mam/ros.json"
 )
 
 // ============================================================================
@@ -1261,6 +1261,94 @@ func isValidSnapshotName(name string) bool {
 	return strings.HasSuffix(name, ".tar.gz")
 }
 
+// extractConfigSnapshot restores only regular files below the three managed
+// configuration roots. root is "/" in production and a temporary directory in
+// tests. Path traversal is rejected before any file is opened.
+func extractConfigSnapshot(r io.Reader, root string) (int, error) {
+	tr := tar.NewReader(r)
+	restored := 0
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return restored, nil
+		}
+		if err != nil {
+			return restored, fmt.Errorf("解压失败: %w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		clean := filepath.Clean(hdr.Name)
+		if strings.HasPrefix(clean, "..") || (!strings.HasPrefix(clean, "etc/mihomo/") &&
+			!strings.HasPrefix(clean, "etc/mosdns/") && !strings.HasPrefix(clean, "etc/mam/")) {
+			continue
+		}
+		dst := filepath.Join(root, clean)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return restored, err
+		}
+		outF, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			return restored, err
+		}
+		_, copyErr := io.Copy(outF, tr)
+		closeErr := outF.Close()
+		if copyErr != nil {
+			return restored, copyErr
+		}
+		if closeErr != nil {
+			return restored, closeErr
+		}
+		if err := os.Chmod(dst, 0o600); err != nil {
+			return restored, err
+		}
+		restored++
+	}
+}
+
+func restoreSnapshotArchive(name string) (int, error) {
+	if !isValidSnapshotName(name) {
+		return 0, fmt.Errorf("无效快照名")
+	}
+	fp := filepath.Join(ldmSnapshotDir, name)
+	f, err := os.Open(fp)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return 0, fmt.Errorf("解压失败: %w", err)
+	}
+	defer gz.Close()
+	return extractConfigSnapshot(gz, "/")
+}
+
+func restartCoreServices() error {
+	out, err := exec.Command("systemctl", "restart", "mosdns.service", "mihomo.service").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		allActive := true
+		for _, svc := range []string{"mosdns.service", "mihomo.service"} {
+			b, err := exec.Command("systemctl", "is-active", svc).Output()
+			if err != nil || strings.TrimSpace(string(b)) != "active" {
+				allActive = false
+				break
+			}
+		}
+		if allActive {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("服务重启后未保持 active")
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
 func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 	sub := strings.TrimPrefix(r.URL.Path, "/api/mam/snapshots")
 	switch {
@@ -1327,66 +1415,57 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 404, map[string]any{"ok": false, "error": "快照不存在"})
 			return
 		}
-		// Safety pre-restore backup
-		pre, _ := createConfigSnapshot("pre-restore")
-
-		f, err := os.Open(fp)
+		// Safety pre-restore backup. If this cannot be created, abort before
+		// touching any live configuration.
+		pre, err := createConfigSnapshot("pre-restore")
 		if err != nil {
-			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "创建还原前快照失败，已中止还原: " + err.Error()})
 			return
 		}
-		defer f.Close()
-		gz, err := gzip.NewReader(f)
+		restored, err := restoreSnapshotArchive(req.Name)
 		if err != nil {
-			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		defer gz.Close()
-		tr := tar.NewReader(gz)
-		restored := 0
-		for {
-			hdr, err := tr.Next()
-			if err == io.EOF {
-				break
+			msg := err.Error()
+			if restored > 0 {
+				rbCount, rbErr := restoreSnapshotArchive(pre.Name)
+				rbRestartErr := restartCoreServices()
+				if rbErr == nil && rbRestartErr == nil {
+					msg += fmt.Sprintf("；已回滚到 %s（回滚文件 %d 个）", pre.Name, rbCount)
+				} else {
+					msg += fmt.Sprintf("；自动回滚失败（文件错误: %v，重启错误: %v），请人工检查配置", rbErr, rbRestartErr)
+				}
 			}
-			if err != nil {
-				writeJSON(w, 500, map[string]any{"ok": false, "error": "解压失败: " + err.Error()})
-				return
-			}
-			clean := filepath.Clean(hdr.Name)
-			if strings.HasPrefix(clean, "..") || (!strings.HasPrefix(clean, "etc/mihomo/") && !strings.HasPrefix(clean, "etc/mosdns/") && !strings.HasPrefix(clean, "etc/mam/")) {
-				continue
-			}
-			dst := filepath.Join("/", clean)
-			_ = os.MkdirAll(filepath.Dir(dst), 0o755)
-			outF, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-			if err != nil {
-				writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
-				return
-			}
-			_, err = io.Copy(outF, tr)
-			_ = outF.Close()
-			if err != nil {
-				writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
-				return
-			}
-			_ = os.Chmod(dst, 0o600)
-			restored++
-		}
-		if out, rerr := exec.Command("systemctl", "restart", "mosdns.service", "mihomo.service").CombinedOutput(); rerr != nil {
 			writeJSON(w, 500, map[string]any{
 				"ok":          false,
 				"restored":    restored,
 				"pre_restore": pre.Name,
-				"error":       fmt.Sprintf("已还原 %d 个文件但重启服务失败: %v (%s)", restored, rerr, strings.TrimSpace(string(out))),
+				"error":       msg,
+			})
+			return
+		}
+		if rerr := restartCoreServices(); rerr != nil {
+			// Restore the pre-restore snapshot automatically and verify the
+			// services are active again. Never report success if rollback fails.
+			rbCount, rbErr := restoreSnapshotArchive(pre.Name)
+			rbRestartErr := restartCoreServices()
+			msg := fmt.Sprintf("已还原 %d 个文件但重启服务失败: %v", restored, rerr)
+			if rbErr == nil && rbRestartErr == nil {
+				msg += fmt.Sprintf("；已自动回滚到 %s（回滚文件 %d 个）", pre.Name, rbCount)
+			} else {
+				msg += fmt.Sprintf("；自动回滚失败（文件错误: %v，重启错误: %v），请人工检查配置", rbErr, rbRestartErr)
+			}
+			writeJSON(w, 500, map[string]any{
+				"ok":          false,
+				"restored":    restored,
+				"pre_restore": pre.Name,
+				"error":       msg,
 			})
 			return
 		}
 		writeJSON(w, 200, map[string]any{
-			"ok":            true,
-			"restored":      restored,
-			"pre_restore":   pre.Name,
-			"message":       fmt.Sprintf("已还原 %d 个配置文件并重启 MosDNS/代理内核（还原前已自动备份 %s）", restored, pre.Name),
+			"ok":          true,
+			"restored":    restored,
+			"pre_restore": pre.Name,
+			"message":     fmt.Sprintf("已还原 %d 个配置文件并重启 MosDNS/代理内核（还原前已自动备份 %s）", restored, pre.Name),
 		})
 
 	default:

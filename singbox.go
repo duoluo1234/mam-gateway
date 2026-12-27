@@ -142,12 +142,81 @@ func getBackendInfo() BackendInfo {
 
 // mrsURLToSRS maps official MetaCubeX .mrs URLs to their sing-box .srs equivalents.
 func mrsURLToSRS(u string) string {
-	if !strings.HasSuffix(u, ".mrs") {
+	if !strings.HasSuffix(strings.ToLower(u), ".mrs") {
 		return u
 	}
 	s := strings.Replace(u, "/meta/geo/", "/sing/geo/", 1)
+	if s == u {
+		// Do not silently rewrite an arbitrary .mrs URL into a .srs URL that
+		// may not exist. Only MetaCubeX-style /meta/geo/ URLs have a known
+		// sing-box mirror layout.
+		return u
+	}
 	s = strings.TrimSuffix(s, ".mrs") + ".srs"
 	return s
+}
+
+// parseCNRouteLists parses the MosDNS-maintained CN domain list for use in
+// sing-box domain/domain_suffix matchers. The list uses plain domains plus
+// "full:" entries for exact matches. Invalid or dangerous values are discarded.
+func parseCNRouteLists(content string) (suffixes, exact []string) {
+	content = strings.ReplaceAll(content, "\r\n", "\n")
+	seenSuffix := make(map[string]struct{})
+	seenExact := make(map[string]struct{})
+	for _, raw := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = strings.TrimSpace(line[:idx])
+		}
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		isExact := false
+		switch {
+		case strings.HasPrefix(lower, "full:"):
+			isExact = true
+			line = line[len("full:"):]
+		case strings.HasPrefix(lower, "domain:"):
+			line = line[len("domain:"):]
+		case strings.HasPrefix(line, "+."):
+			line = line[2:]
+		case strings.HasPrefix(line, "."):
+			line = line[1:]
+		}
+		line = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(line)), ".")
+		if line == "" || !isSafeHostsDomain(line) {
+			continue
+		}
+		if isExact {
+			if _, ok := seenExact[line]; ok {
+				continue
+			}
+			seenExact[line] = struct{}{}
+			exact = append(exact, line)
+		} else {
+			if _, ok := seenSuffix[line]; ok {
+				continue
+			}
+			seenSuffix[line] = struct{}{}
+			suffixes = append(suffixes, line)
+		}
+		if len(suffixes)+len(exact) >= 250000 {
+			break
+		}
+	}
+	return
+}
+
+func loadCNRouteLists() (suffixes, exact []string) {
+	b, err := os.ReadFile(filepath.Join(mosdnsRulesDir, "geosite_cn.txt"))
+	if err != nil {
+		return nil, nil
+	}
+	return parseCNRouteLists(string(b))
 }
 
 func parseProviderProxies(cfgDir string, providerNames []string) (map[string][]map[string]any, []map[string]any) {
@@ -618,28 +687,41 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 	}
 	if blockQuic {
 		if blockQuicExcludeCN {
-			const cnTag = "__mam_geoip_cn"
-			if !seenRS[cnTag] {
-				seenRS[cnTag] = true
-				ruleSets = append(ruleSets, map[string]any{
-					"tag":             cnTag,
-					"type":            "remote",
-					"format":          "binary",
-					"url":             "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs",
-					"download_detour": "DIRECT",
-					"update_interval": "24h",
-				})
+			// Pick a tag that cannot collide with a user-managed rule-set key.
+			cnTag := "__mam_geoip_cn"
+			for i := 1; seenRS[cnTag]; i++ {
+				cnTag = fmt.Sprintf("__mam_geoip_cn_%d", i)
 			}
-			// Do NOT force global UDP/443 resolve through dns-local (223.5.5.5), which would leak overseas domains.
-			// Evaluate IP-based CN exclusion without bypassing MosDNS split routing.
+			seenRS[cnTag] = true
+			ruleSets = append(ruleSets, map[string]any{
+				"tag":             cnTag,
+				"type":            "remote",
+				"format":          "binary",
+				"url":             "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs",
+				"download_detour": "DIRECT",
+				"update_interval": "24h",
+			})
+			// Do NOT force global UDP/443 resolve through dns-local (223.5.5.5).
+			// For domain/Fake-IP traffic, match the CN domains maintained by
+			// MosDNS locally as well. This avoids both DNS leakage and the
+			// previous behaviour where IP-only conditions rejected every
+			// domain-based QUIC connection.
+			quicRules := []map[string]any{
+				{"network": "udp", "port": 443},
+				{"ip_is_private": true, "invert": true},
+				{"rule_set": []string{cnTag}, "invert": true},
+			}
+			cnSuffixes, cnExact := loadCNRouteLists()
+			if len(cnSuffixes) > 0 {
+				quicRules = append(quicRules, map[string]any{"domain_suffix": cnSuffixes, "invert": true})
+			}
+			if len(cnExact) > 0 {
+				quicRules = append(quicRules, map[string]any{"domain": cnExact, "invert": true})
+			}
 			routeRules = append(routeRules, map[string]any{
-				"type": "logical",
-				"mode": "and",
-				"rules": []map[string]any{
-					{"network": "udp", "port": 443},
-					{"ip_is_private": true, "invert": true},
-					{"rule_set": []string{cnTag}, "invert": true},
-				},
+				"type":   "logical",
+				"mode":   "and",
+				"rules":  quicRules,
 				"action": "reject",
 			})
 		} else {
@@ -1227,8 +1309,15 @@ func validateAndSwapSingBox(tmpBin string) (string, error) {
 		return "", fmt.Errorf("新 sing-box 校验现网配置失败: %s", strings.TrimSpace(string(out)))
 	}
 	// 3. Backup current binary
-	if oldBytes, err := os.ReadFile(singboxBinPath); err == nil && len(oldBytes) > 0 {
-		_ = os.WriteFile(singboxBakPath, oldBytes, 0o755)
+	oldBytes, err := os.ReadFile(singboxBinPath)
+	if err != nil {
+		return "", fmt.Errorf("读取当前 sing-box 内核失败，已中止更新: %w", err)
+	}
+	if len(oldBytes) == 0 {
+		return "", fmt.Errorf("当前 sing-box 内核为空，无法创建可靠备份，已中止更新")
+	}
+	if err := atomicWriteFile(singboxBakPath, oldBytes, 0o755); err != nil {
+		return "", fmt.Errorf("备份当前 sing-box 内核失败，已中止更新: %w", err)
 	}
 
 	isRunning := (getBackendInfo().Active == "sing-box")
@@ -1264,12 +1353,18 @@ func validateAndSwapSingBox(tmpBin string) (string, error) {
 		invalidateBackendCache()
 		return ver, nil
 	}
+	rolledBack := false
 	if bakBytes, err := os.ReadFile(singboxBakPath); err == nil && len(bakBytes) > 0 {
 		_ = exec.Command("systemctl", "stop", singboxSvcName).Run()
-		_ = os.WriteFile(singboxBinPath, bakBytes, 0o755)
-		_ = exec.Command("systemctl", "start", singboxSvcName).Run()
+		if werr := os.WriteFile(singboxBinPath, bakBytes, 0o755); werr == nil {
+			_ = exec.Command("systemctl", "start", singboxSvcName).Run()
+			rolledBack = true
+		}
 	}
-	return "", fmt.Errorf("新 sing-box 启动探活超时，已自动回滚至旧版内核")
+	if rolledBack {
+		return "", fmt.Errorf("新 sing-box 启动探活超时，已自动回滚至旧版内核")
+	}
+	return "", fmt.Errorf("新 sing-box 启动探活超时，且自动回滚旧版内核失败，请人工检查 %s", singboxBinPath)
 }
 
 func handleSingBoxKernelStatus(w http.ResponseWriter, r *http.Request) {

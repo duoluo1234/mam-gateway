@@ -14,10 +14,10 @@ import (
 )
 
 const (
-	clientPoliciesFile     = "/etc/mihomo/client-policies.json"
-	clientPolicyBeginMark  = "  # BEGIN LDM-CLIENT-POLICIES"
-	clientPolicyEndMark    = "  # END LDM-CLIENT-POLICIES"
-	trafficTrendMaxPoints  = 300 // 2s * 300 = 10 minutes
+	clientPoliciesFile    = "/etc/mihomo/client-policies.json"
+	clientPolicyBeginMark = "  # BEGIN LDM-CLIENT-POLICIES"
+	clientPolicyEndMark   = "  # END LDM-CLIENT-POLICIES"
+	trafficTrendMaxPoints = 300 // 2s * 300 = 10 minutes
 )
 
 var (
@@ -144,11 +144,18 @@ func buildClientPolicyBlock(policies map[string]string) string {
 	sb.WriteString(clientPolicyBeginMark + "\n")
 	for _, ip := range ips {
 		tgt := strings.TrimSpace(policies[ip])
-		if !isSafeYAMLRuleValue(tgt) || net.ParseIP(ip) == nil {
+		parsed := net.ParseIP(ip)
+		if !isSafeYAMLRuleValue(tgt) || parsed == nil {
 			continue
 		}
+		normalized := parsed.String()
+		bits := 128
+		if v4 := parsed.To4(); v4 != nil {
+			normalized = v4.String()
+			bits = 32
+		}
 		// Quote YAML string safely so special characters/quotes cannot break YAML structure
-		sb.WriteString(fmt.Sprintf("  - %q\n", fmt.Sprintf("SRC-IP-CIDR,%s/32,%s", ip, tgt)))
+		sb.WriteString(fmt.Sprintf("  - %q\n", fmt.Sprintf("SRC-IP-CIDR,%s/%d,%s", normalized, bits, tgt)))
 	}
 	sb.WriteString(clientPolicyEndMark + "\n")
 	return sb.String()
