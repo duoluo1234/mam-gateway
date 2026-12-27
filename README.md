@@ -2,12 +2,32 @@
 
 **100% 开源全平台双核透明代理网关与智能 DNS 牵引控制面** — `MosDNS v5 + Mihomo / sing-box`
 
-`m@m` 将开源高性能 **MosDNS v5**（解析层分流牵引引擎）与 **Mihomo (Meta)** / **sing-box**（数据面硬互斥透明代理内核）深度解耦整合，提供全中文 Liquid Glass 统一控制面，原生支持 **PVE LXC、KVM 虚拟机、物理机（systemd / OpenRC / OpenWrt procd）与 Docker（`amd64` + `arm64`）**，无缝对接 **OpenWrt、爱快（iKuai）与 RouterOS v7**。
+`m@m` 将开源高性能 **MosDNS v5**（解析层分流牵引引擎）与 **Mihomo (Meta)** / **sing-box**（数据面硬互斥透明代理内核）深度解耦整合，提供全中文 Liquid Glass 统一控制面（6 大模块化导航：`概览 / 监控 / 出口 / 入站 / DNS / 设置`），原生支持 **PVE LXC、KVM 虚拟机、物理机（systemd / OpenRC / OpenWrt procd）与 Docker（`amd64` + `arm64`）**，已实测完整对接 **RouterOS v7、OpenWrt 24.10 与爱快 iKuai 3.x/4.0**。
+
+---
+
+## 界面实景预览（已开启内置抗 AI 实心强脱敏）
+
+| 网关实时概览 & 流量趋势 | 分流雷达 2.0 & 出口照妖镜 |
+| :---: | :---: |
+| ![概览](docs/screenshots/01-overview.png) | ![分流雷达](docs/screenshots/02-radar.png) |
+
+| 智能 DNS 上游管理 & 延迟监控 | 外网入口四合一（DDNS / ACME / 反代 / 端口映射） |
+| :---: | :---: |
+| ![DNS管理](docs/screenshots/03-dns.png) | ![外网入口](docs/screenshots/04-inbounds.png) |
+
+<details>
+<summary>点击展开：多主路由自动对接器（RouterOS v7 / OpenWrt 24.10 / 爱快 iKuai 4.0）</summary>
+
+![主路由自动对接](docs/screenshots/05-router-adapter.png)
+
+</details>
 
 ---
 
 ## 目录
 
+- [界面实景预览（已开启内置抗 AI 实心强脱敏）](#界面实景预览已开启内置抗-ai-实心强脱敏)
 - [核心技术特性](#核心技术特性)
 - [环境要求](#环境要求)
 - [快速部署](#快速部署)
@@ -58,12 +78,14 @@
 - **免 Key 多源出口 IP 纯净度评分**：并发查询 RDAP 官方注册国（原生 IP vs 广播 IP）、`ipwho.is` ASN、Shodan InternetDB 开放端口与风险标签及公共 DNSBL 黑名单，输出 `0–100` 评分与扣分明细，支持任意 IP 手动体检。
 - **单节点全项沙盒验货台（零打扰现网）**：拉起独立瞬时沙盒进程直出物理网卡，不修改现网配置、不中断在线连接；支持选择网关已有节点或粘贴新节点链接（`vless://`、`trojan://`、`ss://`、`vmess://`、`hysteria2://`、`tuic://`、`socks5://`、Clash YAML）先验货（29 项 AI/流媒体真解锁 + IP 纯净度）并一键将已解锁服务分流至该节点。
 
-### 5. 多主路由自动对接、设备分组、CF 优选与外网入口套件（v1.1.0 新增）
-- **多主路由自动对接器（Router Adapters）**：统一适配 **RouterOS v7 (REST API)**、**OpenWrt / ImmortalWrt (ubus RPC / UCI)**、**爱快 iKuai v3/v4 (HTTP API)**、**OPNsense** 与 **VyOS**；支持一键同步主路由 DHCP 租约与设备备注名，并提供 **极简 FastTrack 无损硬件加速牵引模式**（仅路由 `198.18.0.0/15` + Telegram/Netflix/WhatsApp 纯 IP 段）。
-- **按 MAC 设备分组管控与儿童定时策略**：预置默认智能分流组、纯直连免代理组、全局代理组、儿童与定时管控组（支持自定义新增）；以 MAC 地址为主键绑定，后台每 30 秒跟踪 ARP 与租约自动跟随设备换 IP，支持跨午夜时段（如 `22:30-07:00`）自动断网或切换策略。
-- **Cloudflare 边缘优选 & Hosts 多 IP 测速排序**：内置 Cloudflare 官方 15 个 IPv4 + 7 个 IPv6 网段直出物理口并发测速排序，支持给任意域名配置多候选 IP 或绑定 CF 最优 IP，自动重排无损写入 MosDNS `hosts.txt`。
-- **外网入口四合一套件**：内置双栈 **DDNS 动态域名**（Cloudflare / DNSPod / Webhook）、**TLS 证书中心**（Let's Encrypt DNS-01 自动签发、自有 PEM 导入、ECDSA 自签泛域名）、**多域名 SNI & 路径反向代理**（WebSocket 透传 + CIDR 白名单）及 **跟随 MAC 实时流量统计端口映射**。
-- **90 天 / 全年长期趋势与水位自清理**：小时级与按日双层紧凑时间序列聚合，存储达到预算 `85%` 自动分级清理早期小时明细回落至 `75%`，永久保留按日核心流量与 DNS 趋势。
+### 5. 多主路由自动对接、规则双边联动、在线热升级与外网入口套件（v1.1 ~ v1.3 演进）
+- **DNS ↔ 代理规则双边自动联动**：在「出口 → 分流规则」或「DNS → DNS 规则与名单」任一侧增删自定义直连/代理域名，后台自动同步写齐另一侧并热重载，彻底消除双引擎规则打架。
+- **单节点手工导入 & 定时规则库更新**：支持全协议分享链接（`vless://`、`trojan://`、`ss://`、`vmess://`、`hysteria2://`、`tuic://` 等）或 Clash YAML 单条/批量直导入库（导入前自动 `mihomo -t` 校验）；MosDNS GeoIP/GeoSite 规则库支持自定义库源与每周定时自动更新开关。
+- **GitHub 自动检查更新 + 一键不断网热升级**：侧栏与顶栏实时展示当前版本；后台每 6 小时自动检查 GitHub Release 新版并在顶栏提示，支持面板一键热升级（ELF 预检 + 12 秒看门狗探活失败自动回退，升级期间不重启 MosDNS / 代理内核 / ECMP）。
+- **多主路由自动对接器（Router Adapters）**：实测完整适配 **RouterOS v7 (REST API)**、**OpenWrt 24.10 / ImmortalWrt (ubus RPC / UCI)**、**爱快 iKuai 3.x & 4.0 (HTTP/HTTPS API)**、**OPNsense** 与 **VyOS**；支持一键同步 DHCP 租约、通用拉取主路由现役端口映射防冲突、极简 FastTrack 无损加速牵引与回家/反代端口一键同步。
+- **按 MAC 设备分组管控与全网定时断网联动**：预置 4 组策略，后台每 30 秒跟随 ARP/租约自动追踪换 IP；进入 `REJECT` 断网状态时自动联动 RouterOS / OpenWrt (`fw4`) / 爱快 (`acl_mac`) 实现含国内直连在内的真全网断网，到点自动恢复。
+- **抗 AI 零像素泄露实心强脱敏**：一键将全站域名、IP、密钥、UUID、订阅链接与二维码替换为不可逆实心斜纹封条，截图分享零隐私风险。
+- **Cloudflare 边缘优选 & 外网入口四合一**：内置 CF 官方双栈网段测速排序写入 `hosts.txt`；内置双栈 DDNS、Let's Encrypt EC-384 自动签发续期、多域名 SNI 反代（支持 WebSocket 与 CIDR 白名单）及跟随 MAC 端口映射；90 天/全年分层流量与 `AF_PACKET/cBPF` 零损耗客户端 DNS 查询统计。
 
 ---
 
@@ -86,13 +108,13 @@
 
 ### 方式一：全平台离线一体化发行包（推荐 · LXC / VM / 物理机）
 
-从 [Releases](https://github.com/duoluo1234/mam-gateway/releases) 下载对应架构的离线包（已集成 `mosdns`、`mihomo`、`sing-box`、`mam-panel` 及 7 套离线规则集）：
+从 [Releases](https://github.com/duoluo1234/mam-gateway/releases) 下载对应架构的离线包（已集成 `mosdns`、`mihomo`、`sing-box`、`mam-panel`、7 套离线规则集及 `geoip.metadb`，国内环境开箱 2 秒秒起）：
 
 ```bash
 # 以 linux-amd64 为例（ARM64 将 amd64 替换为 arm64）
-curl -fsSLO https://github.com/duoluo1234/mam-gateway/releases/latest/download/mam-gateway-v1.0.0-linux-amd64.tar.gz
-tar -xzf mam-gateway-v1.0.0-linux-amd64.tar.gz
-cd mam-gateway-v1.0.0-linux-amd64
+curl -fsSLO https://github.com/duoluo1234/mam-gateway/releases/download/v1.3.2/mam-gateway-v1.3.2-linux-amd64.tar.gz
+tar -xzf mam-gateway-v1.3.2-linux-amd64.tar.gz
+cd mam-gateway-v1.3.2-linux-amd64
 
 # 一键安装或无损升级（保留已有订阅、规则与持久化配置）
 sudo bash install.sh
