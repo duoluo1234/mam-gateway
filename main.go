@@ -1395,6 +1395,7 @@ func main() {
 	initECMPManager()
 	startNetOptAutoHealLoop()
 	startMosDNSAutoLearnLoop()
+	startMosDNSGeoAutoUpdateLoop()
 	startDeviceGroupWatcherLoop()
 	startDNSHostsOptScheduler()
 	startExternalAccessManager()

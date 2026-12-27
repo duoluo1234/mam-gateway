@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -70,6 +71,9 @@ type MosDNSConfig struct {
 	EnableAdBlock      bool                  `json:"enable_ad_block"`      // 广告拦截 (21万+)
 	EnablePCDNBlock    bool                  `json:"enable_pcdn_block"`    // PCDN 屏蔽
 	EnableAutoLearn    bool                  `json:"enable_auto_learn"`    // 国内域名自学习 (Real-IP 智能分流命中 CN IP 自动收录)
+	AutoUpdateGeo      bool                  `json:"auto_update_geo"`      // 定时自动更新 DNS 规则库开关
+	AutoUpdateGeoHours int                   `json:"auto_update_geo_hours"`// 自动更新周期（小时，默认 168 = 1 星期）
+	LastGeoUpdateAt    int64                 `json:"last_geo_update_at,omitempty"`
 	RuleURLs           map[string]string     `json:"rule_urls,omitempty"`  // 自定义覆盖内置规则集的获取链接
 	CustomRuleSets     []MosDNSRemoteRuleSet `json:"custom_rulesets,omitempty"`
 	CNUpstreams        []MosDNSUpstream      `json:"cn_upstreams"`
@@ -200,6 +204,8 @@ func defaultMosDNSConfig() MosDNSConfig {
 		EnableAdBlock:      false,
 		EnablePCDNBlock:    true,
 		EnableAutoLearn:    true,
+		AutoUpdateGeo:      true,
+		AutoUpdateGeoHours: 168,
 		BootstrapDNS:       "223.5.5.5",
 		LogLevel:           "warn",
 		CNUpstreams: []MosDNSUpstream{
@@ -1154,17 +1160,8 @@ func sanitizeMosDNSDomainList(raw []byte, onlyCNTag bool, extraLines []string) [
 	return []byte(out.String())
 }
 
-func handleMosDNSUpdateGeo(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, 405, map[string]any{"ok": false, "error": "method not allowed"})
-		return
-	}
+func runMosDNSGeoUpdate(onlyID string) (int, int, map[string]any) {
 	ensureMosDNSRuleFiles()
-	var req struct {
-		OnlyID string `json:"id"`
-	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
-
 	cfg := loadMosDNSConfig()
 	defURLs := defaultMosDNSRuleURLs()
 	pickURL := func(key string) string {
@@ -1222,10 +1219,10 @@ func handleMosDNSUpdateGeo(w http.ResponseWriter, r *http.Request) {
 			minBytes: 4,
 		})
 	}
-	if req.OnlyID != "" {
+	if onlyID != "" {
 		filtered := make([]ruleSrc, 0, 1)
 		for _, s := range sources {
-			if s.name == req.OnlyID {
+			if s.name == onlyID {
 				filtered = append(filtered, s)
 			}
 		}
@@ -1269,12 +1266,56 @@ func handleMosDNSUpdateGeo(w http.ResponseWriter, r *http.Request) {
 		okCnt++
 		results[s.name] = map[string]any{"ok": true, "lines": countNonEmptyLines(s.dest)}
 	}
-	_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
-	_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
+	if okCnt > 0 {
+		_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
+		_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
+		if onlyID == "" {
+			cfg.LastGeoUpdateAt = time.Now().Unix()
+			if b, merr := json.MarshalIndent(cfg, "", "  "); merr == nil {
+				_ = os.WriteFile(mosdnsStateJSON, append(b, '\n'), 0o600)
+			}
+		}
+	}
+	return okCnt, len(sources), results
+}
+
+func startMosDNSGeoAutoUpdateLoop() {
+	go func() {
+		time.Sleep(2 * time.Minute)
+		ticker := time.NewTicker(30 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			cfg := loadMosDNSConfig()
+			if !cfg.AutoUpdateGeo {
+				continue
+			}
+			hrs := cfg.AutoUpdateGeoHours
+			if hrs <= 0 {
+				hrs = 168 // 默认 1 星期
+			}
+			if cfg.LastGeoUpdateAt > 0 && time.Since(time.Unix(cfg.LastGeoUpdateAt, 0)) < time.Duration(hrs)*time.Hour {
+				continue
+			}
+			okCnt, total, _ := runMosDNSGeoUpdate("")
+			log.Printf("[MosDNS-AutoGeo] scheduled update finished: %d/%d succeeded", okCnt, total)
+		}
+	}()
+}
+
+func handleMosDNSUpdateGeo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]any{"ok": false, "error": "method not allowed"})
+		return
+	}
+	var req struct {
+		OnlyID string `json:"id"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+	okCnt, total, results := runMosDNSGeoUpdate(req.OnlyID)
 	writeJSON(w, 200, map[string]any{
 		"ok":      true,
 		"results": results,
-		"message": fmt.Sprintf("已更新 %d/%d 套 DNS 规则集并重载 MosDNS", okCnt, len(sources)),
+		"message": fmt.Sprintf("已更新 %d/%d 套 DNS 规则集并重载 MosDNS", okCnt, total),
 	})
 }
 

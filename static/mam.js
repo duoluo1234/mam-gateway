@@ -7549,10 +7549,23 @@
             '<div><div class="wis-h3">DNS 规则集与自定义远程名单</div><div class="wis-sub">离线 CN IP 段 ' + Number(rs.geoip_cn || 0).toLocaleString() + ' 条 · 关闭的规则集不加载进内存以保持高吞吐</div></div>' +
             '<div class="wis-row" style="gap:8px;flex-wrap:wrap">' +
               '<button class="wis-btn sm" id="mos-add-cr-tog">＋ 添加自定义规则</button>' +
-              '<button class="wis-btn sm" id="mos-urls-tog">自定义规则链接</button>' +
-              '<button class="wis-btn sm" id="mos-geo-upd">在线更新全部规则集</button>' +
+              '<button class="wis-btn sm" id="mos-urls-tog">更换规则库源</button>' +
+              '<button class="wis-btn sm" id="mos-geo-upd">立即更新全部规则库</button>' +
               '<button class="wis-btn sm pri" id="mos-rset-save">保存并生效</button>' +
             '</div>' +
+          '</div>' +
+          '<div class="wis-tile" style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px">' +
+            '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">' +
+              '<label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700;cursor:pointer"><input type="checkbox" id="mos-auto-geo" ' + (cfg.auto_update_geo ? 'checked' : '') + '> 定时自动更新规则库</label>' +
+              '<select id="mos-auto-geo-hrs" class="wis-sel" style="height:30px;padding:2px 8px;font-size:12px">' +
+                [[168, '每 1 星期（默认推荐）'], [72, '每 3 天'], [24, '每 24 小时'], [336, '每 2 星期']].map(function (o) {
+                  var curH = Number(cfg.auto_update_geo_hours || 168);
+                  return '<option value="' + o[0] + '" ' + (curH === o[0] ? 'selected' : '') + '>' + o[1] + '</option>';
+                }).join('') +
+              '</select>' +
+              '<span class="wis-muted" style="font-size:12px">上次更新：' + (cfg.last_geo_update_at ? new Date(cfg.last_geo_update_at * 1000).toLocaleString() : '尚未记录') + '</span>' +
+            '</div>' +
+            '<span class="wis-muted" style="font-size:11.5px">含 geosite_cn / geoip_cn / 广告库及自定义远程库，支持在「更换规则库源」中自由替换下载源</span>' +
           '</div>' +
           '<div id="mos-add-cr-box" style="display:none;padding:12px 14px;border-radius:12px;background:var(--w-fill);margin-bottom:14px">' +
             '<div style="font-size:13px;font-weight:600;margin-bottom:8px">新增自定义远程规则集（纯文本每行一条域名，支持 domain:/full: 前缀）</div>' +
@@ -7606,6 +7619,18 @@
           '</div>' +
           '<textarea id="mos-reditor" class="wis-inp wis-mono" style="width:100%;box-sizing:border-box;min-height:240px;font-size:12.5px;line-height:1.55" placeholder="' + esc(placeholders[mosRuleKind] || '') + '">' + esc((rr.rules && rr.rules[mosRuleKind]) || '') + '</textarea>' +
         '</div>';
+      var autoGeoChk = document.getElementById('mos-auto-geo');
+      var autoGeoSel = document.getElementById('mos-auto-geo-hrs');
+      async function saveAutoGeoPrefs() {
+        cfg.auto_update_geo = !!(autoGeoChk && autoGeoChk.checked);
+        cfg.auto_update_geo_hours = Number((autoGeoSel && autoGeoSel.value) || 168);
+        try {
+          await api('/dns/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
+          toast(cfg.auto_update_geo ? ('已开启定时自动更新（周期 ' + (cfg.auto_update_geo_hours / 24) + ' 天）') : '已关闭规则库定时自动更新');
+        } catch (e) { toast(e.message, true); }
+      }
+      if (autoGeoChk) autoGeoChk.onchange = saveAutoGeoPrefs;
+      if (autoGeoSel) autoGeoSel.onchange = saveAutoGeoPrefs;
       document.getElementById('mos-add-cr-tog').onclick = function () {
         var bx = document.getElementById('mos-add-cr-box');
         bx.style.display = bx.style.display === 'none' ? '' : 'none';
