@@ -232,6 +232,46 @@ func reconcileDeviceGroupsAndForwards() {
 
 	deviceGroupsMu.Lock()
 	st := loadDeviceGroupsState()
+	needLeaseRefresh := false
+	for _, mem := range st.Members {
+		mac := normalizeMAC(mem.MAC)
+		if mac != "" && macIPs[mac] == "" {
+			needLeaseRefresh = true
+			break
+		}
+	}
+	deviceGroupsMu.Unlock()
+
+	// If any group member's IP is missing from local ARP / lease cache, query router DHCP leases directly (no recursion)
+	if needLeaseRefresh {
+		cfg := loadRouterAdapterConfig()
+		if cfg.BaseURL != "" && cfg.Password != "" {
+			var leases []RouterLeaseEntry
+			var lerr error
+			switch cfg.Type {
+			case "routeros":
+				leases, lerr = fetchRouterOSLeases(cfg)
+			case "openwrt":
+				leases, lerr = fetchOpenWrtLeases(cfg)
+			case "ikuai":
+				leases, lerr = fetchIKuaiLeases(cfg)
+			}
+			if lerr == nil && len(leases) > 0 {
+				routerLeaseCacheMu.Lock()
+				for _, l := range leases {
+					m := normalizeMAC(l.MAC)
+					if m != "" && l.IP != "" {
+						routerLeaseByMAC[m] = l
+						macIPs[m] = l.IP
+					}
+				}
+				routerLeaseCacheMu.Unlock()
+			}
+		}
+	}
+
+	deviceGroupsMu.Lock()
+	st = loadDeviceGroupsState()
 	dirtyState := false
 	for i := range st.Members {
 		mac := normalizeMAC(st.Members[i].MAC)
@@ -261,27 +301,32 @@ func reconcileDeviceGroupsAndForwards() {
 	merged := loadClientPolicies()
 	var routerBlocks []RouterBlockTarget
 	for _, mem := range st.Members {
-		ip := strings.TrimSpace(mem.LastIP)
-		if parsed := net.ParseIP(ip); parsed == nil || parsed.To4() == nil {
-			continue
-		}
 		g, ok := groupByID[mem.GroupID]
 		if !ok {
 			continue
 		}
 		tgt, _ := effectiveGroupTarget(g, now)
+		ip := strings.TrimSpace(mem.LastIP)
+		hasV4 := false
+		if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() != nil {
+			hasV4 = true
+		}
+		// MAC-based router full-network block (OpenWrt / iKuai) works even if gateway ARP has no IP yet
+		if strings.EqualFold(tgt, "REJECT") && (normalizeMAC(mem.MAC) != "" || hasV4) {
+			routerBlocks = append(routerBlocks, RouterBlockTarget{
+				MAC:   normalizeMAC(mem.MAC),
+				IP:    ip,
+				Name:  mem.Name,
+				Group: g.Name,
+			})
+		}
+		if !hasV4 {
+			continue
+		}
 		if tgt == "" {
 			delete(merged, ip)
 		} else {
 			merged[ip] = tgt
-			if strings.EqualFold(tgt, "REJECT") {
-				routerBlocks = append(routerBlocks, RouterBlockTarget{
-					MAC:   mem.MAC,
-					IP:    ip,
-					Name:  mem.Name,
-					Group: g.Name,
-				})
-			}
 		}
 	}
 
