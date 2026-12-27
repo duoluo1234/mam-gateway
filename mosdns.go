@@ -622,6 +622,20 @@ func renderMosDNSYAML(cfg MosDNSConfig) string {
 	return b.String()
 }
 
+func waitMosDNSActive(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	// Brief settle delay so Type=simple startup crashes are caught
+	time.Sleep(400 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		out, err := exec.Command("systemctl", "is-active", "mosdns.service").Output()
+		if err == nil && strings.TrimSpace(string(out)) == "active" {
+			return true
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return false
+}
+
 func saveAndApplyMosDNSConfig(cfg MosDNSConfig, restart bool) error {
 	mosdnsMu.Lock()
 	defer mosdnsMu.Unlock()
@@ -649,27 +663,33 @@ func saveAndApplyMosDNSConfig(cfg MosDNSConfig, restart bool) error {
 	// 若上游配置绑定了指定国家策略组/节点，自动同步本地专属 SOCKS5 listeners 到代理内核
 	syncMosDNSSocksListenersToProxy()
 
-	yamlText := renderMosDNSYAML(cfg)
-	if err := atomicWriteFile(mosdnsCfgYAML, []byte(yamlText), 0o644); err != nil {
+	rollbackAll := func() {
 		if len(oldState) > 0 {
 			_ = atomicWriteFile(mosdnsStateJSON, oldState, 0o600)
 		}
+		if len(oldYAML) > 0 {
+			_ = atomicWriteFile(mosdnsCfgYAML, oldYAML, 0o644)
+		}
+		syncMosDNSSocksListenersToProxy()
+	}
+
+	yamlText := renderMosDNSYAML(cfg)
+	if err := atomicWriteFile(mosdnsCfgYAML, []byte(yamlText), 0o644); err != nil {
+		rollbackAll()
 		return err
 	}
 
 	if restart {
 		_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
-		if out, err := exec.Command("systemctl", "restart", "mosdns.service").CombinedOutput(); err != nil {
-			// Rollback both state and config YAML so MosDNS stays healthy
-			if len(oldState) > 0 {
-				_ = atomicWriteFile(mosdnsStateJSON, oldState, 0o600)
-			}
-			if len(oldYAML) > 0 {
-				_ = atomicWriteFile(mosdnsCfgYAML, oldYAML, 0o644)
-			}
+		out, err := exec.Command("systemctl", "restart", "mosdns.service").CombinedOutput()
+		if err != nil || !waitMosDNSActive(4*time.Second) {
+			rollbackAll()
 			_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
 			_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
-			return fmt.Errorf("重启 mosdns.service 失败（已自动回滚旧配置）: %v (%s)", err, strings.TrimSpace(string(out)))
+			if err != nil {
+				return fmt.Errorf("重启 mosdns.service 失败（已自动回滚旧配置）: %v (%s)", err, strings.TrimSpace(string(out)))
+			}
+			return fmt.Errorf("mosdns.service 启动后未保持存活，已自动回滚旧配置")
 		}
 		mosdnsProbeCache.mu.Lock()
 		mosdnsProbeCache.at = time.Time{}
@@ -1123,12 +1143,21 @@ func handleMosDNSRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := filepath.Join(mosdnsRulesDir, fn)
-	if err := os.WriteFile(p, []byte(strings.ReplaceAll(req.Content, "\r\n", "\n")), 0o644); err != nil {
+	oldRuleBytes, hadOldRuleErr := os.ReadFile(p)
+	if err := atomicWriteFile(p, []byte(strings.ReplaceAll(req.Content, "\r\n", "\n")), 0o644); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
-	_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
+	if out, rerr := exec.Command("systemctl", "restart", "mosdns.service").CombinedOutput(); rerr != nil || !waitMosDNSActive(4*time.Second) {
+		if hadOldRuleErr == nil {
+			_ = atomicWriteFile(p, oldRuleBytes, 0o644)
+			_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
+			_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
+		}
+		writeJSON(w, 500, map[string]any{"ok": false, "error": fmt.Sprintf("规则写入后重启 mosdns 失败（已回滚）: %v %s", rerr, strings.TrimSpace(string(out)))})
+		return
+	}
 
 	syncedProxy := false
 	syncProxy := true

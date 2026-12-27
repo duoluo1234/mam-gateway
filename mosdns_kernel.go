@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -91,14 +92,21 @@ func installMosDNSBinaryBytesOpts(raw []byte, saveBackup bool) (string, error) {
 		}
 	}
 
-	tmpPath := mosdnsBinPath + ".new"
+	tf, err := os.CreateTemp(filepath.Dir(mosdnsBinPath), ".mosdns-new-*")
+	if err != nil {
+		return "", fmt.Errorf("创建临时文件失败: %w", err)
+	}
+	tmpPath := tf.Name()
+	_ = tf.Close()
+	defer os.Remove(tmpPath)
 	if err := os.WriteFile(tmpPath, binBytes, 0o755); err != nil {
 		return "", err
 	}
-	_ = os.Chmod(tmpPath, 0o755)
+	if err := os.Chmod(tmpPath, 0o755); err != nil {
+		return "", err
+	}
 	ver := getMosDNSVersionOf(tmpPath)
 	if ver == "" {
-		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("校验新 mosdns 二进制失败（无法执行 version）")
 	}
 
@@ -106,23 +114,30 @@ func installMosDNSBinaryBytesOpts(raw []byte, saveBackup bool) (string, error) {
 	oldBytes, _ := os.ReadFile(mosdnsBinPath)
 	if saveBackup && len(oldBytes) > 0 {
 		if err := os.WriteFile(mosdnsBackupPath, oldBytes, 0o755); err != nil {
-			_ = os.Remove(tmpPath)
 			return "", fmt.Errorf("备份旧 mosdns 失败，已中止更新: %w", err)
 		}
 	}
 	if err := os.Rename(tmpPath, mosdnsBinPath); err != nil {
-		_ = os.Remove(tmpPath)
 		return "", err
 	}
 	_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
-	if out, err := exec.Command("systemctl", "restart", "mosdns.service").CombinedOutput(); err != nil {
+	out, err := exec.Command("systemctl", "restart", "mosdns.service").CombinedOutput()
+	if err != nil || !waitMosDNSActive(4*time.Second) {
 		if len(oldBytes) > 0 {
-			_ = os.WriteFile(mosdnsBinPath+".rollback", oldBytes, 0o755)
-			_ = os.Rename(mosdnsBinPath+".rollback", mosdnsBinPath)
+			if rtf, rerr := os.CreateTemp(filepath.Dir(mosdnsBinPath), ".mosdns-rb-*"); rerr == nil {
+				rbPath := rtf.Name()
+				_ = rtf.Close()
+				_ = os.WriteFile(rbPath, oldBytes, 0o755)
+				_ = os.Chmod(rbPath, 0o755)
+				_ = os.Rename(rbPath, mosdnsBinPath)
+			}
 			_ = exec.Command("systemctl", "reset-failed", "mosdns.service").Run()
 			_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
 		}
-		return "", fmt.Errorf("重启 mosdns 失败（已自动回滚旧版）: %v (%s)", err, strings.TrimSpace(string(out)))
+		if err != nil {
+			return "", fmt.Errorf("重启 mosdns 失败（已自动回滚旧版）: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return "", fmt.Errorf("新 mosdns 启动后未保持存活，已自动回滚旧版")
 	}
 	sysCache.mu.Lock()
 	sysCache.mosdnsVer = ver

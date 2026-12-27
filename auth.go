@@ -63,7 +63,7 @@ func getBootstrapTokenPath() string {
 // ensureBootstrapTokenLocked returns the one-time setup token for fresh installations
 // where auth.json does not yet exist. Can be overridden via MAM_BOOTSTRAP_TOKEN env.
 func ensureBootstrapTokenLocked() string {
-	if envTok := strings.TrimSpace(os.Getenv("MAM_BOOTSTRAP_TOKEN")); envTok != "" {
+	if envTok := strings.TrimSpace(os.Getenv("MAM_BOOTSTRAP_TOKEN")); len(envTok) >= 12 {
 		return envTok
 	}
 	p := getBootstrapTokenPath()
@@ -75,7 +75,7 @@ func ensureBootstrapTokenLocked() string {
 	tok := randomHex(12)
 	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	if err := atomicWriteFile(p, []byte(tok+"\n"), 0o600); err == nil {
-		log.Printf("[auth] 首次启动尚未设置管理员密码，一次性引导码已写入 %s (权限 0600): %s", p, tok)
+		log.Printf("[auth] 首次启动尚未设置管理员密码，一次性引导码已安全写入 %s (权限 0600，请从本机读取)", p)
 	}
 	return tok
 }

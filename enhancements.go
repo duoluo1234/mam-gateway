@@ -1358,8 +1358,8 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			dst := filepath.Join("/", clean)
-			_ = os.MkdirAll(filepath.Dir(dst), 0755)
-			outF, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+			_ = os.MkdirAll(filepath.Dir(dst), 0o755)
+			outF, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 			if err != nil {
 				writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 				return
@@ -1370,9 +1370,18 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 				return
 			}
+			_ = os.Chmod(dst, 0o600)
 			restored++
 		}
-		_ = exec.Command("systemctl", "restart", "mosdns.service", "mihomo.service").Run()
+		if out, rerr := exec.Command("systemctl", "restart", "mosdns.service", "mihomo.service").CombinedOutput(); rerr != nil {
+			writeJSON(w, 500, map[string]any{
+				"ok":          false,
+				"restored":    restored,
+				"pre_restore": pre.Name,
+				"error":       fmt.Sprintf("已还原 %d 个文件但重启服务失败: %v (%s)", restored, rerr, strings.TrimSpace(string(out))),
+			})
+			return
+		}
 		writeJSON(w, 200, map[string]any{
 			"ok":            true,
 			"restored":      restored,

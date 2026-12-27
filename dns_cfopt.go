@@ -468,12 +468,18 @@ func syncOptimizedHostsToMosDNS(st DNSHostsOptState) error {
 	if next == string(rawBytes) {
 		return nil
 	}
-	if err := os.WriteFile(hostsFile, []byte(next), 0o644); err != nil {
+	if err := atomicWriteFile(hostsFile, []byte(next), 0o644); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, "systemctl", "restart", "mosdns.service").Run()
+	if out, err := exec.CommandContext(ctx, "systemctl", "restart", "mosdns.service").CombinedOutput(); err != nil {
+		if len(rawBytes) > 0 {
+			_ = atomicWriteFile(hostsFile, rawBytes, 0o644)
+			_ = exec.Command("systemctl", "restart", "mosdns.service").Run()
+		}
+		return fmt.Errorf("写入 Hosts 后重启 mosdns 失败（已回滚）: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
 	return nil
 }
 
@@ -481,10 +487,18 @@ func isSafeHostsDomain(dom string) bool {
 	if dom == "" || len(dom) > 253 || hasUnsafeLineChars(dom) {
 		return false
 	}
-	if strings.ContainsAny(dom, " \t#;\"'\\") {
-		return false
+	for i := 0; i < len(dom); i++ {
+		c := dom[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_'
+		if !ok {
+			return false
+		}
 	}
 	return true
+}
+
+func isAllowedHostsProbeIP(ip net.IP) bool {
+	return ip != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsUnspecified()
 }
 
 func startDNSHostsOptScheduler() {
@@ -541,15 +555,21 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			for _, ipStr := range incoming.Hosts[i].RankedIPs {
-				if strings.TrimSpace(ipStr) != "" && net.ParseIP(strings.TrimSpace(ipStr)) == nil {
-					writeJSON(w, 400, map[string]any{"ok": false, "error": "RankedIPs 包含非法 IP 地址"})
-					return
+				if strings.TrimSpace(ipStr) != "" {
+					ip := net.ParseIP(strings.TrimSpace(ipStr))
+					if !isAllowedHostsProbeIP(ip) {
+						writeJSON(w, 400, map[string]any{"ok": false, "error": "RankedIPs 包含非法或禁止探测的回环/链路本地 IP"})
+						return
+					}
 				}
 			}
 			for _, ipStr := range incoming.Hosts[i].Candidates {
-				if strings.TrimSpace(ipStr) != "" && net.ParseIP(strings.TrimSpace(ipStr)) == nil {
-					writeJSON(w, 400, map[string]any{"ok": false, "error": "候选列表包含非法 IP 地址"})
-					return
+				if strings.TrimSpace(ipStr) != "" {
+					ip := net.ParseIP(strings.TrimSpace(ipStr))
+					if !isAllowedHostsProbeIP(ip) {
+						writeJSON(w, 400, map[string]any{"ok": false, "error": "候选列表包含非法或禁止探测的回环/链路本地 IP"})
+						return
+					}
 				}
 			}
 		}
@@ -565,7 +585,7 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 		probeAndRankHostsEntries(&incoming)
 		err := saveDNSHostsOptState(incoming)
 		if err == nil {
-			_ = syncOptimizedHostsToMosDNS(incoming)
+			err = syncOptimizedHostsToMosDNS(incoming)
 		}
 		dnsHostsOptMu.Unlock()
 		if err != nil {

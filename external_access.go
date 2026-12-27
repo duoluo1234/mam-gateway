@@ -742,6 +742,8 @@ func reconcileReverseProxyServers() {
 		srv := &http.Server{
 			Addr:              fmt.Sprintf(":%d", httpPort),
 			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       60 * time.Second,
+			WriteTimeout:      120 * time.Second,
 			IdleTimeout:       120 * time.Second,
 			MaxHeaderBytes:    64 << 10,
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -768,6 +770,8 @@ func reconcileReverseProxyServers() {
 		srv := &http.Server{
 			Addr:              fmt.Sprintf(":%d", st.ProxyListener.HTTPSPort),
 			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       60 * time.Second,
+			WriteTimeout:      120 * time.Second,
 			IdleTimeout:       120 * time.Second,
 			MaxHeaderBytes:    64 << 10,
 			Handler:           http.HandlerFunc(serveDynamicReverseProxy),

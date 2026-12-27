@@ -152,6 +152,15 @@ func saveRouterAdapterConfig(cfg RouterAdapterConfig) error {
 func newAdapterHTTPClient(skipVerify bool, timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("主路由请求重定向次数过多")
+			}
+			if err := validateRouterBaseURL(req.URL.String()); err != nil {
+				return fmt.Errorf("主路由重定向目标被安全拦截: %w", err)
+			}
+			return nil
+		},
 		Transport: &http.Transport{
 			TLSClientConfig:   &tls.Config{InsecureSkipVerify: skipVerify},
 			DisableKeepAlives: true,
@@ -765,18 +774,30 @@ func isSafeRouterIface(s string) bool {
 	return true
 }
 
+func isForbiddenRouterIP(ip net.IP) bool {
+	return ip != nil && (ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified())
+}
+
 func validateRouterBaseURL(raw string) error {
 	u, err := url.Parse(normalizeBaseURL(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return fmt.Errorf("主路由地址必须为有效的 http:// 或 https:// URL")
 	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return fmt.Errorf("禁止将主路由地址指向本机回环地址")
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		if isForbiddenRouterIP(ip) {
 			return fmt.Errorf("禁止将主路由地址指向回环或链路本地地址 (%s)", host)
+		}
+		return nil
+	}
+	if ips, lerr := net.LookupIP(host); lerr == nil {
+		for _, ip := range ips {
+			if isForbiddenRouterIP(ip) {
+				return fmt.Errorf("主路由域名 %s 解析到禁止访问的地址 (%s)", host, ip.String())
+			}
 		}
 	}
 	return nil
@@ -916,6 +937,9 @@ func generateRouterIntegrationScript(cfg RouterAdapterConfig) (title string, scr
 }
 
 func syncRouterLeasesInternal(cfg RouterAdapterConfig) (int, []RouterLeaseEntry, error) {
+	if err := validateRouterBaseURL(cfg.BaseURL); err != nil {
+		return 0, nil, err
+	}
 	var leases []RouterLeaseEntry
 	var err error
 	switch cfg.Type {
@@ -994,6 +1018,13 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 		routerAdapterMu.Lock()
 		prev := loadRouterAdapterConfig()
 		incoming.BaseURL = normalizeBaseURL(incoming.BaseURL)
+		if incoming.BaseURL != "" {
+			if err := validateRouterBaseURL(incoming.BaseURL); err != nil {
+				routerAdapterMu.Unlock()
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		}
 		sameTarget := incoming.BaseURL == normalizeBaseURL(prev.BaseURL) &&
 			(incoming.Type == "" || incoming.Type == prev.Type) &&
 			(incoming.Username == "" || incoming.Username == prev.Username)

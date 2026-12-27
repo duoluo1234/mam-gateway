@@ -309,7 +309,7 @@ func saveECMPStateFile(st ECMPState) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(*ecmpStatePath, b, 0o600)
+	return atomicWriteFile(*ecmpStatePath, b, 0o600)
 }
 
 type ecmpDialRes struct {

@@ -618,10 +618,11 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 	}
 	if blockQuic {
 		if blockQuicExcludeCN {
-			if !seenRS["geoip-cn"] {
-				seenRS["geoip-cn"] = true
+			const cnTag = "__mam_geoip_cn"
+			if !seenRS[cnTag] {
+				seenRS[cnTag] = true
 				ruleSets = append(ruleSets, map[string]any{
-					"tag":             "geoip-cn",
+					"tag":             cnTag,
 					"type":            "remote",
 					"format":          "binary",
 					"url":             "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs",
@@ -629,16 +630,20 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 					"update_interval": "24h",
 				})
 			}
-			routeRules = append(routeRules, map[string]any{
-				"type": "logical",
-				"mode": "and",
-				"rules": []map[string]any{
-					{"network": "udp", "port": 443},
-					{"ip_is_private": true, "invert": true},
-					{"rule_set": []string{"geoip-cn"}, "invert": true},
+			// Resolve domain/Fake-IP targets for UDP/443 before evaluating IP-based CN exclusion
+			routeRules = append(routeRules,
+				map[string]any{"network": "udp", "port": 443, "action": "resolve"},
+				map[string]any{
+					"type": "logical",
+					"mode": "and",
+					"rules": []map[string]any{
+						{"network": "udp", "port": 443},
+						{"ip_is_private": true, "invert": true},
+						{"rule_set": []string{cnTag}, "invert": true},
+					},
+					"action": "reject",
 				},
-				"action": "reject",
-			})
+			)
 		} else {
 			routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "action": "reject"})
 		}
