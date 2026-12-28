@@ -165,7 +165,7 @@ if [[ "$MODE" == "docker" ]]; then
     MAM_VERSION="$(get_latest_tag "$REPO")"
   fi
   [[ -n "$MAM_VERSION" ]] || { echo "❌ 获取最新版本号失败" >&2; exit 1; }
-  PANEL_TAR="mam-panel-${MAM_VERSION}-linux-${ARCH}.tar.gz"
+  PANEL_TAR="mam-gateway-${MAM_VERSION}-linux-${ARCH}.tar.gz"
   BASE_DL="https://github.com/${REPO}/releases/download/${MAM_VERSION}"
   curl -fsSL -o "${TMP_DIR}/${PANEL_TAR}" "$(gh_url "${BASE_DL}/${PANEL_TAR}")"
   if curl -fsSL -o "${TMP_DIR}/SHA256SUMS.txt" "$(gh_url "${BASE_DL}/SHA256SUMS.txt")" 2>/dev/null; then
@@ -174,8 +174,11 @@ if [[ "$MODE" == "docker" ]]; then
       (cd "$TMP_DIR" && echo "${EXP_SHA}  ${PANEL_TAR}" | sha256sum -c -)
     fi
   fi
-  tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "$TMP_DIR" mam-panel
-  install -m 0755 "${TMP_DIR}/mam-panel" "${DOCKER_DIR}/dist/mam-panel-linux-${ARCH}"
+  mkdir -p "${TMP_DIR}/panel-ext"
+  tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "${TMP_DIR}/panel-ext"
+  PANEL_BIN="$(find "${TMP_DIR}/panel-ext" -name mam-panel -type f | head -n 1)"
+  [[ -n "$PANEL_BIN" ]] || { echo "❌ 解压包内未找到 mam-panel 二进制" >&2; exit 1; }
+  install -m 0755 "$PANEL_BIN" "${DOCKER_DIR}/dist/mam-panel-linux-${ARCH}"
 
   MOS_TAG="$(get_latest_tag "IrineSistiana/mosdns")"
   curl -fsSL -o "${TMP_DIR}/mosdns.zip" "$(gh_url "https://github.com/IrineSistiana/mosdns/releases/download/${MOS_TAG}/mosdns-linux-${ARCH}.zip")"
@@ -243,7 +246,7 @@ if [[ "$MAM_VERSION" == "latest" ]]; then
   fi
 fi
 echo "  -> 目标版本: ${MAM_VERSION} (${ARCH})"
-PANEL_TAR="mam-panel-${MAM_VERSION}-linux-${ARCH}.tar.gz"
+PANEL_TAR="mam-gateway-${MAM_VERSION}-linux-${ARCH}.tar.gz"
 BASE_DL="https://github.com/${REPO}/releases/download/${MAM_VERSION}"
 curl -fsSL -o "${TMP_DIR}/${PANEL_TAR}" "$(gh_url "${BASE_DL}/${PANEL_TAR}")"
 if curl -fsSL -o "${TMP_DIR}/SHA256SUMS.txt" "$(gh_url "${BASE_DL}/SHA256SUMS.txt")" 2>/dev/null; then
@@ -253,9 +256,12 @@ if curl -fsSL -o "${TMP_DIR}/SHA256SUMS.txt" "$(gh_url "${BASE_DL}/SHA256SUMS.tx
     echo "  -> SHA-256 校验通过"
   fi
 fi
-tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "$TMP_DIR" mam-panel
-chmod 0755 "${TMP_DIR}/mam-panel"
-mv -f "${TMP_DIR}/mam-panel" /usr/local/bin/mam-panel
+mkdir -p "${TMP_DIR}/panel-ext"
+tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "${TMP_DIR}/panel-ext"
+PANEL_BIN="$(find "${TMP_DIR}/panel-ext" -name mam-panel -type f | head -n 1)"
+[[ -n "$PANEL_BIN" ]] || { echo "❌ 解压包内未找到 mam-panel 二进制" >&2; exit 1; }
+chmod 0755 "$PANEL_BIN"
+mv -f "$PANEL_BIN" /usr/local/bin/mam-panel
 echo "  -> 已安装: $(/usr/local/bin/mam-panel --version)"
 
 echo "[4/7] 按需安装核心引擎（MosDNS v5 / Mihomo / sing-box，已安装则无损保留）..."

@@ -368,12 +368,16 @@ func openwrtUbusCall(cfg RouterAdapterConfig, token, obj, method string, params 
 	if rpcResp.Error != nil {
 		return nil, fmt.Errorf("ubus 错误(%d): %s", rpcResp.Error.Code, rpcResp.Error.Message)
 	}
-	if len(rpcResp.Result) < 2 {
-		var code int
-		if len(rpcResp.Result) == 1 {
-			_ = json.Unmarshal(rpcResp.Result[0], &code)
-		}
+	if len(rpcResp.Result) == 0 {
+		return nil, fmt.Errorf("ubus 返回空结果")
+	}
+	var code int
+	_ = json.Unmarshal(rpcResp.Result[0], &code)
+	if code != 0 {
 		return nil, fmt.Errorf("ubus 调用返回状态码 %d（权限不足或密码错误）", code)
+	}
+	if len(rpcResp.Result) < 2 {
+		return json.RawMessage("{}"), nil
 	}
 	return rpcResp.Result[1], nil
 }
@@ -1257,6 +1261,7 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 				})
 				if perr == nil {
 					added++
+					existDst[cidr] = true
 				}
 			}
 			writeJSON(w, 200, map[string]any{
@@ -1497,10 +1502,11 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 						})
 						if err == nil {
 							addedV6++
+							existV6Nat[key] = true
 						}
 					}
 					if gwV6 != "" && hp.Source != "stun_tunnel" && !existV6Flt[key] {
-						_, _ = rosAdapterReq(cfg, "PUT", "/rest/ipv6/firewall/filter", map[string]any{
+						if _, err := rosAdapterReq(cfg, "PUT", "/rest/ipv6/firewall/filter", map[string]any{
 							"chain":             "forward",
 							"in-interface-list": "WAN",
 							"protocol":          np,
@@ -1508,7 +1514,9 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 							"dst-port":          portStr,
 							"action":            "accept",
 							"comment":           fmt.Sprintf("【m@m入口IPv6放行】%s %s/%d", hp.Name, strings.ToUpper(np), hp.Port),
-						})
+						}); err == nil {
+							existV6Flt[key] = true
+						}
 					}
 				}
 			}
@@ -1627,6 +1635,114 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 				msg = fmt.Sprintf("所有 %d 个外网入口端口在爱快 iKuai 上均已就绪，无需重复添加", len(homePorts))
 			} else if added == 0 && lastErr != "" {
 				writeJSON(w, 200, map[string]any{"ok": false, "error": "爱快写入端口映射失败: " + lastErr})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "added_v4": added, "skipped": skipped, "ports": homePorts, "message": msg})
+
+		case "openwrt":
+			tok, err := openwrtLogin(cfg)
+			if err != nil {
+				writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			exist := map[string]bool{}
+			if raw, gerr := openwrtUbusCall(cfg, tok, "uci", "get", map[string]any{"config": "firewall"}); gerr == nil {
+				var obj struct {
+					Values map[string]map[string]any `json:"values"`
+				}
+				if json.Unmarshal(raw, &obj) == nil {
+					for _, v := range obj.Values {
+						if v[".type"] != "redirect" {
+							continue
+						}
+						dp := fmt.Sprintf("%v", v["src_dport"])
+						if dp == "" || dp == "<nil>" {
+							continue
+						}
+						var protos []string
+						switch p := v["proto"].(type) {
+						case string:
+							for _, part := range strings.Fields(strings.ToLower(p)) {
+								protos = append(protos, part)
+							}
+						case []any:
+							for _, item := range p {
+								protos = append(protos, strings.ToLower(fmt.Sprintf("%v", item)))
+							}
+						}
+						if len(protos) == 0 {
+							protos = []string{"tcp", "udp"}
+						}
+						for _, pr := range protos {
+							if pr == "tcpudp" || pr == "all" {
+								exist["tcp:"+dp] = true
+								exist["udp:"+dp] = true
+							} else {
+								exist[pr+":"+dp] = true
+							}
+						}
+					}
+				}
+			}
+			added, skipped := 0, 0
+			var lastErr string
+			for _, hp := range homePorts {
+				portStr := fmt.Sprintf("%d", hp.Port)
+				for _, np := range hp.NetProtos {
+					proto := strings.ToLower(np)
+					key := proto + ":" + portStr
+					if exist[key] {
+						skipped++
+						continue
+					}
+					secName := fmt.Sprintf("mam_fwd_%s_%d", proto, hp.Port)
+					if _, aerr := openwrtUbusCall(cfg, tok, "uci", "add", map[string]any{
+						"config": "firewall",
+						"type":   "redirect",
+						"name":   secName,
+					}); aerr != nil {
+						lastErr = aerr.Error()
+						continue
+					}
+					if _, serr := openwrtUbusCall(cfg, tok, "uci", "set", map[string]any{
+						"config":  "firewall",
+						"section": secName,
+						"values": map[string]any{
+							"name":      fmt.Sprintf("m@m-%s-%s-%d", hp.Source, proto, hp.Port),
+							"src":       "wan",
+							"dest":      "lan",
+							"proto":     proto,
+							"src_dport": portStr,
+							"dest_ip":   gw,
+							"dest_port": portStr,
+							"target":    "DNAT",
+							"enabled":   "1",
+						},
+					}); serr != nil {
+						lastErr = serr.Error()
+						continue
+					}
+					added++
+					exist[key] = true
+				}
+			}
+			if added > 0 {
+				if _, cerr := openwrtUbusCall(cfg, tok, "uci", "commit", map[string]any{"config": "firewall"}); cerr != nil {
+					if _, aerr := openwrtUbusCall(cfg, tok, "uci", "apply", map[string]any{"rollback": false}); aerr != nil {
+						writeJSON(w, 200, map[string]any{"ok": false, "error": "OpenWrt 提交防火墙规则失败（请在 OpenWrt 安装 luci-mod-rpc 或使用对接脚本）: " + cerr.Error()})
+						return
+					}
+				} else {
+					if _, rerr := openwrtUbusCall(cfg, tok, "rc", "init", map[string]any{"name": "firewall", "action": "reload"}); rerr != nil {
+						_, _ = openwrtUbusCall(cfg, tok, "uci", "apply", map[string]any{"rollback": false})
+					}
+				}
+			}
+			msg := fmt.Sprintf("OpenWrt 外网入口端口同步完成：新增防火墙转发 %d 条，跳过已存在 %d 条", added, skipped)
+			if added == 0 && skipped > 0 {
+				msg = fmt.Sprintf("所有 %d 个外网入口端口在 OpenWrt 上均已就绪，无需重复添加", len(homePorts))
+			} else if added == 0 && lastErr != "" {
+				writeJSON(w, 200, map[string]any{"ok": false, "error": "OpenWrt 写入端口转发失败: " + lastErr})
 				return
 			}
 			writeJSON(w, 200, map[string]any{"ok": true, "added_v4": added, "skipped": skipped, "ports": homePorts, "message": msg})

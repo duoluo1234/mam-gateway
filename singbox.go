@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"regexp"
 	"strings"
 	"sync"
@@ -1108,13 +1109,18 @@ func pickSingBoxAMD64Asset(assets []struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 }) (string, string) {
+	arch := runtime.GOARCH
+	if arch != "amd64" && arch != "arm64" {
+		arch = "amd64"
+	}
+	needle := "linux-" + arch + ".tar.gz"
 	for _, a := range assets {
-		if strings.Contains(a.Name, "linux-amd64.tar.gz") && !strings.Contains(a.Name, "musl") && !strings.Contains(a.Name, "legacy") && !strings.Contains(a.Name, "glibc") {
+		if strings.Contains(a.Name, needle) && !strings.Contains(a.Name, "musl") && !strings.Contains(a.Name, "legacy") && !strings.Contains(a.Name, "glibc") {
 			return a.Name, a.BrowserDownloadURL
 		}
 	}
 	for _, a := range assets {
-		if strings.Contains(a.Name, "linux-amd64.tar.gz") && !strings.Contains(a.Name, "musl") {
+		if strings.Contains(a.Name, needle) && !strings.Contains(a.Name, "musl") {
 			return a.Name, a.BrowserDownloadURL
 		}
 	}
@@ -1192,8 +1198,11 @@ func fetchSingBoxReleases(force bool) (*KernelRelease, *KernelRelease, *KernelRe
 	if b, err := ghGetJSON("https://api.github.com/repos/DustinWin/proxy-tools/releases/tags/sing-box"); err == nil {
 		var r ghRel
 		if json.Unmarshal(b, &r) == nil {
-			cpuLvl, _ := detectCPUx86Level()
-			wantSuffix := "-linux-amd64-" + cpuLvl + ".upx"
+			wantSuffix := "-linux-arm64.upx"
+			if runtime.GOARCH != "arm64" {
+				cpuLvl, _ := detectCPUx86Level()
+				wantSuffix = "-linux-amd64-" + cpuLvl + ".upx"
+			}
 			for _, a := range r.Assets {
 				if a.Name == "sing-box-ref1nd-stable"+wantSuffix {
 					tag := "reF1nd Stable"

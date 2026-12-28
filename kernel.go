@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -85,6 +86,20 @@ func pickMihomoAssetForHost(assets []struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 }) (string, string) {
+	if runtime.GOARCH == "arm64" {
+		for _, a := range assets {
+			if strings.HasPrefix(a.Name, "mihomo-linux-arm64-") && strings.HasSuffix(a.Name, ".gz") &&
+				!strings.Contains(a.Name, "-go12") && !strings.Contains(a.Name, "cgo") {
+				return a.Name, a.BrowserDownloadURL
+			}
+		}
+		for _, a := range assets {
+			if strings.HasPrefix(a.Name, "mihomo-linux-arm64-") && strings.HasSuffix(a.Name, ".gz") && !strings.Contains(a.Name, "cgo") {
+				return a.Name, a.BrowserDownloadURL
+			}
+		}
+		return "", ""
+	}
 	level, _ := detectCPUx86Level()
 	if level == "v3" {
 		// Host supports x86-64-v3: prefer newest Go toolchain v3 build first

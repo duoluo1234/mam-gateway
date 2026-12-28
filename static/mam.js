@@ -831,12 +831,15 @@
       var tm = document.getElementById('wis-top-meta');
       var sm = document.getElementById('wis-side-mem');
       var smp = document.getElementById('wis-side-mem-pct');
-      var coreLabel = activeCore === 'sing-box' ? ('sing-box ' + ver) : ('mihomo ' + ver);
-      if (tm) tm.textContent = coreLabel + ' · ' + mem;
+      var coreName = activeCore === 'sing-box' ? 'sing-box' : 'mihomo';
+      if (tm) {
+        tm.textContent = coreName + ' · ' + mem;
+        tm.title = coreName + (ver ? (' ' + ver) : '') + ' · ' + mem;
+      }
       if (sm) sm.textContent = mem;
       if (smp) smp.textContent = memPct + '%';
 
-      // 顶栏 DNS 核心版本胶囊
+      // 顶栏 DNS 核心状态胶囊（精简展示，悬停可见具体版本号）
       var dnsDot = document.getElementById('wis-dns-dot');
       var dnsSt = document.getElementById('wis-dns-st');
       var dnsMeta = document.getElementById('wis-dns-meta');
@@ -846,7 +849,10 @@
       var ldnsMemTxt = (ldnsProc && typeof ldnsProc.mem_mb === 'number' && ldnsProc.mem_mb > 0) ? (' · ' + Math.round(ldnsProc.mem_mb) + ' MB') : '';
       if (dnsDot) dnsDot.className = okD ? 'wis-dot' : 'wis-dot bad';
       if (dnsSt) dnsSt.textContent = okD ? 'DNS' : 'DNS 异常';
-      if (dnsMeta) dnsMeta.textContent = 'mosdns' + (ldnsVer ? (' ' + ldnsVer) : '') + ldnsMemTxt;
+      if (dnsMeta) {
+        dnsMeta.textContent = 'mosdns' + ldnsMemTxt;
+        dnsMeta.title = 'mosdns' + (ldnsVer ? (' ' + ldnsVer) : '') + ldnsMemTxt;
+      }
 
       // 顶栏全模块版本更新提示徽标（MosDNS / Mihomo / sing-box / m@m Panel，不漏备用内核）
       var upd = d.updates || {};
@@ -9246,7 +9252,7 @@
         { id: 'certs',    label: '🔐 TLS 证书',    badge: certs.length ? String(certs.length) : '' },
         { id: 'proxy',    label: '🔀 反向代理',     badge: rRules.length ? String(rRules.length) : '' },
         { id: 'stun',     label: '⚡ STUN 穿透',    badge: stunList.length ? String(stunList.length) : '' },
-        { id: 'cftunnel', label: '☁️ CF Tunnel',   badge: cfTun.connected ? (cfRoutes.length ? (cfRoutes.length + ' 域名') : ('已连 ' + (cfTun.edge_count || 1) + ' 路')) : (cfTun.active ? '建连中' : '') },
+        { id: 'cftunnel', label: '☁️ CF Tunnel',   badge: cfTun.connected ? (cfRoutes.length ? (cfRoutes.length + ' 域名') : ('已连 ' + (cfTun.edge_count || 1) + ' 路')) : (cfTun.active ? '建连中' : (cfTun.installed ? '已停用' : '')) },
         { id: 'portfwd',  label: '🎯 端口映射',     badge: pFwds.length ? String(pFwds.length) : '' }
       ];
       if (!extTabsDef.some(function (t) { return t.id === curExtTab; })) curExtTab = 'ddns';
@@ -9446,10 +9452,10 @@
                 '<div class="wis-card-t">☁️ Cloudflare Tunnel (cloudflared) ' +
                   (cfTun.installed
                     ? (cfTun.connected
-                        ? ('<span class="wis-pill ok">已连接 (' + (cfTun.edge_count || 1) + ' 路边缘)</span>')
+                        ? ('<span class="wis-pill ok">● 已连接 (' + (cfTun.edge_count || 1) + ' 路边缘)</span>')
                         : (cfTun.active
-                            ? '<span class="wis-pill warn">建连中 / 重试</span>'
-                            : '<span class="wis-pill">未运行</span>')) +
+                            ? '<span class="wis-pill warn">⏳ 建连中 / 重试</span>'
+                            : '<span class="wis-pill bad">⏹ 隧道已关闭（公网入口已断开）</span>')) +
                       ' <span class="wis-pill wis-mono" style="font-size:10.5px">' + esc(cfTun.version || '已安装') + '</span>'
                     : '<span class="wis-pill warn">未安装 cloudflared</span>') +
                 '</div>' +
@@ -9489,14 +9495,25 @@
                 '<button type="button" class="wis-btn sm pri" id="cft-r-add">+ 添加域名路由</button>' +
               '</div>'
             ) : '') +
+            (!cfTun.active && !cfTun.connected && cfTun.installed ? (
+              '<div style="font-size:12px;margin-bottom:10px;padding:9px 12px;border-radius:10px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35);color:#fca5a5;display:flex;align-items:center;gap:8px">' +
+                '<span>⏹ <b>当前隧道已关闭</b>' + (cfRoutes.length ? '：以下云端域名路由仅作配置保留，外网当前已完全无法访问。如需恢复请打开上方「启用隧道」并点击「保存并应用」。' : '：cloudflared 进程已停止，未向外网暴露任何内网服务。') + '</span>' +
+              '</div>'
+            ) : '') +
             (cfRoutes.length ? (
-              '<div style="overflow-x:auto;margin-bottom:10px"><table class="wis-tbl" style="width:100%">' +
-                '<thead><tr><th>已发布公网域名</th><th>映射内网目标服务</th><th style="text-align:right">快捷操作</th></tr></thead>' +
+              '<div style="overflow-x:auto;margin-bottom:10px;' + (!cfTun.connected ? 'opacity:.62' : '') + '"><table class="wis-tbl" style="width:100%">' +
+                '<thead><tr><th>已发布公网域名</th><th>映射内网目标服务</th><th>隧道状态</th><th style="text-align:right">快捷操作</th></tr></thead>' +
                 '<tbody>' + cfRoutes.map(function (rt) {
                   var fullUrl = 'https://' + rt.hostname;
+                  var rtBadge = cfTun.connected
+                    ? '<span class="wis-pill ok" style="font-size:10.5px">在线转发</span>'
+                    : (cfTun.active ? '<span class="wis-pill warn" style="font-size:10.5px">建连中</span>' : '<span class="wis-pill bad" style="font-size:10.5px">已停用</span>');
                   return '<tr>' +
-                    '<td class="wis-mono"><a href="' + esc(fullUrl) + '" target="_blank" rel="noopener noreferrer" style="color:var(--w-acc);font-weight:700;text-decoration:none">' + esc(fullUrl) + ' ↗</a></td>' +
+                    '<td class="wis-mono">' + (cfTun.connected
+                      ? ('<a href="' + esc(fullUrl) + '" target="_blank" rel="noopener noreferrer" style="color:var(--w-acc);font-weight:700;text-decoration:none">' + esc(fullUrl) + ' ↗</a>')
+                      : ('<span style="color:var(--w-mut);text-decoration:line-through">' + esc(fullUrl) + '</span>')) + '</td>' +
                     '<td class="wis-mono" style="font-size:12px">' + esc(rt.service || '-') + (rt.no_tls_verify ? ' <span class="wis-pill" style="font-size:10px">忽略自签</span>' : '') + '</td>' +
+                    '<td>' + rtBadge + '</td>' +
                     '<td style="text-align:right;white-space:nowrap">' +
                       '<button type="button" class="wis-btn sm" data-cft-cp="' + esc(fullUrl) + '">📋 复制地址</button>' +
                       (cfTun.has_api_token ? (' <button type="button" class="wis-btn sm" data-cft-rdel="' + esc(rt.hostname) + '" style="color:#f87171">删除</button>') : '') +
