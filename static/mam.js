@@ -8902,12 +8902,22 @@
               '</div>' +
             '</div>' +
             (st.cf_last_run_at ? '<div class="wis-muted" style="font-size:11.5px;margin-bottom:8px">上次优选时间：' + esc(st.cf_last_run_at) + ' · Top ' + ranked.length + ' 边缘节点：</div>' : '') +
-            '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:8px">' +
+            '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:8px">' +
               (ranked.length ? ranked.map(function (it, idx) {
-                var spTag = it.speed_mbps ? ('<span class="wis-pill pri wis-mono" style="margin-left:4px">' + Number(it.speed_mbps).toFixed(1) + ' MB/s</span>') : '';
-                return '<div style="padding:8px 11px;border-radius:10px;border:1px solid rgba(148,163,184,.18);background:rgba(15,23,42,.38);display:flex;align-items:center;justify-content:space-between;gap:6px">' +
-                  '<div style="min-width:0"><div class="wis-mono" style="font-size:12px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">#' + (idx + 1) + ' ' + esc(it.ip) + '</div><div class="wis-muted wis-mono" style="font-size:10.5px">' + esc((it.family || 'v4').toUpperCase() + (it.colo ? (' · ' + it.colo) : '')) + '</div></div>' +
-                  '<div style="display:flex;align-items:center;flex-shrink:0"><span class="wis-pill ok wis-mono">' + it.latency_ms + 'ms</span>' + spTag + '</div>' +
+                var coloMap = {
+                  HKG: '香港', MFM: '澳门', TPE: '台北', KHH: '高雄',
+                  NRT: '东京', HND: '东京', KIX: '大阪', FUK: '福冈', OKA: '冲绳',
+                  SIN: '新加坡', ICN: '首尔', BKK: '曼谷', KUL: '吉隆坡', MNL: '马尼拉', SGN: '胡志明', HAN: '河内',
+                  LAX: '洛杉矶', SJC: '圣何塞', SEA: '西雅图', SFO: '旧金山', ORD: '芝加哥', DFW: '达拉斯', IAD: '华盛顿', EWR: '纽约', JFK: '纽约', MIA: '迈阿密', ATL: '亚特兰大', DEN: '丹佛',
+                  FRA: '法兰克福', AMS: '阿姆斯特丹', LHR: '伦敦', CDG: '巴黎', MAD: '马德里', MXP: '米兰', ZRH: '苏黎世', ARN: '斯德哥尔摩', WAW: '华沙', VIE: '维也纳',
+                  SYD: '悉尼', MEL: '墨尔本', AKL: '奥克兰', YVR: '温哥华', YYZ: '多伦多', BOM: '孟买', DEL: '新德里', DXB: '迪拜', GRU: '圣保罗'
+                };
+                var coloCode = String(it.colo || '').toUpperCase();
+                var coloLabel = coloCode ? (coloMap[coloCode] ? (coloCode + ' (' + coloMap[coloCode] + ')') : coloCode) : '';
+                var spTag = it.speed_mbps ? ('<span class="wis-pill pri wis-mono" style="font-size:10.5px;padding:1px 7px">' + Number(it.speed_mbps).toFixed(1) + ' MB/s</span>') : '';
+                return '<div style="padding:8px 11px;border-radius:10px;border:1px solid rgba(148,163,184,.18);background:rgba(15,23,42,.38);display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+                  '<div style="min-width:0"><div class="wis-mono" style="font-size:12px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(it.ip) + '">#' + (idx + 1) + ' ' + esc(it.ip) + '</div><div class="wis-muted wis-mono" style="font-size:10.5px;margin-top:2px">' + esc((it.family || 'v4').toUpperCase() + (coloLabel ? (' · ' + coloLabel) : '')) + '</div></div>' +
+                  '<div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex-shrink:0"><span class="wis-pill ok wis-mono" style="font-size:10.5px;padding:1px 7px">' + it.latency_ms + 'ms</span>' + spTag + '</div>' +
                 '</div>';
               }).join('') : '<div class="wis-muted" style="grid-column:1/-1;font-size:12px">尚未运行优选测速，点击右上角「⚡ 立即并发测速优选」即可在约 8 秒内完成粗筛与真实下行测速，选出你家宽带直连最快的 Cloudflare 边缘 IP。</div>') +
             '</div>' +

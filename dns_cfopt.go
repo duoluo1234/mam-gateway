@@ -304,9 +304,9 @@ func probeCFEdgeDownloadSpeed(ipStr string, physIface string) float64 {
 	}
 	defer tr.CloseIdleConnections()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2600*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://speed.cloudflare.com/__down?bytes=15000000", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://speed.cloudflare.com/__down?bytes=10000000", nil)
 	if err != nil {
 		return 0
 	}
@@ -482,18 +482,31 @@ func runCloudflareIPOptimization(family string, cidrs []string, prevRanked ...CF
 	// Stage 2: Pick up to 6 lowest-latency finalists and run STRICTLY SERIAL single-thread download test
 	// so each edge IP gets exclusive full-line bandwidth without competing with another download.
 	var finalistIdx []int
+	picked := map[int]bool{}
 	if family == "dual" {
 		v4c, v6c := 0, 0
 		for i, it := range results {
 			if it.Family == "v4" && v4c < 4 {
 				finalistIdx = append(finalistIdx, i)
+				picked[i] = true
 				v4c++
 			} else if it.Family == "v6" && v6c < 2 {
 				finalistIdx = append(finalistIdx, i)
+				picked[i] = true
 				v6c++
 			}
 			if len(finalistIdx) >= 6 {
 				break
+			}
+		}
+		// Backfill remaining slots up to 6 if one stack had fewer reachable candidates
+		for i := range results {
+			if len(finalistIdx) >= 6 {
+				break
+			}
+			if !picked[i] {
+				finalistIdx = append(finalistIdx, i)
+				picked[i] = true
 			}
 		}
 	} else {
