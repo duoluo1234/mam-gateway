@@ -4,7 +4,9 @@ RUN tar -czf /rules.tar.gz -C /tmp/rules .
 
 FROM alpine:3.21
 
-ARG TARGETARCH=amd64
+# 不要给 TARGETARCH 设置默认值：buildx 会按目标平台自动注入，
+# 写死默认值会覆盖自动注入，导致 arm64 镜像误打入 amd64 二进制。
+ARG TARGETARCH
 ENV TZ=Asia/Shanghai \
     MAM_PORT=80
 

@@ -10,6 +10,10 @@ on:
         description: 'Release tag to build (e.g. v1.8.1)'
         required: true
         default: 'v1.8.1'
+      docker_ref:
+        description: 'Optional git ref for Docker packaging files (default: release tag)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -34,10 +38,10 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout release tag
+      - name: Checkout Docker packaging ref
         uses: actions/checkout@v4
         with:
-          ref: ${{ steps.ver.outputs.version }}
+          ref: ${{ inputs.docker_ref || steps.ver.outputs.version }}
 
       - name: Download verified release packages
         env:
@@ -88,6 +92,29 @@ jobs:
           done
           ls -lh dist cores/linux-amd64 cores/linux-arm64
 
+      - name: Verify Docker build architecture
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+          wanted = {'amd64': 62, 'arm64': 183}  # ELF e_machine: x86-64 / AArch64
+          for arch, machine in wanted.items():
+              files = [Path(f'dist/mam-panel-linux-{arch}')]
+              files += [Path(f'cores/linux-{arch}') / name for name in ('mosdns', 'mihomo', 'sing-box')]
+              for path in files:
+                  header = path.read_bytes()[:20]
+                  got = struct.unpack('<H', header[18:20])[0]
+                  print(f'{path}: e_machine={got} expected={machine}')
+                  if got != machine:
+                      raise SystemExit(f'wrong ELF architecture: {path} is {got}, expected {machine}')
+          PY
+          if grep -Eq '^[[:space:]]*ARG[[:space:]]+TARGETARCH=' docker/Dockerfile; then
+            echo 'ERROR: docker/Dockerfile must not give TARGETARCH a default value.' >&2
+            echo 'Buildx injects TARGETARCH per platform; a default overrides it and can put amd64 binaries in arm64 images.' >&2
+            exit 1
+          fi
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
@@ -126,6 +153,7 @@ jobs:
           for arch in amd64 arm64; do
             docker buildx build \
               --platform "linux/${arch}" \
+              --build-arg "TARGETARCH=${arch}" \
               --file docker/Dockerfile \
               --tag "mam-gateway:${VERSION}-${arch}" \
               --load \
