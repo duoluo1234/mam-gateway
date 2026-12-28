@@ -279,67 +279,64 @@ func probeCFEdgeDownloadSpeed(ipStr string, physIface string) float64 {
 	if parsed.To4() == nil {
 		network = "tcp6"
 	}
-	dialer := &net.Dialer{
-		Timeout: 1800 * time.Millisecond,
-		Control: bindSocketToIface(physIface),
-	}
+	targetAddr := net.JoinHostPort(parsed.String(), "443")
+	var localAddr net.Addr
 	if network == "tcp4" {
 		if physIP := net.ParseIP(detectPhysicalIPv4()); physIP != nil {
-			dialer.LocalAddr = &net.TCPAddr{IP: physIP}
+			localAddr = &net.TCPAddr{IP: physIP}
 		}
 	}
-	rawConn, err := dialer.Dial(network, net.JoinHostPort(parsed.String(), "443"))
-	if err != nil {
-		return 0
-	}
-	defer rawConn.Close()
-	_ = rawConn.SetDeadline(time.Now().Add(3200 * time.Millisecond))
-	tlsConn := tls.Client(rawConn, &tls.Config{
-		ServerName:         "speed.cloudflare.com",
-		InsecureSkipVerify: true,
-	})
-	if err := tlsConn.Handshake(); err != nil {
-		return 0
-	}
-	_, err = tlsConn.Write([]byte("GET /__down?bytes=15000000 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: mam-cfopt/2.1\r\nConnection: close\r\n\r\n"))
-	if err != nil {
-		return 0
-	}
-	buf := make([]byte, 64*1024)
-	headerDone := false
-	var headerBuf []byte
-	var totalBytes int64
-	var startAt time.Time
-	deadline := time.Now().Add(1800 * time.Millisecond)
-
-	for time.Now().Before(deadline) {
-		_ = tlsConn.SetReadDeadline(deadline)
-		n, rerr := tlsConn.Read(buf)
-		if n > 0 {
-			if !headerDone {
-				headerBuf = append(headerBuf, buf[:n]...)
-				if idx := strings.Index(string(headerBuf), "\r\n\r\n"); idx >= 0 {
-					if !strings.Contains(string(headerBuf[:idx]), "200 OK") {
-						return 0
-					}
-					headerDone = true
-					startAt = time.Now()
-					bodyPart := len(headerBuf) - (idx + 4)
-					if bodyPart > 0 {
-						totalBytes += int64(bodyPart)
-					}
-				} else if len(headerBuf) > 8192 {
-					return 0
-				}
-			} else {
-				totalBytes += int64(n)
+	tr := &http.Transport{
+		DisableKeepAlives: true,
+		ForceAttemptHTTP2: true,
+		TLSClientConfig: &tls.Config{
+			ServerName:         "speed.cloudflare.com",
+			InsecureSkipVerify: true,
+		},
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			d := &net.Dialer{
+				Timeout:   1800 * time.Millisecond,
+				LocalAddr: localAddr,
+				Control:   bindSocketToIface(physIface),
 			}
+			return d.DialContext(ctx, network, targetAddr)
+		},
+	}
+	defer tr.CloseIdleConnections()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2600*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://speed.cloudflare.com/__down?bytes=15000000", nil)
+	if err != nil {
+		return 0
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "*/*")
+
+	cli := &http.Client{Transport: tr}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0
+	}
+
+	buf := make([]byte, 64*1024)
+	startAt := time.Now()
+	dlDeadline := startAt.Add(1800 * time.Millisecond)
+	var totalBytes int64
+	for time.Now().Before(dlDeadline) {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			totalBytes += int64(n)
 		}
 		if rerr != nil {
 			break
 		}
 	}
-	if !headerDone || totalBytes < 64*1024 {
+	if totalBytes < 64*1024 {
 		return 0
 	}
 	elapsed := time.Since(startAt).Seconds()
