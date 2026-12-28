@@ -591,20 +591,38 @@ func reloadSNICertCache() {
 	revCertCacheMu.Unlock()
 }
 
-func matchHostPattern(pattern, host string) bool {
-	p := strings.ToLower(strings.TrimSpace(pattern))
+func stripHostPort(host string) string {
 	h := strings.ToLower(strings.TrimSpace(host))
-	if idx := strings.IndexByte(h, ':'); idx >= 0 {
-		h = h[:idx]
+	if h == "" {
+		return ""
 	}
-	if p == "" || p == "*" || p == h {
-		return true
+	if hp, _, err := net.SplitHostPort(h); err == nil {
+		return strings.Trim(hp, "[]")
+	}
+	return strings.Trim(h, "[]")
+}
+
+// hostMatchScore returns match priority: 3=exact, 2=wildcard (*.domain), 1=catch-all (* or empty), 0=no match.
+func hostMatchScore(pattern, host string) int {
+	p := stripHostPort(pattern)
+	h := stripHostPort(host)
+	if p == "" || p == "*" {
+		return 1
+	}
+	if p == h {
+		return 3
 	}
 	if strings.HasPrefix(p, "*.") {
 		suffix := p[1:] // ".example.com"
-		return strings.HasSuffix(h, suffix) && len(h) > len(suffix)
+		if strings.HasSuffix(h, suffix) && len(h) > len(suffix) {
+			return 2
+		}
 	}
-	return false
+	return 0
+}
+
+func matchHostPattern(pattern, host string) bool {
+	return hostMatchScore(pattern, host) > 0
 }
 
 func selectSNICertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -633,32 +651,42 @@ func selectSNICertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) 
 	return revFallbackCert, nil
 }
 
-func serveDynamicReverseProxy(w http.ResponseWriter, r *http.Request) {
-	externalAccessMu.RLock()
-	st := loadExternalAccessState()
-	rules := st.ReverseRules
-	externalAccessMu.RUnlock()
-
-	host := r.Host
+func selectReverseProxyRule(rules []ReverseProxyRule, host, reqPath string) *ReverseProxyRule {
 	var matched *ReverseProxyRule
+	bestHostScore := 0
 	bestPrefixLen := -1
 	for i := range rules {
 		rl := &rules[i]
 		if !rl.Enabled {
 			continue
 		}
-		if !matchHostPattern(rl.Domain, host) {
+		hScore := hostMatchScore(rl.Domain, host)
+		if hScore == 0 {
 			continue
 		}
 		pfx := strings.TrimSpace(rl.PathPrefix)
 		if pfx == "" {
 			pfx = "/"
 		}
-		if strings.HasPrefix(r.URL.Path, pfx) && len(pfx) > bestPrefixLen {
+		if !strings.HasPrefix(reqPath, pfx) {
+			continue
+		}
+		if hScore > bestHostScore || (hScore == bestHostScore && len(pfx) > bestPrefixLen) {
 			matched = rl
+			bestHostScore = hScore
 			bestPrefixLen = len(pfx)
 		}
 	}
+	return matched
+}
+
+func serveDynamicReverseProxy(w http.ResponseWriter, r *http.Request) {
+	externalAccessMu.RLock()
+	st := loadExternalAccessState()
+	rules := st.ReverseRules
+	externalAccessMu.RUnlock()
+
+	matched := selectReverseProxyRule(rules, r.Host, r.URL.Path)
 	if matched == nil {
 		http.Error(w, "m@m Reverse Proxy: No matching domain/path rule", http.StatusNotFound)
 		return
@@ -700,12 +728,14 @@ func serveDynamicReverseProxy(w http.ResponseWriter, r *http.Request) {
 		MaxIdleConnsPerHost: 32,
 		IdleConnTimeout:     60 * time.Second,
 	}
+	inboundTLS := r.TLS != nil
 	origDirector := rp.Director
 	rp.Director = func(req *http.Request) {
 		origHost := req.Host
 		origDirector(req)
+		req.Host = u.Host
 		req.Header.Set("X-Forwarded-Host", origHost)
-		if req.TLS != nil {
+		if inboundTLS {
 			req.Header.Set("X-Forwarded-Proto", "https")
 		} else {
 			req.Header.Set("X-Forwarded-Proto", "http")
