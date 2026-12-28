@@ -59,11 +59,15 @@ func resolveSTUNAddr(ctx context.Context, server, physIface string) (string, err
 	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
 		return net.JoinHostPort(ip.To4().String(), port), nil
 	}
-	// First try direct domestic DNS bound to physical interface
+	// First try direct domestic DNS bound to physical interface & physical IPv4 (bypasses Mihomo/sing-box utun)
+	physIP := net.ParseIP(detectPhysicalIPv4())
 	r := &net.Resolver{
 		PreferGo: true,
 		Dial: func(dctx context.Context, network, address string) (net.Conn, error) {
 			d := &net.Dialer{Timeout: 2500 * time.Millisecond, Control: stunSockReuseControl(physIface)}
+			if physIP != nil {
+				d.LocalAddr = &net.UDPAddr{IP: physIP}
+			}
 			return d.DialContext(dctx, "udp4", "223.5.5.5:53")
 		},
 	}
@@ -257,10 +261,14 @@ func stunQueryTCPFromPort(ctx context.Context, localPort int, server, physIface 
 	if err != nil {
 		return nil, 0, nil, err
 	}
+	localIP := net.IPv4zero
+	if physIP := net.ParseIP(detectPhysicalIPv4()); physIP != nil {
+		localIP = physIP
+	}
 	d := &net.Dialer{
 		Timeout:   4 * time.Second,
 		KeepAlive: 15 * time.Second,
-		LocalAddr: &net.TCPAddr{IP: net.IPv4zero, Port: localPort},
+		LocalAddr: &net.TCPAddr{IP: localIP, Port: localPort},
 		Control:   stunSockReuseControl(physIface),
 	}
 	conn, err := d.DialContext(ctx, "tcp4", resolved)
@@ -357,7 +365,11 @@ func detectNATType() NATTestResult {
 	physIface := detectPhysicalIface()
 	res := NATTestResult{PhysIface: physIface}
 	lc := net.ListenConfig{Control: stunSockReuseControl(physIface)}
-	pc, err := lc.ListenPacket(context.Background(), "udp4", "0.0.0.0:0")
+	bindAddr := "0.0.0.0:0"
+	if physIP := detectPhysicalIPv4(); physIP != "" {
+		bindAddr = physIP + ":0"
+	}
+	pc, err := lc.ListenPacket(context.Background(), "udp4", bindAddr)
 	if err != nil {
 		res.Error = "无法创建 UDP 探测套接字: " + err.Error()
 		return res
@@ -702,6 +714,45 @@ func (rn *stunRunner) serveUDP(ctx context.Context, pc net.PacketConn, customSrv
 	}
 	servers = append(servers, defaultUDPSTUNServers...)
 
+	// Create a dedicated physical-IP UDP socket on the same listen_port (SO_REUSEADDR+SO_REUSEPORT)
+	// so outbound STUN keepalive packets bypass local Mihomo/sing-box utun (from 0.0.0.0 iif lo lookup 2022).
+	stunPC := pc
+	var dedicatedPC net.PacketConn
+	if physIP := detectPhysicalIPv4(); physIP != "" && rn.rule.ListenPort > 0 {
+		physIface := detectPhysicalIface()
+		lc := net.ListenConfig{Control: stunSockReuseControl(physIface)}
+		if dpc, derr := lc.ListenPacket(ctx, "udp4", fmt.Sprintf("%s:%d", physIP, rn.rule.ListenPort)); derr == nil {
+			dedicatedPC = dpc
+			stunPC = dpc
+			defer dpc.Close()
+			go func() {
+				sbuf := make([]byte, 2048)
+				for {
+					sn, _, serr := dpc.ReadFrom(sbuf)
+					if serr != nil {
+						return
+					}
+					if sn >= 20 && binary.BigEndian.Uint32(sbuf[4:8]) == stunMagicCookie {
+						var tid [12]byte
+						copy(tid[:], sbuf[8:20])
+						txMu.Lock()
+						_, known := pendingTx[tid]
+						if known {
+							delete(pendingTx, tid)
+						}
+						txMu.Unlock()
+						if known {
+							if ip, port, perr := parseSTUNBindingResponse(sbuf[:sn], tid); perr == nil && ip != nil && port > 0 {
+								rn.updateMapping(ip.String(), port)
+							}
+						}
+					}
+				}
+			}()
+		}
+	}
+	_ = dedicatedPC
+
 	sendKeepalive := func() {
 		sent := 0
 		physIface := detectPhysicalIface()
@@ -726,7 +777,7 @@ func (rn *stunRunner) serveUDP(ctx context.Context, pc net.PacketConn, customSrv
 				}
 			}
 			txMu.Unlock()
-			if _, err := pc.WriteTo(req, raddr); err == nil {
+			if _, err := stunPC.WriteTo(req, raddr); err == nil {
 				sent++
 				// Send to top 3 servers to guarantee fast hit across CN & overseas networks
 				if sent >= 3 {

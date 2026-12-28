@@ -9910,11 +9910,30 @@
           '<div id="ob-r-msg" class="wis-muted" style="font-size:12px;margin-top:8px"></div>';
         foot = '<button type="button" class="wis-btn ghost" id="ob-skip">稍后配置</button><button type="button" class="wis-btn pri" id="ob-next">保存并下一步 →</button>';
       } else if (step === 2) {
+        var curCore = (st.active_core === 'sing-box') ? 'sing-box' : 'mihomo';
+        var curDnsMode = st.dns_mode || 'fakeip';
         body +=
-          '<div class="wis-muted" style="font-size:12.5px;margin-bottom:10px">确认代理节点订阅与 MosDNS 分流模式（已导入订阅可直接下一步，新装机可在此粘贴订阅链接）。</div>' +
+          '<div class="wis-muted" style="font-size:12.5px;margin-bottom:10px">自由选择代理核心与 MosDNS 分流模式，并可在此直接导入节点订阅链接。</div>' +
           '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px">' +
-            '<div class="wis-tile"><div class="wis-muted" style="font-size:11.5px">当前激活核心</div><div style="font-weight:800;margin-top:4px">' + esc(st.active_core || 'mihomo') + ' <span class="wis-pill ok">运行中</span></div></div>' +
-            '<div class="wis-tile"><div class="wis-muted" style="font-size:11.5px">当前 DNS 模式 / 节点订阅</div><div style="font-weight:800;margin-top:4px">' + esc(st.dns_mode || 'realip-geoip') + ' · <span class="wis-pill ' + (st.provider_count > 0 ? 'ok' : 'warn') + '">订阅 ' + (st.provider_count || 0) + ' 个</span></div></div>' +
+            '<div class="wis-tile">' +
+              '<div class="wis-muted" style="font-size:11.5px;margin-bottom:6px">代理核心引擎</div>' +
+              '<select id="ob-core" class="wis-sel" style="width:100%;box-sizing:border-box">' +
+                '<option value="mihomo" ' + (curCore === 'mihomo' ? 'selected' : '') + '>Mihomo (Meta · 推荐)</option>' +
+                '<option value="sing-box" ' + (curCore === 'sing-box' ? 'selected' : '') + '>sing-box (轻量高性能)</option>' +
+              '</select>' +
+            '</div>' +
+            '<div class="wis-tile">' +
+              '<div class="wis-muted" style="font-size:11.5px;margin-bottom:6px">MosDNS 分流模式 · <span class="wis-pill ' + (st.provider_count > 0 ? 'ok' : 'warn') + '" style="font-size:10px">订阅 ' + (st.provider_count || 0) + ' 个</span></div>' +
+              '<select id="ob-dnsmode" class="wis-sel" style="width:100%;box-sizing:border-box">' +
+                '<option value="fakeip" ' + (curDnsMode === 'fakeip' ? 'selected' : '') + '>Fake-IP (极速分流 · 推荐)</option>' +
+                '<option value="realip-geoip" ' + (curDnsMode === 'realip-geoip' ? 'selected' : '') + '>Real-IP 智能分流 + 国内自学习</option>' +
+                '<option value="realip" ' + (curDnsMode === 'realip' ? 'selected' : '') + '>Real-IP 零泄漏 (纯真实 IP)</option>' +
+              '</select>' +
+            '</div>' +
+          '</div>' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">' +
+            '<span id="ob-core-msg" class="wis-muted" style="font-size:12px">切换核心或模式后可点右侧立即生效，或点「下一步」自动应用</span>' +
+            '<button type="button" class="wis-btn sm" id="ob-apply-core">⚡ 立即应用核心与模式</button>' +
           '</div>' +
           '<div class="wis-tile">' +
             '<div style="font-size:12.5px;font-weight:700;margin-bottom:8px">快速新增节点订阅（可选）</div>' +
@@ -9924,7 +9943,7 @@
               '<button type="button" class="wis-btn sm pri" id="ob-sub-add">立即导入</button>' +
             '</div>' +
           '</div>';
-        foot = '<button type="button" class="wis-btn" id="ob-prev">← 上一步</button><button type="button" class="wis-btn pri" id="ob-next">下一步 →</button>';
+        foot = '<button type="button" class="wis-btn" id="ob-prev">← 上一步</button><button type="button" class="wis-btn pri" id="ob-next">保存并下一步 →</button>';
       } else if (step === 3) {
         body +=
           '<div class="wis-muted" style="font-size:12.5px;margin-bottom:10px">为防止局域网未授权设备或恶意网页篡改网关配置，建议开启面板登录密码保护（已内置 CSRF 跨站拦截与写操作审计）。</div>' +
@@ -9967,6 +9986,42 @@
       };
       var bPrev = document.getElementById('ob-prev');
       if (bPrev) bPrev.onclick = function () { step = Math.max(1, step - 1); renderStep(); };
+      async function applyStep2CoreAndMode() {
+        var coreEl = document.getElementById('ob-core');
+        var dmEl = document.getElementById('ob-dnsmode');
+        if (!coreEl || !dmEl) return;
+        var wantCore = coreEl.value;
+        var wantMode = dmEl.value;
+        var msgEl = document.getElementById('ob-core-msg');
+        if (wantCore && wantCore !== (st.active_core || 'mihomo')) {
+          if (msgEl) msgEl.textContent = '⏳ 正在切换代理核心至 ' + wantCore + '…';
+          var sr = await api('/backend/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: wantCore }) });
+          if (!sr.ok) throw new Error(sr.error || '切换核心失败');
+          st.active_core = wantCore;
+        }
+        if (wantMode && wantMode !== (st.dns_mode || 'fakeip')) {
+          if (msgEl) msgEl.textContent = '⏳ 正在切换 MosDNS 模式至 ' + wantMode + '…';
+          var ds = await api('/dns/status');
+          var dcfg = (ds && ds.config) ? ds.config : {};
+          dcfg.mode = wantMode;
+          var dr = await api('/dns/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(dcfg) });
+          if (!dr.ok) throw new Error(dr.error || '切换 DNS 模式失败');
+          st.dns_mode = wantMode;
+        }
+        if (msgEl) msgEl.innerHTML = '<span style="color:#34d399">✅ 已应用：' + esc(st.active_core || wantCore) + ' + MosDNS (' + esc(st.dns_mode || wantMode) + ')</span>';
+      }
+      var bApplyCore = document.getElementById('ob-apply-core');
+      if (bApplyCore) bApplyCore.onclick = async function () {
+        bApplyCore.disabled = true; bApplyCore.textContent = '应用中…';
+        try {
+          await applyStep2CoreAndMode();
+          toast('核心与 DNS 模式已生效');
+        } catch (e) {
+          var m = document.getElementById('ob-core-msg');
+          if (m) m.innerHTML = '<span style="color:#f87171">❌ ' + esc(e.message) + '</span>';
+          toast('应用失败：' + e.message, true);
+        } finally { bApplyCore.disabled = false; bApplyCore.textContent = '⚡ 立即应用核心与模式'; }
+      };
       var bNext = document.getElementById('ob-next');
       if (bNext) bNext.onclick = async function () {
         if (step === 1) {
@@ -9975,6 +10030,13 @@
           ra.username = document.getElementById('ob-ruser').value.trim();
           ra.password = document.getElementById('ob-rpass').value;
           await api('/router-adapter/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ra) }).catch(function () {});
+        } else if (step === 2) {
+          bNext.disabled = true; bNext.textContent = '应用中…';
+          try { await applyStep2CoreAndMode(); } catch (e) {
+            toast('核心或模式应用失败：' + e.message, true);
+            bNext.disabled = false; bNext.textContent = '保存并下一步 →';
+            return;
+          }
         }
         step = Math.min(4, step + 1);
         renderStep();
