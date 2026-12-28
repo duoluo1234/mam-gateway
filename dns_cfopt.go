@@ -77,6 +77,7 @@ type HostOptEntry struct {
 
 type CFDiscoveredDomain struct {
 	Domain    string `json:"domain"`
+	ClientIP  string `json:"client_ip,omitempty"`
 	OrigIP    string `json:"orig_ip,omitempty"`
 	BoundIP   string `json:"bound_ip,omitempty"`
 	FirstSeen string `json:"first_seen,omitempty"`
@@ -666,7 +667,24 @@ func syncCFDirectDomainsFile(st DNSHostsOptState) (bool, error) {
 	return true, nil
 }
 
-func collectRecentActiveHosts() []string {
+type activeHostHit struct {
+	Domain   string
+	ClientIP string
+}
+
+func normalizeActiveClientIP(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	ip := net.ParseIP(s)
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
+		return ""
+	}
+	return ip.String()
+}
+
+func collectRecentActiveHosts() []activeHostHit {
 	raw, code, err := mihomoReq("GET", "/connections", nil)
 	if err != nil || code != 200 || len(raw) == 0 {
 		return nil
@@ -676,14 +694,15 @@ func collectRecentActiveHosts() []string {
 			Metadata struct {
 				Host      string `json:"host"`
 				SniffHost string `json:"sniffHost"`
+				SourceIP  string `json:"sourceIP"`
 			} `json:"metadata"`
 		} `json:"connections"`
 	}
 	if json.Unmarshal(raw, &parsed) != nil {
 		return nil
 	}
-	seen := map[string]bool{}
-	var out []string
+	idxMap := map[string]int{}
+	var out []activeHostHit
 	for _, c := range parsed.Connections {
 		h := strings.ToLower(strings.TrimSpace(c.Metadata.Host))
 		if h == "" {
@@ -695,10 +714,19 @@ func collectRecentActiveHosts() []string {
 		if strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".lan") || strings.HasSuffix(h, ".arpa") || h == "cloudflare.com" || strings.HasSuffix(h, ".cloudflare.com") {
 			continue
 		}
-		if !seen[h] {
-			seen[h] = true
-			out = append(out, h)
+		srcIP := normalizeActiveClientIP(c.Metadata.SourceIP)
+		if pos, exists := idxMap[h]; exists {
+			// Prefer IPv4 over IPv6 / empty when multiple connections exist for the same domain
+			if srcIP != "" {
+				cur := out[pos].ClientIP
+				if cur == "" || (strings.Contains(cur, ":") && !strings.Contains(srcIP, ":")) {
+					out[pos].ClientIP = srcIP
+				}
+			}
+			continue
 		}
+		idxMap[h] = len(out)
+		out = append(out, activeHostHit{Domain: h, ClientIP: srcIP})
 	}
 	return out
 }
@@ -744,51 +772,57 @@ func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 	added := 0
 
 	// Probe up to 30 new candidates concurrently (bounded semaphore = 6)
-	var toProbe []string
-	for _, h := range candidates {
+	var toProbe []activeHostHit
+	for _, item := range candidates {
+		h := item.Domain
 		if excl[h] || proxyForced[h] {
 			continue
 		}
 		if idx, ok := existing[h]; ok {
 			st.CFDiscovered[idx].LastSeen = now
+			if item.ClientIP != "" {
+				st.CFDiscovered[idx].ClientIP = item.ClientIP
+			}
 			if bestCF != "" {
 				st.CFDiscovered[idx].BoundIP = bestCF
 			}
 			continue
 		}
-		toProbe = append(toProbe, h)
+		toProbe = append(toProbe, item)
 		if len(toProbe) >= 30 {
 			break
 		}
 	}
 	type hit struct {
-		dom string
-		ip  string
+		dom      string
+		clientIP string
+		ip       string
 	}
 	var mu sync.Mutex
 	var hits []hit
 	sem := make(chan struct{}, 6)
 	var wg sync.WaitGroup
-	for _, dom := range toProbe {
+	for _, cand := range toProbe {
 		wg.Add(1)
-		go func(d string) {
+		go func(c activeHostHit) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			ctx, cancel := context.WithTimeout(context.Background(), 2200*time.Millisecond)
 			defer cancel()
-			if ip := lookupRealIPv4Direct(ctx, d); ip != nil && isCloudflareIP(ip) {
+			if ip := lookupRealIPv4Direct(ctx, c.Domain); ip != nil && isCloudflareIP(ip) {
 				mu.Lock()
-				hits = append(hits, hit{dom: d, ip: ip.String()})
+				hits = append(hits, hit{dom: c.Domain, clientIP: c.ClientIP, ip: ip.String()})
 				mu.Unlock()
 			}
-		}(dom)
+		}(cand)
 	}
 	wg.Wait()
 
 	for _, h := range hits {
 		st.CFDiscovered = append(st.CFDiscovered, CFDiscoveredDomain{
 			Domain:    h.dom,
+			ClientIP:  h.clientIP,
 			OrigIP:    h.ip,
 			BoundIP:   bestCF,
 			FirstSeen: now,

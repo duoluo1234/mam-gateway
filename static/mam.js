@@ -8868,7 +8868,15 @@
     if (!root) return;
     root.innerHTML = '<div class="wis-card"><div class="wis-muted">正在加载 Hosts 优选与 Cloudflare 测速状态…</div></div>';
     try {
-      var r = await api('/dns/hosts-opt');
+      var resAll = await Promise.all([api('/dns/hosts-opt'), api('/clients').catch(function () { return null; })]);
+      var r = resAll[0];
+      var clientsList = (resAll[1] && resAll[1].clients) || [];
+      var clientNameByIP = {};
+      clientsList.forEach(function (c) {
+        if (c && c.ip && (c.remark || c.hostname)) {
+          clientNameByIP[String(c.ip).trim()] = String(c.remark || c.hostname).trim();
+        }
+      });
       var st = (r && r.state) || {};
       var ranked = st.cf_ranked || [];
       var hosts = st.hosts || [];
@@ -8918,10 +8926,15 @@
             '</div>' +
             '<div class="wis-muted" style="font-size:11.5px;margin-bottom:10px">提示：若某 CF 站点因 SNI 阻断无法直连，点击右侧「排除 / 走代理」即可永久移出优选与直连，不干扰手动规则。</div>' +
             '<div style="overflow-x:auto"><table class="wis-tbl" style="width:100%">' +
-              '<thead><tr><th>已识别 CF 域名</th><th>原解析 IP</th><th>当前绑定优选 IP</th><th>生效状态</th><th>最近访问</th><th style="text-align:right">操作</th></tr></thead>' +
+              '<thead><tr><th>已识别 CF 域名</th><th>来源内网 IP</th><th>原解析 IP</th><th>当前绑定优选 IP</th><th>生效状态</th><th>最近访问</th><th style="text-align:right">操作</th></tr></thead>' +
               '<tbody>' + (cfDisc.length ? cfDisc.map(function (cd) {
                 var dom = String(cd.domain || '').toLowerCase();
                 var isEx = !!cfExclSet[dom];
+                var cip = String(cd.client_ip || '').trim();
+                var cname = cip && clientNameByIP[cip] ? clientNameByIP[cip] : '';
+                var clientCell = cip
+                  ? ('<span class="wis-mono" style="font-size:11.5px">' + esc(cip) + '</span>' + (cname ? (' <span class="wis-muted" style="font-size:11px">(' + esc(cname) + ')</span>') : ''))
+                  : '<span class="wis-muted">-</span>';
                 var stBadge = isEx
                   ? '<span class="wis-pill">已排除 (走代理)</span>'
                   : (!st.cf_auto_bind
@@ -8931,6 +8944,7 @@
                       : '<span class="wis-pill warn">仅绑定 Hosts</span>'));
                 return '<tr>' +
                   '<td class="wis-mono"><b>' + esc(cd.domain) + '</b></td>' +
+                  '<td>' + clientCell + '</td>' +
                   '<td class="wis-mono wis-muted" style="font-size:11.5px">' + esc(cd.orig_ip || '-') + '</td>' +
                   '<td class="wis-mono" style="color:#34d399;font-weight:700">' + esc(isEx ? '-' : (cd.bound_ip || bestCFIP || '待先跑优选')) + '</td>' +
                   '<td>' + stBadge + '</td>' +
@@ -8939,7 +8953,7 @@
                     ? '<button type="button" class="wis-btn sm" data-cf-unexcl="' + esc(dom) + '">恢复优选</button>'
                     : '<button type="button" class="wis-btn sm" data-cf-excl="' + esc(dom) + '" style="color:#fbbf24">排除 / 走代理</button>') + '</td>' +
                 '</tr>';
-              }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:16px">暂未识别到 CF CDN 网站，开启上方开关或点击「🔍 立即扫描 CF 网站」即可自动整理。</td></tr>') + '</tbody>' +
+              }).join('') : '<tr><td colspan="7" class="wis-muted" style="text-align:center;padding:16px">暂未识别到 CF CDN 网站，开启上方开关或点击「🔍 立即扫描 CF 网站」即可自动整理。</td></tr>') + '</tbody>' +
             '</table></div>' +
             (cfExcl.length ? (
               '<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">' +
