@@ -3455,7 +3455,7 @@
               '<button type="button" class="wis-btn sm pri" id="ns-new-ok">保存并重载</button>' +
             '</div>' +
           '</div>' +
-          '<div style="display:flex;flex-direction:column;gap:10px">' + subNames.map(function (name) {
+          '<div style="display:grid;gap:10px">' + subNames.map(function (name) {
             var p = provs[name] || {}, cnt = (p.proxies || []).length, upd = p.updatedAt ? new Date(p.updatedAt).toLocaleString() : '--', isM = !!mounted[name];
             return '<div class="wis-tile">' +
               '<div class="wis-card-hd" style="margin-bottom:8px">' +
@@ -7583,7 +7583,7 @@
       '<div style="width:100%;max-width:360px;background:#111827;border:1px solid rgba(148,163,184,.25);border-radius:16px;padding:24px;color:#e5e7eb;box-shadow:0 24px 64px rgba(0,0,0,.55);font-family:inherit">' +
         '<div style="font-size:17px;font-weight:700;margin-bottom:6px">' + titleText + '</div>' +
         '<div style="font-size:12px;color:#94a3b8;margin-bottom:16px">' + subText + '</div>' +
-        '<div style="display:flex;flex-direction:column;gap:10px">' +
+        '<div style="display:grid;gap:10px">' +
           (requiredSetup ? '<input id="ldm-auth-boot" class="wis-inp" placeholder="首次引导码 (/etc/mam/.bootstrap-token)" />' : '') +
           '<input id="ldm-auth-u" class="wis-inp" placeholder="用户名" value="' + esc(username || 'admin') + '" />' +
           (isManage ? '<input id="ldm-auth-old" class="wis-inp" type="password" placeholder="原密码（改密时填写）" />' : '') +

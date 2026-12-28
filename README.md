@@ -8,18 +8,41 @@
 
 ## 界面实景预览（已开启内置抗 AI 实心强脱敏）
 
-| 网关实时概览 & 流量趋势 | 分流雷达 2.0 & 出口照妖镜 |
+| 网关实时概览 & 流量趋势 | 分流雷达 2.0 & 网络医生 10 项体检 |
 | :---: | :---: |
-| ![概览](docs/screenshots/01-overview.png) | ![分流雷达](docs/screenshots/02-radar.png) |
+| ![概览](docs/screenshots/01-overview.png) | ![分流雷达与网络医生](docs/screenshots/02-radar.png) |
 
-| 智能 DNS 上游管理 & 延迟监控 | 外网入口六合一（DDNS / ACME / 反代 / 端口映射 / STUN / CF Tunnel） |
+| 出口节点与策略组 | 智能 DNS 上游管理 & 延迟监控 |
 | :---: | :---: |
-| ![DNS管理](docs/screenshots/03-dns.png) | ![外网入口](docs/screenshots/04-inbounds.png) |
+| ![出口节点](docs/screenshots/03-egress.png) | ![DNS管理](docs/screenshots/12-dns.png) |
+
+<details open>
+<summary><b>📂 外网入口六大独立小签完整实景（DDNS / TLS 证书 / 反向代理 / STUN 穿透 / CF Tunnel / 端口映射）</b></summary>
+
+| 🌍 双栈 DDNS | 🔐 TLS 证书中心 |
+| :---: | :---: |
+| ![双栈DDNS](docs/screenshots/06-ext-ddns.png) | ![TLS证书](docs/screenshots/07-ext-certs.png) |
+
+| 🔀 多域名 SNI 反向代理 | ⚡ STUN 内网穿透（Lucky 平替） |
+| :---: | :---: |
+| ![反向代理](docs/screenshots/08-ext-proxy.png) | ![STUN内网穿透](docs/screenshots/09-ext-stun.png) |
+
+| ☁️ Cloudflare Tunnel (cloudflared) | 🎯 端口映射与主路由现役总表 |
+| :---: | :---: |
+| ![Cloudflare Tunnel](docs/screenshots/10-ext-cftunnel.png) | ![端口映射](docs/screenshots/11-ext-portfwd.png) |
+
+</details>
 
 <details>
-<summary>点击展开：多主路由自动对接器（RouterOS v7 / OpenWrt 24.10 / 爱快 iKuai 4.0）</summary>
+<summary><b>📂 更多核心页面实景（回家入站 / WireGuard / 主路由自动对接 / 配置快照与定时备份）</b></summary>
 
-![主路由自动对接](docs/screenshots/05-router-adapter.png)
+| 代理回家入站（VLESS+REALITY / Trojan） | 内核态 WireGuard 回家（联动 DDNS） |
+| :---: | :---: |
+| ![代理入站](docs/screenshots/04-inbounds-proxy.png) | ![WireGuard回家](docs/screenshots/05-inbounds-wg.png) |
+
+| 多主路由自动对接器（ROS / OpenWrt / 爱快） | 全量配置导出与 7 份定时自动备份 |
+| :---: | :---: |
+| ![主路由自动对接](docs/screenshots/13-router.png) | ![配置快照与备份](docs/screenshots/14-backup.png) |
 
 </details>
 
@@ -124,6 +147,9 @@ curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install
 
 # 国内网络使用 GitHub 加速前缀或代理
 curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo GH_PROXY=https://gh-proxy.com/ bash
+
+# 自动探测环境并采用 Docker Compose 一键部署（无需手动 git clone）
+curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo bash -s -- --docker
 
 # 仅卸载服务（保留配置目录）
 curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo bash -s -- --uninstall
