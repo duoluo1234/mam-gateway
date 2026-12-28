@@ -109,6 +109,33 @@ func cfTunnelNeedsEdgeFallback() bool {
 	return false
 }
 
+func detectPhysicalIPv4() string {
+	ifaceName := detectPhysicalIface()
+	if ifaceName == "" {
+		return ""
+	}
+	ifi, err := net.InterfaceByName(ifaceName)
+	if err != nil {
+		return ""
+	}
+	addrs, err := ifi.Addrs()
+	if err != nil {
+		return ""
+	}
+	for _, a := range addrs {
+		ipn, ok := a.(*net.IPNet)
+		if !ok || ipn.IP == nil {
+			continue
+		}
+		v4 := ipn.IP.To4()
+		if v4 == nil || v4.IsLoopback() || isFakeIPAddr(v4.String()) {
+			continue
+		}
+		return v4.String()
+	}
+	return ""
+}
+
 func buildCFTunnelUnit(cfg CFTunnelConfig) string {
 	args := []string{cfTunnelBinPath, "tunnel", "--no-autoupdate"}
 	if cfg.Protocol == "http2" || cfg.Protocol == "quic" {
@@ -117,8 +144,14 @@ func buildCFTunnelUnit(cfg CFTunnelConfig) string {
 	if cfg.EdgeIP == "4" || cfg.EdgeIP == "6" {
 		args = append(args, "--edge-ip-version", cfg.EdgeIP)
 	}
-	// If local DNS returns Fake-IP (198.18.0.0/15) for argotunnel.com, pin official Cloudflare Tunnel Anycast edges
-	// so cloudflared connects directly without hitting proxy TUN TLS EOF.
+	// Bind cloudflared outbound edge connections to the physical NIC IPv4 so they bypass local TUN (Mihomo/sing-box utun)
+	// and connect directly to Cloudflare edge without hitting proxy TLS EOF.
+	if cfg.EdgeIP != "6" {
+		if physIP := detectPhysicalIPv4(); physIP != "" {
+			args = append(args, "--edge-bind-address", physIP)
+		}
+	}
+	// If local DNS returns Fake-IP (198.18.0.0/15) for argotunnel.com, pin official Cloudflare Tunnel Anycast edges.
 	if cfTunnelNeedsEdgeFallback() {
 		args = append(args,
 			"--edge", "198.41.192.47:7844",
@@ -265,22 +298,69 @@ func parseCFTunnelRoutesFromLogs(raw string) []CFTunnelRoute {
 	return routes
 }
 
-func readCFTunnelRecentLogs(tok string) (string, []CFTunnelRoute) {
+type cfTunnelLogSummary struct {
+	Logs      string
+	Routes    []CFTunnelRoute
+	Connected bool
+	EdgeCount int
+	LastError string
+}
+
+func readCFTunnelRecentLogs(tok string) cfTunnelLogSummary {
+	var sum cfTunnelLogSummary
 	out, err := exec.Command("journalctl", "-u", cfTunnelServiceName, "-n", "120", "--no-pager", "-o", "short-iso").CombinedOutput()
 	if err != nil {
-		return "", nil
+		return sum
 	}
 	full := strings.TrimSpace(string(out))
 	if tok != "" && len(tok) > 12 {
 		full = strings.ReplaceAll(full, tok, "********")
 	}
-	routes := parseCFTunnelRoutesFromLogs(full)
-	// Return last 25 lines for UI log viewer
+	// Only inspect lines after the most recent "Starting tunnel" so old restarts don't pollute live status
 	lines := strings.Split(full, "\n")
+	startIdx := 0
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.Contains(lines[i], "Starting tunnel") {
+			startIdx = i
+			break
+		}
+	}
+	curLines := lines[startIdx:]
+	curBlock := strings.Join(curLines, "\n")
+	sum.Routes = parseCFTunnelRoutesFromLogs(curBlock)
+
+	connIdxSet := map[string]bool{}
+	for _, ln := range curLines {
+		if strings.Contains(ln, "Registered tunnel connection") {
+			sum.Connected = true
+			if p := strings.Index(ln, "connIndex="); p >= 0 {
+				rest := ln[p+len("connIndex="):]
+				if sp := strings.IndexByte(rest, ' '); sp > 0 {
+					connIdxSet[rest[:sp]] = true
+				}
+			}
+			sum.LastError = ""
+		} else if strings.Contains(ln, " ERR ") {
+			if p := strings.Index(ln, "error=\""); p >= 0 {
+				rest := ln[p+len("error=\""):]
+				if q := strings.IndexByte(rest, '"'); q > 0 {
+					sum.LastError = rest[:q]
+				}
+			} else if p := strings.Index(ln, " ERR "); p >= 0 {
+				sum.LastError = strings.TrimSpace(ln[p+5:])
+			}
+		}
+	}
+	if len(connIdxSet) > 0 {
+		sum.EdgeCount = len(connIdxSet)
+	} else if sum.Connected {
+		sum.EdgeCount = 1
+	}
 	if len(lines) > 25 {
 		lines = lines[len(lines)-25:]
 	}
-	return strings.Join(lines, "\n"), routes
+	sum.Logs = strings.Join(lines, "\n")
+	return sum
 }
 
 func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string) {
@@ -293,27 +373,30 @@ func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string)
 		actOut, _ := exec.Command("systemctl", "is-active", cfTunnelServiceName).Output()
 		active := strings.TrimSpace(string(actOut)) == "active"
 		hasTok := strings.TrimSpace(cfg.Token) != ""
-		logs := ""
-		var routes []CFTunnelRoute
+		var sum cfTunnelLogSummary
 		if installed {
-			logs, routes = readCFTunnelRecentLogs(cfg.Token)
+			sum = readCFTunnelRecentLogs(cfg.Token)
 		}
-		if routes == nil {
-			routes = []CFTunnelRoute{}
+		if sum.Routes == nil {
+			sum.Routes = []CFTunnelRoute{}
 		}
+		connected := active && sum.Connected
 		cfg.Token = ""
 		if hasTok {
 			cfg.Token = "********"
 		}
 		writeJSON(w, 200, map[string]any{
-			"ok":        true,
-			"installed": installed,
-			"version":   ver,
-			"active":    active,
-			"has_token": hasTok,
-			"config":    cfg,
-			"routes":    routes,
-			"logs":      logs,
+			"ok":         true,
+			"installed":  installed,
+			"version":    ver,
+			"active":     active,
+			"connected":  connected,
+			"edge_count": sum.EdgeCount,
+			"last_error": sum.LastError,
+			"has_token":  hasTok,
+			"config":     cfg,
+			"routes":     sum.Routes,
+			"logs":       sum.Logs,
 		})
 
 	case action == "config" && (r.Method == http.MethodPut || r.Method == http.MethodPost):

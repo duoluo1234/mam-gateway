@@ -8980,7 +8980,7 @@
         { id: 'certs',    label: '🔐 TLS 证书',    badge: certs.length ? String(certs.length) : '' },
         { id: 'proxy',    label: '🔀 反向代理',     badge: rRules.length ? String(rRules.length) : '' },
         { id: 'stun',     label: '⚡ STUN 穿透',    badge: stunList.length ? String(stunList.length) : '' },
-        { id: 'cftunnel', label: '☁️ CF Tunnel',   badge: cfTun.active ? (cfRoutes.length ? (cfRoutes.length + ' 域名') : '运行中') : '' },
+        { id: 'cftunnel', label: '☁️ CF Tunnel',   badge: cfTun.connected ? (cfRoutes.length ? (cfRoutes.length + ' 域名') : ('已连 ' + (cfTun.edge_count || 1) + ' 路')) : (cfTun.active ? '建连中' : '') },
         { id: 'portfwd',  label: '🎯 端口映射',     badge: pFwds.length ? String(pFwds.length) : '' }
       ];
       if (!extTabsDef.some(function (t) { return t.id === curExtTab; })) curExtTab = 'ddns';
@@ -9149,7 +9149,12 @@
               '<div>' +
                 '<div class="wis-card-t">☁️ Cloudflare Tunnel (cloudflared) ' +
                   (cfTun.installed
-                    ? ('<span class="wis-pill ' + (cfTun.active ? 'ok' : '') + '">' + (cfTun.active ? '运行中' : '未运行') + '</span> <span class="wis-pill wis-mono" style="font-size:10.5px">' + esc(cfTun.version || '已安装') + '</span>')
+                    ? (cfTun.connected
+                        ? ('<span class="wis-pill ok">已连接 (' + (cfTun.edge_count || 1) + ' 路边缘)</span>')
+                        : (cfTun.active
+                            ? '<span class="wis-pill warn">建连中 / 重试</span>'
+                            : '<span class="wis-pill">未运行</span>')) +
+                      ' <span class="wis-pill wis-mono" style="font-size:10.5px">' + esc(cfTun.version || '已安装') + '</span>'
                     : '<span class="wis-pill warn">未安装 cloudflared</span>') +
                 '</div>' +
                 '<div class="wis-muted" style="font-size:12px">零公网 IP、免端口转发、穿透 NAT4：粘贴 Cloudflare Zero Trust Tunnel Token，自动托管运行（凭据隔离写入 0600 文件，不暴露命令行）</div>' +
@@ -9187,7 +9192,11 @@
                   '</tr>';
                 }).join('') + '</tbody>' +
               '</table></div>'
-            ) : (cfTun.active ? '<div class="wis-muted" style="font-size:12px;margin-bottom:10px;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,.35);border:1px solid rgba(148,163,184,.16)">隧道已运行，尚未检测到已发布的公网域名。请在 Cloudflare Zero Trust → Tunnels → <b>已发布的应用程序路由</b> 中添加域名后点击右上角「🔄 刷新域名」。</div>' : '')) +
+            ) : (cfTun.connected
+                ? '<div class="wis-muted" style="font-size:12px;margin-bottom:10px;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,.35);border:1px solid rgba(148,163,184,.16)">已连上 Cloudflare 边缘，但尚未检测到已发布的公网域名。请在 Cloudflare Zero Trust → Tunnels → <b>已发布的应用程序路由</b> 中添加域名后点击右上角「🔄 刷新域名」。</div>'
+                : (cfTun.active
+                    ? ('<div style="font-size:12px;margin-bottom:10px;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);color:#fde68a">⏳ 隧道进程已启动，但尚未连上 Cloudflare 边缘' + (cfTun.last_error ? ('：<code>' + esc(cfTun.last_error) + '</code>') : '') + '。请点击「保存并应用」重新生成直出配置，或展开下方日志排查。</div>')
+                    : ''))) +
             (cfTun.logs ? ('<details><summary class="wis-muted" style="cursor:pointer;font-size:11.5px">查看近期隧道连接日志（已自动脱敏）</summary><pre class="wis-mono" style="margin-top:6px;padding:10px;border-radius:8px;background:#0b1220;color:#cbd5e1;font-size:11px;max-height:180px;overflow:auto;white-space:pre-wrap">' + esc(cfTun.logs) + '</pre></details>') : '') +
           '</div>' +
           '</div>' +
