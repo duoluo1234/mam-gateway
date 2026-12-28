@@ -184,7 +184,14 @@ docker compose -f docker-compose.ghcr.yml up -d
 docker load < mam-gateway-v1.8.1-docker-amd64.tar.gz   # arm64 使用 -arm64 归档
 ```
 
-导入后的本地镜像标签为 `mam-gateway:v1.8.1-amd64` / `mam-gateway:v1.8.1-arm64`。`install.sh --docker` 的本地构建模式仍保留，可用 `docker compose up -d` 使用本地构建的 `mam-gateway:latest`。
+导入后的本地镜像标签为 `mam-gateway:v1.8.1-amd64` / `mam-gateway:v1.8.1-arm64`，可用导入的本地镜像启动：
+
+```bash
+MAM_IMAGE=mam-gateway:v1.8.1-amd64 docker compose -f docker-compose.ghcr.yml up -d
+# arm64 使用 MAM_IMAGE=mam-gateway:v1.8.1-arm64
+```
+
+`install.sh --docker` 的本地构建模式仍保留，可用 `docker compose up -d` 使用本地构建的 `mam-gateway:latest`。
 
 容器采用 `network_mode: host` 并需要 `NET_ADMIN` 权限与 `/dev/net/tun` 设备映射；持久化数据挂载在 `./data/`。
 
