@@ -1033,11 +1033,197 @@ func buildECMPProxiesYAML(st ECMPState) string {
 	return b.String()
 }
 
-var ecmpGroupProxiesLineRe = regexp.MustCompile(`(?m)^    proxies:\s*\[[^\]]*\]\n`)
+const (
+	ecmpManagedProxiesBegin = "# LDM-ECMP-PROXIES-BEGIN"
+	ecmpManagedProxiesEnd   = "# LDM-ECMP-PROXIES-END"
+)
+
+var ecmpGroupInlineProxiesRe = regexp.MustCompile(`(?m)^    proxies:[ \t]*\[(.*)\][ \t]*\n?`)
+var ecmpGroupBlockProxiesRe = regexp.MustCompile(`(?m)^    proxies:[ \t]*\n((?:      -[^\n]*(?:\n|$))*)`)
+
+func parseYAMLListItem(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, `"`) {
+		var v string
+		if json.Unmarshal([]byte(s), &v) == nil {
+			return v
+		}
+	}
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
+	}
+	return s
+}
+
+func parseYAMLInlineNames(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var names []string
+	if json.Unmarshal([]byte("["+raw+"]"), &names) == nil {
+		return names
+	}
+	for _, part := range strings.Split(raw, ",") {
+		if n := parseYAMLListItem(part); n != "" {
+			names = append(names, n)
+		}
+	}
+	return names
+}
+
+func formatYAMLStringList(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		b, _ := json.Marshal(n)
+		quoted[i] = string(b)
+	}
+	return strings.Join(quoted, ", ")
+}
+
+func extractManagedECMPProxyNames(cfgText string) map[string]bool {
+	names := map[string]bool{}
+	b := strings.Index(cfgText, ecmpManagedProxiesBegin)
+	if b < 0 {
+		return names
+	}
+	rel := strings.Index(cfgText[b:], ecmpManagedProxiesEnd)
+	if rel < 0 {
+		return names
+	}
+	for _, line := range strings.Split(cfgText[b:b+rel], "\n") {
+		t := strings.TrimSpace(line)
+		if !strings.HasPrefix(t, "- ") {
+			continue
+		}
+		var obj map[string]any
+		if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(t, "- "))), &obj) != nil {
+			continue
+		}
+		if n, ok := obj["name"].(string); ok && n != "" {
+			names[n] = true
+		}
+	}
+	return names
+}
+
+func syncECMPGroupProxies(body string, managed map[string]bool, add []string) string {
+	inlineLoc := ecmpGroupInlineProxiesRe.FindStringSubmatchIndex(body)
+	blockLoc := ecmpGroupBlockProxiesRe.FindStringSubmatchIndex(body)
+	loc := inlineLoc
+	block := false
+	if loc == nil {
+		loc = blockLoc
+		block = true
+	}
+	if loc == nil {
+		if len(add) == 0 {
+			return body
+		}
+		return "    proxies: [" + formatYAMLStringList(add) + "]\n" + body
+	}
+	var existing []string
+	if block {
+		for _, line := range strings.Split(body[loc[2]:loc[3]], "\n") {
+			t := strings.TrimSpace(line)
+			if strings.HasPrefix(t, "-") {
+				if n := parseYAMLListItem(strings.TrimSpace(strings.TrimPrefix(t, "-"))); n != "" {
+					existing = append(existing, n)
+				}
+			}
+		}
+	} else {
+		existing = parseYAMLInlineNames(body[loc[2]:loc[3]])
+	}
+	var kept []string
+	seen := map[string]bool{}
+	for _, n := range existing {
+		if n == "" || managed[n] || seen[n] {
+			continue
+		}
+		seen[n] = true
+		kept = append(kept, n)
+	}
+	changed := len(kept) != len(existing)
+	for _, n := range add {
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		kept = append(kept, n)
+		changed = true
+	}
+	if !changed {
+		return body
+	}
+	if len(kept) == 0 {
+		return body[:loc[0]] + body[loc[1]:]
+	}
+	return body[:loc[0]] + "    proxies: [" + formatYAMLStringList(kept) + "]\n" + body[loc[1]:]
+}
+
+func syncECMPGroupsToMihomo(cfgText string, managed map[string]bool, byGroup map[string][]string) string {
+	lines := strings.Split(cfgText, "\n")
+	var out []string
+	for i := 0; i < len(lines); {
+		if lines[i] != "proxy-groups:" {
+			out = append(out, lines[i])
+			i++
+			continue
+		}
+		out = append(out, lines[i])
+		i++
+		secStart := i
+		for i < len(lines) && (lines[i] == "" || strings.HasPrefix(lines[i], " ")) {
+			i++
+		}
+		secLines := lines[secStart:i]
+		var starts []int
+		for j, line := range secLines {
+			if strings.HasPrefix(line, "  - name:") {
+				starts = append(starts, j)
+			}
+		}
+		if len(starts) == 0 {
+			out = append(out, secLines...)
+			continue
+		}
+		out = append(out, secLines[:starts[0]]...)
+		for k, st := range starts {
+			en := len(secLines)
+			if k+1 < len(starts) {
+				en = starts[k+1]
+			}
+			header := secLines[st]
+			name := parseYAMLListItem(strings.TrimSpace(strings.TrimPrefix(header, "  - name:")))
+			body := strings.Join(secLines[st+1:en], "\n")
+			newBody := syncECMPGroupProxies(body, managed, byGroup[name])
+			out = append(out, header)
+			if newBody != "" {
+				if newBody != body {
+					newBody = strings.TrimSuffix(newBody, "\n")
+				}
+				if newBody != "" {
+					out = append(out, strings.Split(newBody, "\n")...)
+				}
+			}
+		}
+	}
+	return strings.Join(out, "\n")
+}
 
 func syncECMPToMihomoConfig(cfgText string, st ECMPState) string {
-	const beginMark = "# LDM-ECMP-PROXIES-BEGIN"
-	const endMark = "# LDM-ECMP-PROXIES-END"
+	beginMark := ecmpManagedProxiesBegin
+	endMark := ecmpManagedProxiesEnd
+	managed := extractManagedECMPProxyNames(cfgText)
+	for _, it := range st.Items {
+		if it.Name != "" {
+			managed[it.Name] = true
+		}
+	}
 
 	// 1. Remove managed ECMP proxies block if present
 	if bIdx := strings.Index(cfgText, beginMark); bIdx >= 0 {
@@ -1067,61 +1253,31 @@ func syncECMPToMihomoConfig(cfgText string, st ECMPState) string {
 		}
 	}
 
-	// 3. Sync per-region group proxies: [...] lines (only for region groups that have `use: [sub222]`)
+	// 3. Merge ECMP proxy names into each group's existing proxies list
+	// while preserving non-ECMP members (for example DIRECT fallbacks).
 	byGroup := map[string][]string{}
 	for _, it := range st.Items {
 		if it.Enabled && it.Group != "" && it.Name != "" {
 			byGroup[it.Group] = append(byGroup[it.Group], it.Name)
 		}
 	}
-	regionGroups := []string{"🇯🇵 日本节点", "🇭🇰 香港节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇺🇸 美国节点"}
-	for g := range byGroup {
-		found := false
-		for _, rg := range regionGroups {
-			if rg == g {
-				found = true
-				break
-			}
-		}
-		if !found {
-			regionGroups = append(regionGroups, g)
-		}
-	}
-
-	for _, gName := range regionGroups {
-		header := fmt.Sprintf("  - name: \"%s\"\n    type: select\n", gName)
-		idx := strings.Index(cfgText, header)
-		if idx < 0 {
-			continue
-		}
-		bodyStart := idx + len(header)
-		// Find end of this group entry (next "  - name:" or blank/top-level section)
-		rest := cfgText[bodyStart:]
-		endOff := len(rest)
-		if nIdx := strings.Index(rest, "\n  - name:"); nIdx >= 0 {
-			endOff = nIdx + 1
-		} else if rIdx := strings.Index(rest, "\nrule-providers:"); rIdx >= 0 {
-			endOff = rIdx + 1
-		}
-		chunk := rest[:endOff]
-		// Remove existing `    proxies: [...]` line inside this region group
-		chunk = ecmpGroupProxiesLineRe.ReplaceAllString(chunk, "")
-		if names := byGroup[gName]; len(names) > 0 {
-			quoted := make([]string, len(names))
-			for i, n := range names {
-				b, _ := json.Marshal(n)
-				quoted[i] = string(b)
-			}
-			chunk = "    proxies: [" + strings.Join(quoted, ", ") + "]\n" + chunk
-		}
-		cfgText = cfgText[:bodyStart] + chunk + rest[endOff:]
-	}
-	return cfgText
+	return syncECMPGroupsToMihomo(cfgText, managed, byGroup)
 }
 
 func applyECMPAndSave(st ECMPState) error {
 	mihomoTxnMu.Lock()
 	defer mihomoTxnMu.Unlock()
+	prev := loadECMPState()
+	prevBytes, prevErr := os.ReadFile(*ecmpStatePath)
+	hadPrev := prevErr == nil
+	restore := func() {
+		if hadPrev {
+			_ = atomicWriteFile(*ecmpStatePath, prevBytes, 0o600)
+		} else {
+			_ = os.Remove(*ecmpStatePath)
+		}
+		syncECMPRuntimes(prev)
+	}
 	if err := saveECMPStateFile(st); err != nil {
 		return err
 	}
@@ -1129,10 +1285,15 @@ func applyECMPAndSave(st ECMPState) error {
 
 	raw, err := os.ReadFile(*mihomoCfgPath)
 	if err != nil {
+		restore()
 		return err
 	}
 	next := syncECMPToMihomoConfig(string(raw), st)
-	return applyConfigWithRollback(next)
+	if err := applyConfigWithRollback(next); err != nil {
+		restore()
+		return err
+	}
+	return nil
 }
 
 func isSensitiveECMPKey(k string) bool {

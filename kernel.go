@@ -269,7 +269,7 @@ func validateAndSwapMihomo(tmpBin string) (string, error) {
 			}
 			return "", err
 		}
-		if werr := os.WriteFile(mihomoBinPath, b, 0o755); werr != nil {
+		if werr := atomicWriteFile(mihomoBinPath, b, 0o755); werr != nil {
 			if isRunning {
 				_ = exec.Command("systemctl", "start", "mihomo.service").Run()
 			}
@@ -296,7 +296,7 @@ func validateAndSwapMihomo(tmpBin string) (string, error) {
 	rolledBack := false
 	if bakBytes, err := os.ReadFile(mihomoBakPath); err == nil && len(bakBytes) > 0 {
 		_ = exec.Command("systemctl", "stop", "mihomo.service").Run()
-		if werr := os.WriteFile(mihomoBinPath, bakBytes, 0o755); werr == nil {
+		if werr := atomicWriteFile(mihomoBinPath, bakBytes, 0o755); werr == nil {
 			_ = exec.Command("systemctl", "start", "mihomo.service").Run()
 			rolledBack = true
 		}

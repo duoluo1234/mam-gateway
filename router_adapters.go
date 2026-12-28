@@ -1314,6 +1314,8 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			added := 0
 			skipped := 0
+			failed := 0
+			lastErr := ""
 			iface := cfg.LANInterface
 			if iface == "" || iface == "bridge-lan" || iface == "br-lan" {
 				iface = "lan1"
@@ -1344,28 +1346,55 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 					skipped++
 					continue
 				}
+				// iKuai v4 rejects static_rt tagname values longer than 15
+				// characters. Use a stable 15-character digest tag.
+				tagSum := md5.Sum([]byte(cidr))
+				tag := "mamrt" + hex.EncodeToString(tagSum[:])[:10]
 				respRaw, cerr := ikuaiCall(base, cli, ck, "static_rt", "add", map[string]any{
 					"enabled":   "yes",
 					"ip_type":   4,
 					"interface": iface,
-					"tagname":   sanitizeIKuaiComment("mam-rt-" + cidr),
+					"tagname":   tag,
 					"dst_addr":  ip.String(),
 					"netmask":   mask.String(),
 					"gateway":   gw,
 					"prio":      1,
 					"comment":   sanitizeIKuaiComment("mam自动对接-" + cidr),
 				})
-				if cerr == nil {
-					if ok, _ := ikuaiRespOK(respRaw); ok {
-						added++
+				if cerr != nil {
+					failed++
+					lastErr = cerr.Error()
+					continue
+				}
+				if ok, emsg := ikuaiRespOK(respRaw); ok {
+					added++
+				} else {
+					failed++
+					if emsg != "" {
+						lastErr = emsg
 					}
 				}
+			}
+			msg := fmt.Sprintf("已向爱快 iKuai 幂等写入 %d 条极简分流静态路由（已存在跳过 %d 条）", added, skipped)
+			if failed > 0 {
+				if lastErr == "" {
+					lastErr = "未知错误"
+				}
+				writeJSON(w, 200, map[string]any{
+					"ok":      false,
+					"added":   added,
+					"skipped": skipped,
+					"failed":  failed,
+					"message": msg,
+					"error":   fmt.Sprintf("爱快静态路由写入失败 %d 条：%s", failed, lastErr),
+				})
+				return
 			}
 			writeJSON(w, 200, map[string]any{
 				"ok":      true,
 				"added":   added,
 				"skipped": skipped,
-				"message": fmt.Sprintf("已向爱快 iKuai 幂等写入 %d 条极简分流静态路由（已存在跳过 %d 条）", added, skipped),
+				"message": msg,
 			})
 
 		default:
@@ -1888,12 +1917,17 @@ func syncRouterDeviceGroupBlocks(targets []RouterBlockTarget) {
 	routerBlockMu.Lock()
 	routerBlockState.Configured = true
 	routerBlockState.RouterType = cfg.Type
-	routerBlockState.BlockedCnt = len(targets)
 	routerBlockState.LastSyncAt = time.Now().Format("2006-01-02 15:04:05")
 	if err != nil {
 		routerBlockState.LastError = err.Error()
+		routerBlockState.BlockedCnt = 0
+		// Never cache a failed signature as the previous successful state;
+		// otherwise removing the failing target can match an older cached
+		// signature and skip the cleanup retry.
+		lastRouterBlockSig = ""
 	} else {
 		routerBlockState.LastError = ""
+		routerBlockState.BlockedCnt = len(targets)
 		lastRouterBlockSig = sig
 	}
 	routerBlockMu.Unlock()
@@ -2121,11 +2155,16 @@ func syncIKuaiDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarget)
 		if _, ok := existing[mac]; ok {
 			continue
 		}
+		// iKuai v4 rejects acl_mac tagname values longer than 15 characters.
+		tag := "mam" + strings.ReplaceAll(strings.ToLower(mac), ":", "")
+		if len(tag) > 15 {
+			tag = tag[:15]
+		}
 		respRaw, aerr := ikuaiCall(base, cli, ck, "acl_mac", "add", map[string]any{
 			"enabled": "yes",
-			"tagname": "mam-dg-" + strings.ReplaceAll(strings.ToLower(mac), ":", ""),
+			"tagname": tag,
 			"mac":     mac,
-			"comment": "mam-dg:" + sanitizeIKuaiComment(t.Name),
+			"comment": sanitizeIKuaiComment("mam-dg:" + t.Name),
 		})
 		if aerr != nil {
 			return aerr

@@ -1393,7 +1393,7 @@ func validateAndSwapSingBox(tmpBin string) (string, error) {
 			}
 			return "", err
 		}
-		if werr := os.WriteFile(singboxBinPath, b, 0o755); werr != nil {
+		if werr := atomicWriteFile(singboxBinPath, b, 0o755); werr != nil {
 			if isRunning {
 				_ = exec.Command("systemctl", "start", singboxSvcName).Run()
 			}
@@ -1416,7 +1416,7 @@ func validateAndSwapSingBox(tmpBin string) (string, error) {
 	rolledBack := false
 	if bakBytes, err := os.ReadFile(singboxBakPath); err == nil && len(bakBytes) > 0 {
 		_ = exec.Command("systemctl", "stop", singboxSvcName).Run()
-		if werr := os.WriteFile(singboxBinPath, bakBytes, 0o755); werr == nil {
+		if werr := atomicWriteFile(singboxBinPath, bakBytes, 0o755); werr == nil {
 			_ = exec.Command("systemctl", "start", singboxSvcName).Run()
 			rolledBack = true
 		}
@@ -1623,7 +1623,7 @@ func handleSingBoxKernelRollback(w http.ResponseWriter, r *http.Request) {
 	if isRunning {
 		_ = exec.Command("systemctl", "stop", singboxSvcName).Run()
 	}
-	if err := os.WriteFile(singboxBinPath, bakBytes, 0o755); err != nil {
+	if err := atomicWriteFile(singboxBinPath, bakBytes, 0o755); err != nil {
 		if isRunning {
 			_ = exec.Command("systemctl", "start", singboxSvcName).Run()
 		}
