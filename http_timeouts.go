@@ -56,6 +56,7 @@ func isLongRunningPanelPath(path string) bool {
 		strings.HasPrefix(path, "/api/mam/snapshots"),
 		strings.HasPrefix(path, "/api/mam/diag/"),
 		strings.HasPrefix(path, "/api/mam/doctor/"),
+		path == "/api/mam/external/cftunnel/install",
 		path == "/mcp":
 		return true
 	default:

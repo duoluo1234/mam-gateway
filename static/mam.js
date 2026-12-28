@@ -8943,15 +8943,19 @@
     if (!root) return;
     root.innerHTML = '<div class="wis-card"><div class="wis-muted">正在加载外网入口套件（DDNS · 证书 · 反向代理 · 跟随 MAC 端口映射）…</div></div>';
     try {
-      var res = await Promise.all([api('/external/state'), api('/clients')]);
+      var res = await Promise.all([api('/external/state'), api('/clients'), api('/external/cftunnel/status').catch(function () { return null; })]);
       var st = (res[0] && res[0].state) || {};
       var pfStats = (res[0] && res[0].pf_stats) || {};
+      var stunStats = (res[0] && res[0].stun_stats) || {};
       var clients = (res[1] && res[1].clients) || [];
+      var cfTun = res[2] || { installed: false, active: false, has_token: false, config: { enabled: false, protocol: 'http2', edge_ip: 'auto' }, logs: '' };
+      var cfCfg = cfTun.config || { enabled: false, protocol: 'http2', edge_ip: 'auto' };
       var ddns = st.ddns || [];
       var certs = st.certificates || [];
       var pl = st.proxy_listener || { enabled: false, http_port: 8080, https_port: 8443, redirect_http: false };
       var rRules = st.reverse_rules || [];
       var pFwds = st.port_forwards || [];
+      var stunList = st.stun_tunnels || [];
 
       async function saveExtState(msg) {
         st.ddns = ddns;
@@ -8963,6 +8967,7 @@
         };
         st.reverse_rules = rRules;
         st.port_forwards = pFwds;
+        st.stun_tunnels = stunList;
         await api('/external/state', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(st) });
         toast(msg || '外网入口配置已生效');
         loadExternalAccessPage();
@@ -9096,6 +9101,85 @@
                 '</tr>';
               }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:14px">暂无本机托管端口映射规则</td></tr>') + '</tbody>' +
             '</table></div>' +
+          '</div>' +
+
+          /* 4.5 Native STUN NAT Traversal (Lucky STUN Equivalent) */
+          '<div class="wis-card" style="border-color:rgba(56,189,248,.3)">' +
+            '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
+              '<div><div class="wis-card-t">⚡ STUN 内网穿透（无公网 IPv4 打洞 · 原生平替 Lucky）</div><div class="wis-muted" style="font-size:12px">适用于无公网 IPv4 的 NAT1 宽带：TCP 长连接保活打洞并转发至内网服务，端口变动自动推送 Webhook（支持 <code>#{ip}</code> <code>#{port}</code> <code>#{addr}</code>）。旁路由部署时请点击右侧「联动主路由放行」自动下发 DNAT 与防火墙放行。</div></div>' +
+              '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+                '<button type="button" class="wis-btn sm" id="stun-nat-btn">🔍 检测当前 NAT 类型</button>' +
+                '<button type="button" class="wis-btn sm" id="stun-sync-router">🔗 联动主路由放行</button>' +
+                '<button type="button" class="wis-btn sm" id="stun-ref-btn">🔄 刷新映射</button>' +
+              '</div>' +
+            '</div>' +
+            '<div id="stun-nat-out" style="margin-bottom:8px"></div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">' +
+              '<input id="stun-name" class="wis-inp" placeholder="备注（如 回家入站打洞）" style="width:155px">' +
+              '<select id="stun-proto" class="wis-sel" style="width:92px"><option value="tcp">TCP</option><option value="udp">UDP</option></select>' +
+              '<input id="stun-lport" type="number" class="wis-inp wis-mono" placeholder="本机源端口" value="15556" style="width:105px">' +
+              '<input id="stun-target" class="wis-inp wis-mono" placeholder="内网目标 (如 127.0.0.1:55556)" style="width:205px">' +
+              '<input id="stun-webhook" class="wis-inp wis-mono" placeholder="可选：端口变动 Webhook URL" style="flex:1;min-width:200px">' +
+              '<button type="button" class="wis-btn sm pri" id="stun-add">+ 添加穿透</button>' +
+            '</div>' +
+            '<div style="overflow-x:auto"><table class="wis-tbl" style="width:100%">' +
+              '<thead><tr><th>启用</th><th>名称</th><th>协议 / 源端口 → 目标</th><th>实时公网映射地址</th><th>保活 / Webhook / 流量</th><th style="text-align:right">操作</th></tr></thead>' +
+              '<tbody>' + (stunList.length ? stunList.map(function (sr, si) {
+                var ss = stunStats[sr.id] || {};
+                var pubHtml = ss.public_addr
+                  ? ('<span class="wis-pill ok wis-mono" style="cursor:pointer" data-stun-cp="' + esc(ss.public_addr) + '" title="点击复制公网地址">' + esc(ss.public_addr) + ' 📋</span>')
+                  : (ss.last_error ? ('<span class="wis-pill bad" title="' + esc(ss.last_error) + '">异常: ' + esc(ss.last_error.slice(0, 26)) + '</span>') : '<span class="wis-muted">打洞探测中…</span>');
+                var meta = [];
+                if (ss.last_beat_at) meta.push('心跳 ' + ss.last_beat_at);
+                if (ss.last_webhook) meta.push('Hook: ' + ss.last_webhook);
+                meta.push((ss.active_conns || 0) + ' 连接 · ↓' + fmtBytes(ss.rx_bytes || 0) + ' / ↑' + fmtBytes(ss.tx_bytes || 0));
+                return '<tr>' +
+                  '<td><input type="checkbox" data-stun-en="' + si + '" ' + (sr.enabled ? 'checked' : '') + '></td>' +
+                  '<td><b>' + esc(sr.name || 'STUN穿透') + '</b></td>' +
+                  '<td class="wis-mono" style="font-size:11.5px"><span class="wis-pill acc">' + esc((sr.protocol || 'tcp').toUpperCase()) + '</span> :' + sr.listen_port + ' → ' + esc(sr.target_addr) + '</td>' +
+                  '<td>' + pubHtml + '</td>' +
+                  '<td class="wis-muted wis-mono" style="font-size:11px">' + esc(meta.join(' · ')) + '</td>' +
+                  '<td style="text-align:right;white-space:nowrap">' +
+                    (sr.webhook_url ? ('<button type="button" class="wis-btn sm" data-stun-wh="' + si + '" style="margin-right:4px">测试Hook</button>') : '') +
+                    '<button type="button" class="wis-btn sm" data-stun-del="' + si + '" style="color:#f87171">删除</button>' +
+                  '</td>' +
+                '</tr>';
+              }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:14px">暂无 STUN 内网穿透规则（可先点击右上角「检测当前 NAT 类型」）</td></tr>') + '</tbody>' +
+            '</table></div>' +
+          '</div>' +
+
+          /* 4.6 Cloudflare Tunnel (cloudflared) */
+          '<div class="wis-card" style="border-color:rgba(249,115,22,.32)">' +
+            '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
+              '<div>' +
+                '<div class="wis-card-t">☁️ Cloudflare Tunnel (cloudflared) ' +
+                  (cfTun.installed
+                    ? ('<span class="wis-pill ' + (cfTun.active ? 'ok' : '') + '">' + (cfTun.active ? '运行中' : '未运行') + '</span> <span class="wis-pill wis-mono" style="font-size:10.5px">' + esc(cfTun.version || '已安装') + '</span>')
+                    : '<span class="wis-pill warn">未安装 cloudflared</span>') +
+                '</div>' +
+                '<div class="wis-muted" style="font-size:12px">零公网 IP、免端口转发、穿透 NAT4：粘贴 Cloudflare Zero Trust Tunnel Token，自动托管运行（凭据隔离写入 0600 文件，不暴露命令行）</div>' +
+              '</div>' +
+              '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+                '<button type="button" class="wis-btn sm ' + (cfTun.installed ? '' : 'pri') + '" id="cft-install">' + (cfTun.installed ? '🔄 更新 cloudflared' : '⬇️ 一键安装 cloudflared') + '</button>' +
+                (cfTun.installed && cfCfg.enabled ? '<button type="button" class="wis-btn sm" id="cft-restart">↻ 重启隧道</button>' : '') +
+              '</div>' +
+            '</div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">' +
+              '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;cursor:pointer"><input type="checkbox" id="cft-en" ' + (cfCfg.enabled ? 'checked' : '') + '> 启用隧道</label>' +
+              '<input id="cft-tok" type="password" class="wis-inp wis-mono" placeholder="' + (cfTun.has_token ? '已保存 Tunnel Token（留空保持不变）' : '粘贴 Cloudflare Tunnel Token (eyJ...)') + '" style="flex:1;min-width:240px">' +
+              '<select id="cft-proto" class="wis-sel" style="width:135px">' +
+                '<option value="http2" ' + (cfCfg.protocol === 'http2' ? 'selected' : '') + '>HTTP/2 (推荐)</option>' +
+                '<option value="auto" ' + (cfCfg.protocol === 'auto' ? 'selected' : '') + '>Auto 自动</option>' +
+                '<option value="quic" ' + (cfCfg.protocol === 'quic' ? 'selected' : '') + '>QUIC</option>' +
+              '</select>' +
+              '<select id="cft-ip" class="wis-sel" style="width:110px">' +
+                '<option value="auto" ' + (cfCfg.edge_ip === 'auto' ? 'selected' : '') + '>双栈自动</option>' +
+                '<option value="4" ' + (cfCfg.edge_ip === '4' ? 'selected' : '') + '>仅 IPv4</option>' +
+                '<option value="6" ' + (cfCfg.edge_ip === '6' ? 'selected' : '') + '>仅 IPv6</option>' +
+              '</select>' +
+              '<button type="button" class="wis-btn sm pri" id="cft-save">保存并应用</button>' +
+            '</div>' +
+            (cfTun.logs ? ('<details><summary class="wis-muted" style="cursor:pointer;font-size:11.5px">查看近期隧道连接日志（已自动脱敏）</summary><pre class="wis-mono" style="margin-top:6px;padding:10px;border-radius:8px;background:#0b1220;color:#cbd5e1;font-size:11px;max-height:180px;overflow:auto;white-space:pre-wrap">' + esc(cfTun.logs) + '</pre></details>') : '') +
           '</div>' +
 
           /* 5. Main Router Active Port Mappings (Read-only Universal Sync, Collapsed by Default) */
@@ -9303,6 +9387,152 @@
       root.querySelectorAll('[data-pf-en]').forEach(function (b) {
         b.onchange = function () { pFwds[Number(b.getAttribute('data-pf-en'))].enabled = b.checked; saveExtState(); };
       });
+
+      // --- STUN Tunnel Handlers ---
+      var natBtn = document.getElementById('stun-nat-btn');
+      var natOut = document.getElementById('stun-nat-out');
+      if (natBtn && natOut) {
+        natBtn.onclick = async function () {
+          natBtn.disabled = true;
+          natBtn.textContent = '⏳ 探测中…';
+          natOut.innerHTML = '<div class="wis-muted" style="font-size:12px">正在通过物理出口网卡向多台公网 STUN 服务器探测 NAT 映射特性…</div>';
+          try {
+            var r = await api('/external/stun/nat-test');
+            if (!r.ok) throw new Error(r.error || '探测失败');
+            var cls = r.punchable ? 'ok' : 'warn';
+            natOut.innerHTML =
+              '<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(56,189,248,.28);background:rgba(15,23,42,.42);font-size:12px">' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">' +
+                  '<span class="wis-pill ' + cls + '">' + esc(r.nat_type) + '</span>' +
+                  '<span class="wis-mono wis-muted">出口网卡: ' + esc(r.phys_iface || '-') + '</span>' +
+                  '<span class="wis-mono wis-muted">映射1: ' + esc(r.mapping_1 || '-') + ' | 映射2: ' + esc(r.mapping_2 || '-') + '</span>' +
+                '</div>' +
+                '<div style="color:#cbd5e1">' + esc(r.recommendation || '') + '</div>' +
+              '</div>';
+          } catch (e) {
+            natOut.innerHTML = '<div style="font-size:12px;color:#fca5a5">❌ NAT 探测失败：' + esc(e.message) + '</div>';
+          } finally {
+            natBtn.disabled = false;
+            natBtn.textContent = '🔍 检测当前 NAT 类型';
+          }
+        };
+      }
+      var stunRef = document.getElementById('stun-ref-btn');
+      if (stunRef) stunRef.onclick = function () { loadExternalAccessPage(); };
+      var stunSyncBtn = document.getElementById('stun-sync-router');
+      if (stunSyncBtn) {
+        stunSyncBtn.onclick = async function () {
+          stunSyncBtn.disabled = true;
+          stunSyncBtn.textContent = '⏳ 正在同步到主路由…';
+          try {
+            var sr = await api('/router-adapter/sync-inbounds', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            if (sr.manual && sr.script) {
+              try { await navigator.clipboard.writeText(sr.script); } catch (_) {}
+              toast((sr.message || '已生成主路由联动脚本') + '（已复制脚本到剪贴板）');
+            } else {
+              toast(sr.message || '已同步外网与 STUN 端口到主路由');
+            }
+          } catch (e) {
+            toast('主路由联动失败：' + e.message, true);
+          } finally {
+            stunSyncBtn.disabled = false;
+            stunSyncBtn.textContent = '🔗 联动主路由放行';
+          }
+        };
+      }
+      var stunAdd = document.getElementById('stun-add');
+      if (stunAdd) {
+        stunAdd.onclick = function () {
+          var lp = Number(document.getElementById('stun-lport').value);
+          var tgt = document.getElementById('stun-target').value.trim();
+          var wh = document.getElementById('stun-webhook').value.trim();
+          if (!lp || !tgt) { toast('请填写本机源端口与内网目标地址 (IP:端口)', true); return; }
+          stunList.push({
+            id: 'stun-' + Date.now(),
+            name: document.getElementById('stun-name').value.trim() || ('STUN-' + lp),
+            enabled: true,
+            protocol: document.getElementById('stun-proto').value,
+            listen_port: lp,
+            target_addr: tgt,
+            keepalive_sec: 25,
+            webhook_url: wh
+          });
+          saveExtState('STUN 穿透规则已启动');
+        };
+      }
+      root.querySelectorAll('[data-stun-cp]').forEach(function (el) {
+        el.onclick = function () { copyText(el.getAttribute('data-stun-cp')); };
+      });
+      root.querySelectorAll('[data-stun-en]').forEach(function (b) {
+        b.onchange = function () { stunList[Number(b.getAttribute('data-stun-en'))].enabled = b.checked; saveExtState(); };
+      });
+      root.querySelectorAll('[data-stun-del]').forEach(function (b) {
+        b.onclick = function () { stunList.splice(Number(b.getAttribute('data-stun-del')), 1); saveExtState('STUN 穿透规则已删除'); };
+      });
+      root.querySelectorAll('[data-stun-wh]').forEach(function (b) {
+        b.onclick = async function () {
+          var rule = stunList[Number(b.getAttribute('data-stun-wh'))];
+          try {
+            var rr = await api('/external/stun/test-webhook', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rule: rule }) });
+            toast('Webhook 测试成功：' + (rr.status || 'OK'));
+          } catch (e) { toast('Webhook 测试失败：' + e.message, true); }
+        };
+      });
+
+      // --- Cloudflare Tunnel Handlers ---
+      var cftInst = document.getElementById('cft-install');
+      if (cftInst) {
+        cftInst.onclick = async function () {
+          cftInst.disabled = true;
+          cftInst.textContent = '⏳ 正在下载安装 cloudflared…';
+          try {
+            var rr = await api('/external/cftunnel/install', { method: 'POST' });
+            toast('cloudflared 安装成功：' + (rr.version || 'OK'));
+            loadExternalAccessPage();
+          } catch (e) {
+            toast('安装失败：' + e.message, true);
+            cftInst.disabled = false;
+            cftInst.textContent = '⬇️ 一键安装 cloudflared';
+          }
+        };
+      }
+      var cftSave = document.getElementById('cft-save');
+      if (cftSave) {
+        cftSave.onclick = async function () {
+          cftSave.disabled = true;
+          try {
+            await api('/external/cftunnel/config', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                enabled: document.getElementById('cft-en').checked,
+                token: document.getElementById('cft-tok').value.trim(),
+                protocol: document.getElementById('cft-proto').value,
+                edge_ip: document.getElementById('cft-ip').value
+              })
+            });
+            toast('Cloudflare Tunnel 配置已生效');
+            loadExternalAccessPage();
+          } catch (e) {
+            toast('保存失败：' + e.message, true);
+            cftSave.disabled = false;
+          }
+        };
+      }
+      var cftRest = document.getElementById('cft-restart');
+      if (cftRest) {
+        cftRest.onclick = async function () {
+          cftRest.disabled = true;
+          try {
+            await api('/external/cftunnel/restart', { method: 'POST' });
+            toast('Cloudflare Tunnel 已重启');
+            loadExternalAccessPage();
+          } catch (e) {
+            toast('重启失败：' + e.message, true);
+            cftRest.disabled = false;
+          }
+        };
+      }
     } catch (e) {
       root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
     }

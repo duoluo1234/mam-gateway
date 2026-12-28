@@ -116,6 +116,7 @@ type ExternalAccessState struct {
 	ProxyListener ReverseProxyListenerCfg `json:"proxy_listener"`
 	ReverseRules  []ReverseProxyRule      `json:"reverse_rules"`
 	PortForwards  []PortForwardRule       `json:"port_forwards"`
+	STUNTunnels   []STUNTunnelRule        `json:"stun_tunnels"`
 }
 
 func defaultExternalAccessState() ExternalAccessState {
@@ -130,6 +131,7 @@ func defaultExternalAccessState() ExternalAccessState {
 		},
 		ReverseRules: []ReverseProxyRule{},
 		PortForwards: []PortForwardRule{},
+		STUNTunnels:  []STUNTunnelRule{},
 	}
 }
 
@@ -1056,6 +1058,7 @@ func reconcileMACPortForwardsWithMap(macIPs map[string]string) {
 func startExternalAccessManager() {
 	reconcileReverseProxyServers()
 	reconcilePortForwardRunners()
+	reconcileSTUNRunners()
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
@@ -1099,7 +1102,7 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		pfRunnersMu.Unlock()
-		writeJSON(w, 200, map[string]any{"ok": true, "state": st, "pf_stats": stats})
+		writeJSON(w, 200, map[string]any{"ok": true, "state": st, "pf_stats": stats, "stun_stats": collectSTUNStats()})
 
 	case sub == "state" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
 		var incoming ExternalAccessState
@@ -1133,6 +1136,29 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 				incoming.PortForwards[i].TargetIP = macIPs[incoming.PortForwards[i].TargetMAC]
 			}
 		}
+		for i := range incoming.STUNTunnels {
+			if incoming.STUNTunnels[i].ID == "" {
+				incoming.STUNTunnels[i].ID = fmt.Sprintf("stun-%d-%d", time.Now().UnixMilli(), i)
+			}
+			if incoming.STUNTunnels[i].Protocol != "udp" {
+				incoming.STUNTunnels[i].Protocol = "tcp"
+			}
+			if incoming.STUNTunnels[i].ListenPort < 1 || incoming.STUNTunnels[i].ListenPort > 65535 {
+				externalAccessMu.Unlock()
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "STUN 本机端口必须在 1-65535 之间"})
+				return
+			}
+			if _, _, serr := net.SplitHostPort(strings.TrimSpace(incoming.STUNTunnels[i].TargetAddr)); serr != nil {
+				externalAccessMu.Unlock()
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "STUN 转发目标格式必须为 IP:端口（如 127.0.0.1:55556）"})
+				return
+			}
+			if err := validateSTUNWebhookURL(incoming.STUNTunnels[i].WebhookURL); err != nil {
+				externalAccessMu.Unlock()
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		}
 		err := saveExternalAccessState(incoming)
 		externalAccessMu.Unlock()
 		if err != nil {
@@ -1141,7 +1167,29 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		reconcileReverseProxyServers()
 		reconcilePortForwardRunners()
+		reconcileSTUNRunners()
 		writeJSON(w, 200, map[string]any{"ok": true})
+
+	case strings.HasPrefix(sub, "cftunnel/"):
+		handleCFTunnelSubAPI(w, r, strings.TrimPrefix(sub, "cftunnel/"))
+
+	case sub == "stun/nat-test" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		writeJSON(w, 200, detectNATType())
+
+	case sub == "stun/test-webhook" && r.Method == http.MethodPost:
+		var req struct {
+			Rule STUNTunnelRule `json:"rule"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		stMsg, err := fireSTUNWebhook(req.Rule, "203.0.113.10", 54321)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "status": stMsg})
 
 	case sub == "ddns/run" && r.Method == http.MethodPost:
 		tasks := runAllDDNSTasks(true)

@@ -12,7 +12,7 @@
 | :---: | :---: |
 | ![概览](docs/screenshots/01-overview.png) | ![分流雷达](docs/screenshots/02-radar.png) |
 
-| 智能 DNS 上游管理 & 延迟监控 | 外网入口四合一（DDNS / ACME / 反代 / 端口映射） |
+| 智能 DNS 上游管理 & 延迟监控 | 外网入口六合一（DDNS / ACME / 反代 / 端口映射 / STUN / CF Tunnel） |
 | :---: | :---: |
 | ![DNS管理](docs/screenshots/03-dns.png) | ![外网入口](docs/screenshots/04-inbounds.png) |
 
@@ -78,14 +78,16 @@
 - **免 Key 多源出口 IP 纯净度评分**：并发查询 RDAP 官方注册国（原生 IP vs 广播 IP）、`ipwho.is` ASN、Shodan InternetDB 开放端口与风险标签及公共 DNSBL 黑名单，输出 `0–100` 评分与扣分明细，支持任意 IP 手动体检。
 - **单节点全项沙盒验货台（零打扰现网）**：拉起独立瞬时沙盒进程直出物理网卡，不修改现网配置、不中断在线连接；支持选择网关已有节点或粘贴新节点链接（`vless://`、`trojan://`、`ss://`、`vmess://`、`hysteria2://`、`tuic://`、`socks5://`、Clash YAML）先验货（29 项 AI/流媒体真解锁 + IP 纯净度）并一键将已解锁服务分流至该节点。
 
-### 5. 多主路由自动对接、规则双边联动、在线热升级与外网入口套件（v1.1 ~ v1.3 演进）
+### 5. 多主路由自动对接、外网入口六合一、网络医生与全量备份（v1.1 ~ v1.5 演进）
 - **DNS ↔ 代理规则双边自动联动**：在「出口 → 分流规则」或「DNS → DNS 规则与名单」任一侧增删自定义直连/代理域名，后台自动同步写齐另一侧并热重载，彻底消除双引擎规则打架。
 - **单节点手工导入 & 定时规则库更新**：支持全协议分享链接（`vless://`、`trojan://`、`ss://`、`vmess://`、`hysteria2://`、`tuic://` 等）或 Clash YAML 单条/批量直导入库（导入前自动 `mihomo -t` 校验）；MosDNS GeoIP/GeoSite 规则库支持自定义库源与每周定时自动更新开关。
-- **GitHub 自动检查更新 + 一键不断网热升级**：侧栏与顶栏实时展示当前版本；后台每 6 小时自动检查 GitHub Release 新版并在顶栏提示，支持面板一键热升级（ELF 预检 + 12 秒看门狗探活失败自动回退，升级期间不重启 MosDNS / 代理内核 / ECMP）。
-- **多主路由自动对接器（Router Adapters）**：实测完整适配 **RouterOS v7 (REST API)**、**OpenWrt 24.10 / ImmortalWrt (ubus RPC / UCI)**、**爱快 iKuai 3.x & 4.0 (HTTP/HTTPS API)**、**OPNsense** 与 **VyOS**；支持一键同步 DHCP 租约、通用拉取主路由现役端口映射防冲突、极简 FastTrack 无损加速牵引与回家/反代端口一键同步。
+- **GitHub 自动检查更新 + SHA-256 校验一键热升级**：侧栏与顶栏实时展示当前版本；后台每 6 小时自动检查 GitHub Release 新版并在顶栏提示，支持面板一键热升级（官方 `SHA256SUMS.txt` 校验 + ELF 预检 + 12 秒看门狗探活失败自动回退，升级期间不断网并联动重启 `mam-ecmp`）。
+- **多主路由自动对接器（Router Adapters）**：实测完整适配 **RouterOS v7 (REST API)**、**OpenWrt 24.10 / ImmortalWrt (ubus RPC / UCI)**、**爱快 iKuai 3.x & 4.0 (HTTP/HTTPS API)**、**OPNsense** 与 **VyOS**；支持一键同步 DHCP 租约、通用拉取主路由现役端口映射防冲突、极简 FastTrack 无损加速牵引与回家/反代/STUN 端口一键联动（RouterOS 自动补齐 `dstnat` + 置于兜底丢弃前的 `forward accept`）。
 - **按 MAC 设备分组管控与全网定时断网联动**：预置 4 组策略，后台每 30 秒跟随 ARP/租约自动追踪换 IP；进入 `REJECT` 断网状态时自动联动 RouterOS / OpenWrt (`fw4`) / 爱快 (`acl_mac`) 实现含国内直连在内的真全网断网，到点自动恢复。
 - **抗 AI 零像素泄露实心强脱敏**：一键将全站域名、IP、密钥、UUID、订阅链接与二维码替换为不可逆实心斜纹封条，截图分享零隐私风险。
-- **Cloudflare 边缘优选 & 外网入口四合一**：内置 CF 官方双栈网段测速排序写入 `hosts.txt`；内置双栈 DDNS、Let's Encrypt EC-384 自动签发续期、多域名 SNI 反代（支持 WebSocket 与 CIDR 白名单）及跟随 MAC 端口映射；90 天/全年分层流量与 `AF_PACKET/cBPF` 零损耗客户端 DNS 查询统计。
+- **外网入口六合一（原生平替 Lucky + Cloudflare Tunnel）**：内置双栈 DDNS、Let's Encrypt EC-384 自动签发续期、多域名 SNI 反代（WebSocket + CIDR 白名单）、跟随 MAC 端口映射、**纯 Go 原生 STUN 内网穿透**（RFC 3489/5780 精确 NAT1~NAT4 体检 + TCP `SO_KEEPALIVE` 长连接保活打洞 + UDP 打洞 + Webhook 自动推送 + 主路由一键放行联动）与 **Cloudflare Tunnel (`cloudflared`)** 一键安装托管（Token `0600` 隔离 + Fake-IP 旁路由自动边缘直连）。
+- **网络医生 10 项全维体检 & 全链路流量追踪**：一键输出健康总分、10 项体检明细（含磁盘/内存水位与安全基线）与 5 步域名决策链追踪（精准区分直连/Fake-IP/代理/拦截），并同步暴露为 MCP 只读诊断工具。
+- **全量配置导出/迁移 & 定时自动备份**：支持流式导出全套 `.tar.gz` 备份包与上传一键迁移还原（自动排除密码文件防锁死），内置定时自动备份（默认每天 1 次、仅保留最近 7 份自动轮转清理）。
 
 ---
 
@@ -202,11 +204,13 @@ ARCH=amd64 VER=v1.0.0 bash package.sh
 ### 4. 入站（Inbounds）
 - **代理入站 & 活动监控**：一键创建管理 `VLESS+REALITY` / `Trojan` / `Shadowsocks` 回家通道，支持二维码扫码与客户端分流模板导出；入站活动按通道汇总展示并自动识别来源公网 IP 归属运营商。
 - **WireGuard 回家**：独立于代理内核的内核态 `wg0` 回家服务（自动启用 `PresharedKey` 加密、NAT 转发与实时速率监控），支持多 Peer 管理、配置下载与二维码扫码。
-- **外网入口与反代（四合一套件）**：
+- **外网入口与反代（六合一套件）**：
   - **双栈 DDNS**：支持 Cloudflare / DNSPod / 自定义 Webhook 物理口直探公网 IPv4/IPv6 自动同步；
   - **TLS 证书中心**：支持 Let's Encrypt DNS-01 自动签发与续期（EC-384）、自有 PEM 导入与一键生成 10 年自签 ECC 证书；
   - **多域名 SNI 反向代理**：支持路径分流、WebSocket 透传、强制 HTTPS 与 CIDR 白名单；
-  - **端口映射管理**：支持跟随内网设备 MAC 换 IP 自动追踪转发，内置**主路由现役端口映射只读总表**（默认折叠，自动防端口冲突）及**一键同步外网入口端口到主路由**。
+  - **端口映射管理**：支持跟随内网设备 MAC 换 IP 自动追踪转发，内置**主路由现役端口映射只读总表**（默认折叠，自动防端口冲突）及**一键同步外网入口端口到主路由**；
+  - **⚡ STUN 内网穿透（原生平替 Lucky）**：纯 Go RFC 5389/3489 引擎，支持一键精准 NAT1~NAT4 体检、TCP 长连接保活与 UDP 打洞、内置转发器、端口变动 Webhook 回调及**一键联动主路由放行（RouterOS / OpenWrt / 爱快）**；
+  - **☁️ Cloudflare Tunnel (`cloudflared`)**：零公网 IP / 零端口映射内网穿透，面板一键下载安装官方 `cloudflared` 并托管 `mam-cloudflared.service`（Token `0600` 隔离不入进程命令行、Fake-IP 旁路由自动规避、支持脱敏日志查看）。
 
 ### 5. DNS
 - **上游与状态 / 健康看板**：分别管理国内直连与境外加密上游（UDP / TCP / DoT / DoH），实时显示延迟，支持为每条境外上游独立指定直连、默认代理或任意国家组/单节点专属 SOCKS5 隧道。
@@ -219,7 +223,7 @@ ARCH=amd64 VER=v1.0.0 bash package.sh
 - **代理与内核**：`Mihomo (Meta) ↔ sing-box` 硬互斥双核一键热切换（自动转换全部节点与规则并脱机校验）、MosDNS / Mihomo / sing-box 三核官方 Release 一键在线升级与自动回滚、零重载 QUIC 快速降级开关。
 - **主路由自动对接**：内置 4 步首次接入引导向导；统一对接 **RouterOS v7 / OpenWrt 24.10 / 爱快 iKuai 3.x & 4.0 / OPNsense / VyOS**，支持连通测试、DHCP 租约同步、极简 FastTrack 无损路由下发与一键脚本生成。
 - **网络优化**：自动识别 LXC / KVM / 物理机 / Docker，一键落地 BBRv1 + fq、网卡 GRO、旁路由 NAT 与 5 分钟自动巡检自愈；内置 RFC 9636 Slim TZif 时区设置。
-- **配置快照**：一键打包全套配置快照、历史回滚与清理。
+- **配置快照与全量备份**：一键导出全量 `.tar.gz` 配置包与上传迁移还原，内置定时自动备份（默认每天 1 次、仅保留最近 7 份自动轮转清理）与历史回滚。
 - **面板与外观**：多套深浅/毛玻璃主题切换、侧栏/顶栏布局切换、自定义品牌名称与管理密码鉴权保护（120,000 轮 HMAC-SHA256 + 暴力破解限流 + 写操作审计日志）。
 - **面板更新**：每 6 小时自动检测 GitHub 新版并在顶栏提示，支持一键在线热升级（ELF 预检 + 12 秒看门狗自动回滚，全程不断网）或本地上传包更新。
 - **MCP 接入 & 接入指南**：内置标准 MCP Server（Bearer Token 鉴权 + 读写权限控制，暴露 7 个网关诊断与运维工具供 AI 助手调用）及各主路由快速接入文档。

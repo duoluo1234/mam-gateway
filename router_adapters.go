@@ -767,6 +767,27 @@ func collectHomeInboundPorts() []HomeInboundPortSpec {
 			Source:    "port_forward",
 		})
 	}
+	for _, st := range ext.STUNTunnels {
+		if !st.Enabled || st.ListenPort <= 0 || seen[st.ListenPort] {
+			continue
+		}
+		seen[st.ListenPort] = true
+		proto := strings.ToLower(strings.TrimSpace(st.Protocol))
+		if proto != "udp" {
+			proto = "tcp"
+		}
+		name := strings.TrimSpace(st.Name)
+		if name == "" {
+			name = fmt.Sprintf("STUN穿透-%d", st.ListenPort)
+		}
+		out = append(out, HomeInboundPortSpec{
+			Name:      name,
+			Protocol:  proto,
+			Port:      st.ListenPort,
+			NetProtos: []string{proto},
+			Source:    "stun_tunnel",
+		})
+	}
 	return out
 }
 
@@ -907,18 +928,23 @@ func generateRouterIntegrationScript(cfg RouterAdapterConfig) (title string, scr
 			}
 		}
 		if cfg.SyncHomePorts && len(homePorts) > 0 {
-			sb.WriteString("\n# --- 外网入口端口自动映射（回家 / 反代 / 端口映射 · IPv4 DNAT + IPv6 放行）---\n")
+			sb.WriteString("\n# --- 外网入口端口自动映射（回家 / 反代 / 端口映射 / STUN 穿透 · IPv4 DNAT+放行 + IPv6 放行）---\n")
 			for _, hp := range homePorts {
 				tag := "m@m回家"
-				if hp.Source == "reverse_proxy" {
+				switch hp.Source {
+				case "reverse_proxy":
 					tag = "m@m反代"
-				} else if hp.Source == "port_forward" {
+				case "port_forward":
 					tag = "m@m映射"
+				case "stun_tunnel":
+					tag = "m@mSTUN"
 				}
 				for _, np := range hp.NetProtos {
 					fmt.Fprintf(&sb, "/ip firewall nat add chain=dstnat in-interface-list=WAN protocol=%s dst-port=%d action=dst-nat to-addresses=%s to-ports=%d comment=\"【%s】%s %s/%d\"\n",
 						np, hp.Port, gw, hp.Port, tag, hp.Name, strings.ToUpper(np), hp.Port)
-					if gwV6 != "" {
+					fmt.Fprintf(&sb, "/ip firewall filter add chain=forward in-interface-list=WAN protocol=%s dst-address=%s dst-port=%d action=accept place-before=[find where chain=forward action=drop in-interface-list=WAN] comment=\"【%s放行】%s %s/%d\"\n",
+						np, gw, hp.Port, tag, hp.Name, strings.ToUpper(np), hp.Port)
+					if gwV6 != "" && hp.Source != "stun_tunnel" {
 						fmt.Fprintf(&sb, "/ipv6 firewall nat add chain=dstnat in-interface-list=WAN protocol=%s dst-port=%d action=dst-nat to-address=%s/128 to-ports=%d comment=\"【%sIPv6】%s %s/%d\"\n",
 							np, hp.Port, gwV6, hp.Port, tag, hp.Name, strings.ToUpper(np), hp.Port)
 						fmt.Fprintf(&sb, "/ipv6 firewall filter add chain=forward in-interface-list=WAN protocol=%s dst-address=%s/128 dst-port=%d action=accept comment=\"【%sIPv6放行】%s %s/%d\"\n",
@@ -1357,6 +1383,32 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			existV4Flt := map[string]bool{}
+			wanDropAnchorID := ""
+			if b, err := rosAdapterReq(cfg, "GET", "/rest/ip/firewall/filter", nil); err == nil {
+				var rows []map[string]any
+				_ = json.Unmarshal(b, &rows)
+				for _, r0 := range rows {
+					if r0["chain"] != "forward" {
+						continue
+					}
+					act, _ := r0["action"].(string)
+					inList, _ := r0["in-interface-list"].(string)
+					if act == "drop" && inList == "WAN" && wanDropAnchorID == "" {
+						if id, _ := r0[".id"].(string); id != "" {
+							wanDropAnchorID = id
+						}
+					}
+					if act == "accept" {
+						proto, _ := r0["protocol"].(string)
+						dp, _ := r0["dst-port"].(string)
+						da, _ := r0["dst-address"].(string)
+						if da == gw && dp != "" {
+							existV4Flt[strings.ToLower(proto)+":"+dp] = true
+						}
+					}
+				}
+			}
 			existV6Nat := map[string]bool{}
 			existV6Flt := map[string]bool{}
 			if gwV6 != "" {
@@ -1389,9 +1441,13 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			addedV4, addedV6 := 0, 0
+			addedV4, addedV4Flt, addedV6 := 0, 0, 0
 			for _, hp := range homePorts {
 				portStr := fmt.Sprintf("%d", hp.Port)
+				tag := "m@m入口"
+				if hp.Source == "stun_tunnel" {
+					tag = "m@mSTUN"
+				}
 				for _, np := range hp.NetProtos {
 					key := np + ":" + portStr
 					if !existV4[key] {
@@ -1403,13 +1459,32 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 							"action":            "dst-nat",
 							"to-addresses":      gw,
 							"to-ports":          portStr,
-							"comment":           fmt.Sprintf("【m@m入口】%s %s/%d → %s", hp.Name, strings.ToUpper(np), hp.Port, gw),
+							"comment":           fmt.Sprintf("【%s】%s %s/%d → %s", tag, hp.Name, strings.ToUpper(np), hp.Port, gw),
 						})
 						if err == nil {
 							addedV4++
+							existV4[key] = true
 						}
 					}
-					if gwV6 != "" && !existV6Nat[key] {
+					if !existV4Flt[key] {
+						fltBody := map[string]any{
+							"chain":             "forward",
+							"in-interface-list": "WAN",
+							"protocol":          np,
+							"dst-address":       gw,
+							"dst-port":          portStr,
+							"action":            "accept",
+							"comment":           fmt.Sprintf("【%s放行】%s %s/%d → %s", tag, hp.Name, strings.ToUpper(np), hp.Port, gw),
+						}
+						if wanDropAnchorID != "" {
+							fltBody["place-before"] = wanDropAnchorID
+						}
+						if _, err := rosAdapterReq(cfg, "PUT", "/rest/ip/firewall/filter", fltBody); err == nil {
+							addedV4Flt++
+							existV4Flt[key] = true
+						}
+					}
+					if gwV6 != "" && hp.Source != "stun_tunnel" && !existV6Nat[key] {
 						_, err := rosAdapterReq(cfg, "PUT", "/rest/ipv6/firewall/nat", map[string]any{
 							"chain":             "dstnat",
 							"in-interface-list": "WAN",
@@ -1424,7 +1499,7 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 							addedV6++
 						}
 					}
-					if gwV6 != "" && !existV6Flt[key] {
+					if gwV6 != "" && hp.Source != "stun_tunnel" && !existV6Flt[key] {
 						_, _ = rosAdapterReq(cfg, "PUT", "/rest/ipv6/firewall/filter", map[string]any{
 							"chain":             "forward",
 							"in-interface-list": "WAN",
@@ -1437,11 +1512,11 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			msg := fmt.Sprintf("回家端口同步完成：新增 IPv4 映射 %d 条，IPv6 映射 %d 条（已存在规则已自动跳过，均带中文注释）", addedV4, addedV6)
-			if addedV4 == 0 && addedV6 == 0 {
-				msg = fmt.Sprintf("所有 %d 个回家入站端口在 RouterOS 上均已就绪，无需重复添加", len(homePorts))
+			msg := fmt.Sprintf("外网端口联动完成：新增 IPv4 映射 %d 条、IPv4 防火墙放行 %d 条、IPv6 映射 %d 条（已存在规则已自动跳过，均带中文注释）", addedV4, addedV4Flt, addedV6)
+			if addedV4 == 0 && addedV4Flt == 0 && addedV6 == 0 {
+				msg = fmt.Sprintf("所有 %d 个外网/STUN 端口在 RouterOS 上均已就绪（DNAT + 放行），无需重复添加", len(homePorts))
 			}
-			writeJSON(w, 200, map[string]any{"ok": true, "added_v4": addedV4, "added_v6": addedV6, "ports": homePorts, "message": msg})
+			writeJSON(w, 200, map[string]any{"ok": true, "added_v4": addedV4, "added_v4_filter": addedV4Flt, "added_v6": addedV6, "ports": homePorts, "message": msg})
 
 		case "ikuai":
 			cli, base, ck, err := ikuaiLogin(cfg)
@@ -1511,10 +1586,13 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 			for _, hp := range homePorts {
 				portStr := fmt.Sprintf("%d", hp.Port)
 				tag := "m@m回家"
-				if hp.Source == "reverse_proxy" {
+				switch hp.Source {
+				case "reverse_proxy":
 					tag = "m@m反代"
-				} else if hp.Source == "port_forward" {
+				case "port_forward":
 					tag = "m@m映射"
+				case "stun_tunnel":
+					tag = "m@mSTUN"
 				}
 				for _, np := range hp.NetProtos {
 					key := strings.ToLower(np) + ":" + portStr
