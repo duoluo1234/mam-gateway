@@ -161,11 +161,30 @@ curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install
 
 ### 方式二：Docker Compose 容器化部署
 
+预构建多架构镜像（`linux/amd64` + `linux/arm64`）发布在 GitHub Container Registry：
+
+```bash
+docker pull ghcr.io/duoluo1234/mam-gateway:v1.8.1
+# 或: docker pull ghcr.io/duoluo1234/mam-gateway:latest
+```
+
+使用预构建镜像启动：
+
 ```bash
 git clone https://github.com/duoluo1234/mam-gateway.git
 cd mam-gateway/docker
-docker compose up -d
+docker compose -f docker-compose.ghcr.yml up -d
 ```
+
+指定版本：`MAM_IMAGE=ghcr.io/duoluo1234/mam-gateway:v1.8.1 docker compose -f docker-compose.ghcr.yml up -d`。
+
+无法访问 Registry 时，可下载 Release 中的 `mam-gateway-v1.8.1-docker-amd64.tar.gz` 或 `mam-gateway-v1.8.1-docker-arm64.tar.gz` 后执行：
+
+```bash
+docker load < mam-gateway-v1.8.1-docker-amd64.tar.gz   # arm64 使用 -arm64 归档
+```
+
+导入后的本地镜像标签为 `mam-gateway:v1.8.1-amd64` / `mam-gateway:v1.8.1-arm64`。`install.sh --docker` 的本地构建模式仍保留，可用 `docker compose up -d` 使用本地构建的 `mam-gateway:latest`。
 
 容器采用 `network_mode: host` 并需要 `NET_ADMIN` 权限与 `/dev/net/tun` 设备映射；持久化数据挂载在 `./data/`。
 
