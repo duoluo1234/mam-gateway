@@ -831,6 +831,9 @@ func handleCustomRulesSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": "PUT only"})
 		return
 	}
+	// Serialize custom-rule writes with other Mihomo config mutations.
+	mihomoCfgMu.Lock()
+	defer mihomoCfgMu.Unlock()
 	var body struct {
 		CustomDirect []string `json:"custom_direct"`
 		CustomProxy  []string `json:"custom_proxy"`
@@ -851,11 +854,11 @@ func handleCustomRulesSave(w http.ResponseWriter, r *http.Request) {
 		proxyList = body.Proxy
 	}
 	_ = os.MkdirAll(*customDir, 0755)
-	if err := os.WriteFile(filepath.Join(*customDir, "custom-direct.yaml"), []byte(formatPayloadYAML(directList)), 0644); err != nil {
+	if err := atomicWriteFile(filepath.Join(*customDir, "custom-direct.yaml"), []byte(formatPayloadYAML(directList)), 0o600); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if err := os.WriteFile(filepath.Join(*customDir, "custom-proxy.yaml"), []byte(formatPayloadYAML(proxyList)), 0644); err != nil {
+	if err := atomicWriteFile(filepath.Join(*customDir, "custom-proxy.yaml"), []byte(formatPayloadYAML(proxyList)), 0o600); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -1299,6 +1302,14 @@ func main() {
 	if *ecmpDaemon {
 		runECMPDaemonMode()
 		return
+	}
+	if secret, changed, err := ensureMihomoControllerSecret(*mihomoCfgPath); err != nil {
+		log.Printf("[security] 读取/生成 Mihomo 控制 API secret 失败: %v", err)
+	} else if secret != "" {
+		*mihomoSecret = secret
+		if changed {
+			log.Printf("[security] 已为 Mihomo 控制 API 生成随机 secret（0600）。重启或重载 Mihomo 后开始强制校验")
+		}
 	}
 	if err := hardenProviderCachePermissions(filepath.Join(filepath.Dir(*mihomoCfgPath), "providers")); err != nil {
 		log.Printf("[security] 收紧 provider 缓存权限失败: %v", err)

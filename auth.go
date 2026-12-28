@@ -44,8 +44,8 @@ type authFailRecord struct {
 }
 
 var (
-	authMu        sync.Mutex
-	authFails     = map[string]*authFailRecord{}
+	authMu           sync.Mutex
+	authFails        = map[string]*authFailRecord{}
 	authPathOverride string
 )
 
@@ -358,6 +358,9 @@ func authMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
+		if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 
 		p := r.URL.Path
 		cleanPath := sanitizeAuditField(p)

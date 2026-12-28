@@ -65,9 +65,9 @@ type CFOptRankedIP struct {
 type HostOptEntry struct {
 	ID          string   `json:"id"`
 	Domain      string   `json:"domain"`
-	Candidates  []string `json:"candidates"`  // 候选 IPv4/IPv6 列表
-	UseCFOpt    bool     `json:"use_cf_opt"`  // 是否自动采用 Cloudflare 优选最优 IP
-	ProbePort   int      `json:"probe_port"`  // 测速端口，默认 443
+	Candidates  []string `json:"candidates"` // 候选 IPv4/IPv6 列表
+	UseCFOpt    bool     `json:"use_cf_opt"` // 是否自动采用 Cloudflare 优选最优 IP
+	ProbePort   int      `json:"probe_port"` // 测速端口，默认 443
 	Enabled     bool     `json:"enabled"`
 	Comment     string   `json:"comment"`
 	BestIP      string   `json:"best_ip,omitempty"`
@@ -87,18 +87,18 @@ type CFDiscoveredDomain struct {
 
 type DNSHostsOptState struct {
 	CFEnabled         bool                 `json:"cf_enabled"`
-	CFAutoBind        bool                 `json:"cf_auto_bind"`         // 自动识别访问过的 CF CDN 网站并绑定优选边缘 IP
-	CFBypassProxy     bool                 `json:"cf_bypass_proxy"`      // CF 优选域名是否绕过代理直连（默认关闭，防误伤被墙站）
-	CFFamily          string               `json:"cf_family"`            // "ipv4" | "ipv6" | "dual"
+	CFAutoBind        bool                 `json:"cf_auto_bind"`    // 自动识别访问过的 CF CDN 网站并绑定优选边缘 IP
+	CFBypassProxy     bool                 `json:"cf_bypass_proxy"` // CF 优选域名是否绕过代理直连（默认关闭，防误伤被墙站）
+	CFFamily          string               `json:"cf_family"`       // "ipv4" | "ipv6" | "dual"
 	CFIntervalHours   int                  `json:"cf_interval_hours"`
 	CFScanIntervalSec int                  `json:"cf_scan_interval_sec"` // 自动扫描 CF 网站间隔（秒），默认 300，范围 10~86400
-	CFCandidateCIDR []string             `json:"cf_candidate_cidrs"`
-	CFRanked        []CFOptRankedIP      `json:"cf_ranked"`
-	CFLastRunAt     string               `json:"cf_last_run_at,omitempty"`
-	CFScanLastAt    string               `json:"cf_scan_last_at,omitempty"`
-	CFDiscovered    []CFDiscoveredDomain `json:"cf_discovered"`
-	CFExcluded      []string             `json:"cf_excluded"`
-	Hosts           []HostOptEntry       `json:"hosts"`
+	CFCandidateCIDR   []string             `json:"cf_candidate_cidrs"`
+	CFRanked          []CFOptRankedIP      `json:"cf_ranked"`
+	CFLastRunAt       string               `json:"cf_last_run_at,omitempty"`
+	CFScanLastAt      string               `json:"cf_scan_last_at,omitempty"`
+	CFDiscovered      []CFDiscoveredDomain `json:"cf_discovered"`
+	CFExcluded        []string             `json:"cf_excluded"`
+	Hosts             []HostOptEntry       `json:"hosts"`
 }
 
 func defaultDNSHostsOptState() DNSHostsOptState {
@@ -947,7 +947,9 @@ func syncCFDirectDomainsFile(st DNSHostsOptState) (bool, error) {
 			return false, err
 		}
 	}
-	_ = syncCFDirectToProxyCustom(activeDomains, managedDomains)
+	if err := syncCFDirectToProxyCustom(activeDomains, managedDomains); err != nil {
+		return mosdnsChanged, err
+	}
 	return mosdnsChanged, nil
 }
 

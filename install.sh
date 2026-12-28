@@ -317,6 +317,11 @@ for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_
 done
 if [[ ! -f /etc/mihomo/config.yaml ]]; then
   curl -fsSL -o /etc/mihomo/config.yaml "$(gh_url "${RAW_BASE}/docker/mihomo-default.yaml")"
+  if ! grep -q '^secret:' /etc/mihomo/config.yaml; then
+    SECRET="$(openssl rand -hex 32 2>/dev/null || (head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'))"
+    printf '\nsecret: "%s"\n' "$SECRET" >> /etc/mihomo/config.yaml
+  fi
+  sed -i 's/^allow-lan:.*/allow-lan: false/' /etc/mihomo/config.yaml
   chmod 0600 /etc/mihomo/config.yaml
 fi
 

@@ -11,8 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -220,7 +220,7 @@ func loadCNRouteLists() (suffixes, exact []string) {
 	return parseCNRouteLists(string(b))
 }
 
-func parseProviderProxies(cfgDir string, providerNames []string) (map[string][]map[string]any, []map[string]any) {
+func parseProviderProxies(cfgDir string, providerNames []string) (map[string][]map[string]any, []map[string]any, error) {
 	byProv := map[string][]map[string]any{}
 	var all []map[string]any
 	seen := map[string]bool{}
@@ -228,28 +228,38 @@ func parseProviderProxies(cfgDir string, providerNames []string) (map[string][]m
 		fp := filepath.Join(cfgDir, "providers", pname+".yaml")
 		b, err := os.ReadFile(fp)
 		if err != nil {
-			continue
+			return nil, nil, fmt.Errorf("读取 provider %s 缓存失败: %w", pname, err)
 		}
 		var list []map[string]any
-		for _, raw := range strings.Split(string(b), "\n") {
+		for lineNo, raw := range strings.Split(string(b), "\n") {
 			t := strings.TrimSpace(raw)
+			if t == "" || strings.HasPrefix(t, "#") || t == "proxies:" {
+				continue
+			}
 			if !strings.HasPrefix(t, "- {") {
+				if strings.HasPrefix(t, "- ") || t == "-" {
+					return nil, nil, fmt.Errorf("provider %s 第 %d 行使用块式 YAML 节点，当前 sing-box 编译器无法安全解析；已拒绝切换", pname, lineNo+1)
+				}
 				continue
 			}
 			jsonPart := strings.TrimSpace(strings.TrimPrefix(t, "-"))
 			var m map[string]any
-			if json.Unmarshal([]byte(jsonPart), &m) == nil {
-				list = append(list, m)
-				name, _ := m["name"].(string)
-				if name != "" && !seen[name] {
-					seen[name] = true
-					all = append(all, m)
-				}
+			if err := json.Unmarshal([]byte(jsonPart), &m); err != nil {
+				return nil, nil, fmt.Errorf("provider %s 第 %d 行节点格式无效: %w", pname, lineNo+1, err)
 			}
+			list = append(list, m)
+			name, _ := m["name"].(string)
+			if name != "" && !seen[name] {
+				seen[name] = true
+				all = append(all, m)
+			}
+		}
+		if len(list) == 0 {
+			return nil, nil, fmt.Errorf("provider %s 没有可解析的节点；已拒绝切换以失败关闭", pname)
 		}
 		byProv[pname] = list
 	}
-	return byProv, all
+	return byProv, all, nil
 }
 
 func strVal(m map[string]any, keys ...string) string {
@@ -561,7 +571,11 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 	for k := range urls {
 		provNames = append(provNames, k)
 	}
-	byProv, allRaw := parseProviderProxies(cfgDir, provNames)
+	byProv, allRaw, err := parseProviderProxies(cfgDir, provNames)
+	if err != nil {
+		rep.Error = err.Error()
+		return nil, rep, err
+	}
 	rep.TotalNodes = len(allRaw)
 
 	// Convert leaf nodes
@@ -578,6 +592,11 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 		outbounds = append(outbounds, sb)
 	}
 	rep.Converted = len(validNodeTags)
+	if len(rep.SkippedNodes) > 0 {
+		err := fmt.Errorf("有 %d 个节点无法转换为 sing-box，拒绝带着静默丢节点继续切换: %s", len(rep.SkippedNodes), strings.Join(rep.SkippedNodes, "; "))
+		rep.Error = err.Error()
+		return nil, rep, err
+	}
 
 	// Add DIRECT outbound
 	outbounds = append(outbounds, map[string]any{"type": "direct", "tag": "DIRECT"})
@@ -648,7 +667,9 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 			members = append(append(p1, p2...), p3...)
 		}
 		if len(members) == 0 {
-			members = []string{"DIRECT"}
+			err := fmt.Errorf("代理组 %q 没有可用节点，拒绝回落到 DIRECT", g.Name)
+			rep.Error = err.Error()
+			return nil, rep, err
 		}
 		groupOutbounds = append(groupOutbounds, map[string]any{
 			"type":      "selector",
@@ -880,7 +901,9 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 		if groupNames["🚀 默认代理"] {
 			finalTag = "🚀 默认代理"
 		} else {
-			finalTag = "DIRECT"
+			err := fmt.Errorf("未找到可用的默认代理组（%q 或 %q），拒绝将未匹配流量回落到 DIRECT", "🐟 漏网之鱼", "🚀 默认代理")
+			rep.Error = err.Error()
+			return nil, rep, err
 		}
 	}
 

@@ -29,6 +29,12 @@ fi
 
 if [[ ! -f /etc/mihomo/config.yaml ]]; then
   cp -p /opt/mam-defaults/mihomo-config.yaml /etc/mihomo/config.yaml
+  if ! grep -q '^secret:' /etc/mihomo/config.yaml; then
+    SECRET="$(openssl rand -hex 32 2>/dev/null || (head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'))"
+    printf '\nsecret: "%s"\n' "$SECRET" >> /etc/mihomo/config.yaml
+  fi
+  sed -i 's/^allow-lan:.*/allow-lan: false/' /etc/mihomo/config.yaml
+  chmod 0600 /etc/mihomo/config.yaml
 fi
 
 # 首次无 MosDNS 配置时自动生成标准 Fake-IP 配置

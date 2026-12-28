@@ -51,51 +51,51 @@ const (
 var externalAccessMu sync.RWMutex
 
 type DDNSTask struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Enabled     bool     `json:"enabled"`
-	Provider    string   `json:"provider"`     // "cloudflare" | "dnspod" | "webhook"
-	Domain      string   `json:"domain"`       // e.g. home.example.com
-	ZoneID      string   `json:"zone_id"`      // Cloudflare Zone ID (可选，空则自动按域名查找)
-	Token       string   `json:"token"`        // API Token / ID,Token / Webhook URL (GET 时掩码)
-	IPStack     string   `json:"ip_stack"`     // "ipv4" | "ipv6"
-	LastIP      string   `json:"last_ip"`
-	LastSyncAt  string   `json:"last_sync_at"`
-	LastStatus  string   `json:"last_status"`
-	History     []string `json:"history,omitempty"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Enabled    bool     `json:"enabled"`
+	Provider   string   `json:"provider"` // "cloudflare" | "dnspod" | "webhook"
+	Domain     string   `json:"domain"`   // e.g. home.example.com
+	ZoneID     string   `json:"zone_id"`  // Cloudflare Zone ID (可选，空则自动按域名查找)
+	Token      string   `json:"token"`    // API Token / ID,Token / Webhook URL (GET 时掩码)
+	IPStack    string   `json:"ip_stack"` // "ipv4" | "ipv6"
+	LastIP     string   `json:"last_ip"`
+	LastSyncAt string   `json:"last_sync_at"`
+	LastStatus string   `json:"last_status"`
+	History    []string `json:"history,omitempty"`
 }
 
 type ManagedCertificate struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Source      string   `json:"source"` // "imported" | "selfsigned" | "acme"
-	Domains     []string `json:"domains"`
-	Issuer      string   `json:"issuer"`
-	NotAfter    string   `json:"not_after"`
-	DaysLeft    int      `json:"days_left"`
-	CertFile    string   `json:"cert_file"`
-	KeyFile     string   `json:"key_file"`
-	CFToken     string   `json:"cf_token,omitempty"`
-	AutoRenew   bool     `json:"auto_renew"`
-	CreatedAt   string   `json:"created_at"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Source    string   `json:"source"` // "imported" | "selfsigned" | "acme"
+	Domains   []string `json:"domains"`
+	Issuer    string   `json:"issuer"`
+	NotAfter  string   `json:"not_after"`
+	DaysLeft  int      `json:"days_left"`
+	CertFile  string   `json:"cert_file"`
+	KeyFile   string   `json:"key_file"`
+	CFToken   string   `json:"cf_token,omitempty"`
+	AutoRenew bool     `json:"auto_renew"`
+	CreatedAt string   `json:"created_at"`
 }
 
 type ReverseProxyListenerCfg struct {
 	Enabled      bool `json:"enabled"`
-	HTTPPort     int  `json:"http_port"`      // 默认 8080 (0 关闭)
-	HTTPSPort    int  `json:"https_port"`     // 默认 8443 (0 关闭)
-	RedirectHTTP bool `json:"redirect_http"`  // HTTP 自动 301 跳转 HTTPS
+	HTTPPort     int  `json:"http_port"`     // 默认 8080 (0 关闭)
+	HTTPSPort    int  `json:"https_port"`    // 默认 8443 (0 关闭)
+	RedirectHTTP bool `json:"redirect_http"` // HTTP 自动 301 跳转 HTTPS
 }
 
 type ReverseProxyRule struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
 	Enabled        bool     `json:"enabled"`
-	Domain         string   `json:"domain"`          // e.g. nas.example.com 或 *.example.com
-	PathPrefix     string   `json:"path_prefix"`     // 默认 "/"
-	TargetURL      string   `json:"target_url"`      // e.g. http://192.168.1.10:8006
+	Domain         string   `json:"domain"`      // e.g. nas.example.com 或 *.example.com
+	PathPrefix     string   `json:"path_prefix"` // 默认 "/"
+	TargetURL      string   `json:"target_url"`  // e.g. http://192.168.1.10:8006
 	SkipBackendTLS bool     `json:"skip_backend_tls"`
-	AllowedCIDRs   []string `json:"allowed_cidrs"`   // 空代表允许全部，可填 ["192.168.0.0/16", "10.0.0.0/8"]
+	AllowedCIDRs   []string `json:"allowed_cidrs"` // 空代表允许全部，可填 ["192.168.0.0/16", "10.0.0.0/8"]
 }
 
 type PortForwardRule struct {
@@ -398,13 +398,17 @@ func runAllDDNSTasks(force bool) []DDNSTask {
 		case "webhook":
 			u := strings.ReplaceAll(strings.TrimSpace(tk.Token), "{ip}", url.QueryEscape(ip))
 			u = strings.ReplaceAll(u, "{domain}", url.QueryEscape(tk.Domain))
-			resp, herr := (&http.Client{Timeout: 8 * time.Second}).Get(u)
-			if herr != nil {
-				uerr = herr
+			if verr := validateSTUNWebhookURL(u); verr != nil {
+				uerr = verr
 			} else {
-				_ = resp.Body.Close()
-				if resp.StatusCode >= 400 {
-					uerr = fmt.Errorf("Webhook HTTP %d", resp.StatusCode)
+				resp, herr := newAdapterHTTPClient(false, 8*time.Second).Get(u)
+				if herr != nil {
+					uerr = herr
+				} else {
+					_ = resp.Body.Close()
+					if resp.StatusCode >= 400 {
+						uerr = fmt.Errorf("Webhook HTTP %d", resp.StatusCode)
+					}
 				}
 			}
 		default:
@@ -553,11 +557,11 @@ func storeCertificateMaterial(id, name, source string, certPEM, keyPEM []byte, c
 // --- 3. Multi-Domain SNI & Path Reverse Proxy Runtime ---
 
 var (
-	revProxySrvMu    sync.Mutex
-	revHTTPServer    *http.Server
-	revHTTPSServer   *http.Server
-	revCertCacheMu   sync.RWMutex
-	revLoadedCerts   []struct {
+	revProxySrvMu  sync.Mutex
+	revHTTPServer  *http.Server
+	revHTTPSServer *http.Server
+	revCertCacheMu sync.RWMutex
+	revLoadedCerts []struct {
 		domains []string
 		pair    tls.Certificate
 	}
@@ -989,7 +993,7 @@ func startPortForwardRunner(rl PortForwardRule) *portForwardRunner {
 								smu.Unlock()
 								continue
 							}
-							 bConn, derr := net.DialUDP("udp", nil, raddr)
+							bConn, derr := net.DialUDP("udp", nil, raddr)
 							if derr != nil {
 								smu.Unlock()
 								continue

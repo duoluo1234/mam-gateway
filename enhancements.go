@@ -23,10 +23,10 @@ import (
 )
 
 const (
-	mamStateRoot         = "/etc/mam"
-	ldmSnapshotDir       = "/var/lib/ldm/snapshots"
-	ldmSnapshotAutoFile  = "/etc/mam/snapshot-auto.json"
-	ldmROSCfgPath        = "/etc/mam/ros.json"
+	mamStateRoot        = "/etc/mam"
+	ldmSnapshotDir      = "/var/lib/ldm/snapshots"
+	ldmSnapshotAutoFile = "/etc/mam/snapshot-auto.json"
+	ldmROSCfgPath       = "/etc/mam/ros.json"
 )
 
 type SnapshotAutoConfig struct {
@@ -1307,6 +1307,11 @@ func shouldSkipBackupFile(fullPath, name string) bool {
 	}
 	// Never overwrite panel login credentials or bootstrap token on cross-host restore
 	if fullPath == "/etc/mam/auth.json" || fullPath == "/etc/mam/.bootstrap-token" || name == ".bootstrap-token" {
+		return true
+	}
+	// MCP is a long-lived bearer credential. Keep it out of exported backups;
+	// restoring a profile generates a fresh token instead of reviving an old one.
+	if fullPath == "/etc/mihomo/mcp-state.json" {
 		return true
 	}
 	// Skip large transient cache dumps

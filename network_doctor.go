@@ -36,18 +36,18 @@ type DoctorCheckItem struct {
 }
 
 type DoctorReport struct {
-	OK          bool              `json:"ok"`
-	CheckedAt   string            `json:"checked_at"`
-	Score       int               `json:"score"`
-	Grade       string            `json:"grade"`
-	OKCount     int               `json:"ok_count"`
-	WarnCount   int               `json:"warn_count"`
-	ErrorCount  int               `json:"error_count"`
-	FixableCnt  int               `json:"fixable_count"`
-	ActiveCore  string            `json:"active_core"`
-	PhysIface   string            `json:"phys_iface"`
-	Items       []DoctorCheckItem `json:"items"`
-	DurationMs  int64             `json:"duration_ms"`
+	OK         bool              `json:"ok"`
+	CheckedAt  string            `json:"checked_at"`
+	Score      int               `json:"score"`
+	Grade      string            `json:"grade"`
+	OKCount    int               `json:"ok_count"`
+	WarnCount  int               `json:"warn_count"`
+	ErrorCount int               `json:"error_count"`
+	FixableCnt int               `json:"fixable_count"`
+	ActiveCore string            `json:"active_core"`
+	PhysIface  string            `json:"phys_iface"`
+	Items      []DoctorCheckItem `json:"items"`
+	DurationMs int64             `json:"duration_ms"`
 }
 
 type TraceStep struct {
@@ -66,7 +66,7 @@ type TrafficTraceResult struct {
 	Target     string      `json:"target"`
 	ClientIP   string      `json:"client_ip,omitempty"`
 	TracedAt   string      `json:"traced_at"`
-	Verdict    string      `json:"verdict"`     // "ok" | "blocked" | "warn" | "error"
+	Verdict    string      `json:"verdict"` // "ok" | "blocked" | "warn" | "error"
 	VerdictMsg string      `json:"verdict_msg"`
 	Rule       string      `json:"rule,omitempty"`
 	Chain      []string    `json:"chain,omitempty"`
@@ -685,13 +685,24 @@ func sanitizeTraceTarget(raw string) (host string, err error) {
 	if s == "" || len(s) > 253 {
 		return "", fmt.Errorf("请输入有效的域名或 IP 地址")
 	}
-	if net.ParseIP(s) != nil {
-		return s, nil
+	if ip := net.ParseIP(s); ip != nil {
+		if !isAllowedHostsProbeIP(ip) {
+			return "", fmt.Errorf("仅允许追踪公网目标，已拒绝私网、回环或保留地址 %s", ip.String())
+		}
+		return ip.String(), nil
 	}
 	if !isSafeHostsDomain(s) {
 		return "", fmt.Errorf("目标包含非法字符")
 	}
 	return s, nil
+}
+
+// traceTargetURL brackets IPv6 literals so net/http can parse the URL.
+func traceTargetURL(host string) string {
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		return "https://[" + host + "]/"
+	}
+	return "https://" + host + "/"
 }
 
 func resolveProxyChainFromMap(proxies map[string]struct {
@@ -823,6 +834,18 @@ func runTrafficTrace(rawTarget, rawClientIP string) (TrafficTraceResult, error) 
 	}
 	res.Steps = append(res.Steps, step2)
 
+	// Refuse real-IP answers that point at the gateway's own loopback or at
+	// RFC1918/link-local services. Fake-IP answers are resolved by the proxy
+	// core and are handled there; real answers must stay on public addresses.
+	if !isIPTarget && !hasFake {
+		for _, resolved := range res.ResolvedIP {
+			ip := net.ParseIP(resolved)
+			if ip == nil || !isAllowedHostsProbeIP(ip) {
+				return TrafficTraceResult{}, fmt.Errorf("目标 %s 解析到非公网地址 %s，已拒绝追踪", host, resolved)
+			}
+		}
+	}
+
 	// In Fake-IP mode, a non-Fake-IP real address returned by MosDNS means domestic/direct bypass
 	mosMode := loadMosDNSConfig().Mode
 	mosdnsDirectBypass := !isIPTarget && (mosMode == "" || mosMode == "fakeip") && len(res.ResolvedIP) > 0 && !hasFake && !hasZero
@@ -905,9 +928,15 @@ func runTrafficTrace(rawTarget, rawClientIP string) (TrafficTraceResult, error) 
 		tConn := time.Now()
 		useProxy := !mosdnsDirectBypass && !(len(res.Chain) > 0 && strings.EqualFold(res.Chain[len(res.Chain)-1], "DIRECT"))
 		cli := newStackHTTPClient("tcp", useProxy, 5*time.Second)
-		req, _ := http.NewRequest(http.MethodHead, "https://"+host+"/", nil)
-		req.Header.Set("User-Agent", "mam-trace/1.4")
-		resp, cErr := cli.Do(req)
+		var resp *http.Response
+		var cErr error
+		req, reqErr := http.NewRequest(http.MethodHead, traceTargetURL(host), nil)
+		if reqErr != nil {
+			cErr = fmt.Errorf("构造探测请求失败: %w", reqErr)
+		} else {
+			req.Header.Set("User-Agent", "mam-trace/1.4")
+			resp, cErr = cli.Do(req)
+		}
 		connMs := time.Since(tConn).Milliseconds()
 		step5.LatencyMs = connMs
 		viaLabel := "代理链路"
