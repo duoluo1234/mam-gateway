@@ -900,6 +900,7 @@ html[data-wis-perf-lite="1"] .wis-mbar {
 .wis-inp, .wis-in, .wis-sel {
   box-sizing: border-box;
   height: 32px;
+  max-height: 32px;
   padding: 0 10px;
   line-height: 30px;
   border-radius: var(--w-r-ctl);
@@ -913,6 +914,7 @@ html[data-wis-perf-lite="1"] .wis-mbar {
 }
 textarea.wis-inp, textarea.wis-in {
   height: auto;
+  max-height: none;
   min-height: 84px;
   padding: 8px 11px;
   line-height: 1.5;
