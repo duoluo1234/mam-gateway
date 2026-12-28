@@ -34,7 +34,7 @@ func TestRouterIntegrationScriptGenerators(t *testing.T) {
 	for _, tp := range []string{"routeros", "openwrt", "ikuai", "opnsense"} {
 		cfg := RouterAdapterConfig{
 			Type:          tp,
-			GatewayIP:     "192.168.0.251",
+			GatewayIP:     "192.168.0.250",
 			SplitMode:     "fasttrack_minimal",
 			ExtraCIDRApps: []string{"telegram"},
 			SetDHCPDNS:    true,

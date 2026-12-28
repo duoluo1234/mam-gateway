@@ -95,7 +95,7 @@ type STUNTunnelRule struct {
 	Enabled      bool   `json:"enabled"`
 	Protocol     string `json:"protocol"`      // "tcp" | "udp"
 	ListenPort   int    `json:"listen_port"`   // Local source port shared by listener & STUN keepalive
-	TargetAddr   string `json:"target_addr"`   // e.g. 127.0.0.1:55556 or 192.168.0.211:8006
+	TargetAddr   string `json:"target_addr"`   // e.g. 127.0.0.1:55556 or 192.168.1.10:8006
 	STUNServer   string `json:"stun_server"`   // Optional; defaults to stun.miwifi.com:3478
 	KeepAliveSec int    `json:"keepalive_sec"` // Default 25s
 	WebhookURL   string `json:"webhook_url"`   // Optional; notified when public IP:Port changes

@@ -8,7 +8,7 @@ func TestStripHostPortIPv4AndIPv6(t *testing.T) {
 		"NAS.EXAMPLE.COM":             "nas.example.com",
 		"[2408:820c::1]:11111":        "2408:820c::1",
 		"[2408:820c::1]":              "2408:820c::1",
-		"192.168.0.251:8443":          "192.168.0.251",
+		"192.168.0.250:8443":          "192.168.0.250",
 	}
 	for in, want := range cases {
 		if got := stripHostPort(in); got != want {

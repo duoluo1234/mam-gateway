@@ -9737,7 +9737,7 @@
             (cfTun.has_api_token ? (
               '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;padding:8px 10px;border-radius:10px;background:rgba(15,23,42,.35);border:1px solid rgba(249,115,22,.22)">' +
                 '<input id="cft-r-host" class="wis-inp wis-mono" placeholder="公网域名 (如 nas.example.com)" style="width:220px">' +
-                '<input id="cft-r-svc" class="wis-inp wis-mono" placeholder="内网服务 (如 http://192.168.0.211:80)" style="flex:1;min-width:220px">' +
+                '<input id="cft-r-svc" class="wis-inp wis-mono" placeholder="内网服务 (如 http://192.168.1.10:80)" style="flex:1;min-width:220px">' +
                 '<label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer"><input type="checkbox" id="cft-r-notls"> 忽略后端自签</label>' +
                 '<button type="button" class="wis-btn sm pri" id="cft-r-add">+ 添加域名路由</button>' +
               '</div>'
@@ -9778,7 +9778,7 @@
           extGuideBox('使用说明与 Token / 权限获取指南（Cloudflare Tunnel）', [
             '<b>1. 获取 Tunnel Token（必填 · 用于连线）：</b>登录 <b>Cloudflare Zero Trust</b>（<code>one.dash.cloudflare.com</code>）→ 左侧 <b>Networks（网络）→ Connectors（连接器）/ Tunnels（隧道）→ Create a tunnel → 选择 Cloudflared</b> → 命名创建后，在页面安装命令 <code>cloudflared tunnel run --token eyJ...</code> 中仅复制 <code>eyJ...</code> 整段粘贴到上方输入框，勾选启用并「保存并应用」。',
             '<b>2. 获取 Cloudflare API Token（可选 · 开启面板内直接增删公网域名）：</b>登录 <code>dash.cloudflare.com</code> → 右上角头像 → <b>My Profile → API Tokens → Create Token → Create Custom Token（创建自定义令牌）</b>，添加以下最小权限：<br>• <code>Account</code> → <b>Cloudflare Tunnel</b> → <b>Edit</b>（读写隧道路由）<br>• <code>Zone</code> → <b>DNS</b> → <b>Edit</b>（自动创建/清理代理 CNAME）<br>• <code>Zone</code> → <b>Zone</b> → <b>Read</b>（自动匹配根域名 Zone）<br>Account Resources 选当前账号、Zone Resources 选目标域名 → 创建后粘贴到 <b>🔑 CF API Token</b> 并保存，即可直接在面板增删公网域名。',
-            '<b>3. 网页端配置路由（不填 API Token 时）：</b>在 Zero Trust 隧道详情页进入 <b>已发布的应用程序路由（Published application routes）</b>（旧版称 Public Hostname，注意不是「私有主机名」）→ 添加子域与内网 URL（如 <code>http://192.168.0.211:80</code>），保存后回本页点「🔄 刷新域名」即可显示。',
+            '<b>3. 网页端配置路由（不填 API Token 时）：</b>在 Zero Trust 隧道详情页进入 <b>已发布的应用程序路由（Published application routes）</b>（旧版称 Public Hostname，注意不是「私有主机名」）→ 添加子域与内网 URL（如 <code>http://192.168.1.10:80</code>），保存后回本页点「🔄 刷新域名」即可显示。',
             '<b>4. 旁路由直连机制：</b>本机自动探测物理网卡 IPv4 并传入 <code>--edge-bind-address</code> 绕过 Mihomo / sing-box 透明代理直连 Cloudflare 边缘，无需改主路由防火墙或开放任何公网端口。'
           ]) +
           '</div>' +

@@ -101,7 +101,7 @@ var presetAppCIDRGroups = map[string]struct {
 func defaultRouterAdapterConfig() RouterAdapterConfig {
 	gw := detectPrimaryIPv4()
 	if gw == "" {
-		gw = "192.168.0.251"
+		gw = "192.168.0.250"
 	}
 	return RouterAdapterConfig{
 		Type:           "routeros",
@@ -910,7 +910,7 @@ func validateRouterBaseURL(raw string) error {
 func generateRouterIntegrationScript(cfg RouterAdapterConfig) (title string, script string) {
 	gw := strings.TrimSpace(cfg.GatewayIP)
 	if net.ParseIP(gw) == nil {
-		gw = "192.168.0.251"
+		gw = "192.168.0.250"
 	}
 	gwV6 := detectPrimaryIPv6ULA()
 	lanIf := strings.TrimSpace(cfg.LANInterface)
