@@ -5240,12 +5240,12 @@
             '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">MTU（默认 1420）</div><input class="wis-inp wis-mono" id="wg-mtu" type="number" style="width:100%;box-sizing:border-box" value="' + esc(cfg.mtu || 1420) + '" /></div>' +
           '</div>' +
           '<div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:10px;margin-bottom:12px">' +
-            '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">公网 DDNS 域名或公网 IP</div><input class="wis-inp wis-mono" id="wg-ep" style="width:100%;box-sizing:border-box" value="' + esc(cfg.endpoint || '') + '" placeholder="例如：home.yourdomain.com" /></div>' +
+            '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">公网 DDNS 域名或公网 IP</div><div style="display:flex;gap:6px;align-items:center"><input class="wis-inp wis-mono" id="wg-ep" style="flex:1;min-width:0;box-sizing:border-box" value="' + esc(cfg.endpoint || '') + '" placeholder="例如：home.yourdomain.com" /><select class="wis-sel" id="wg-ep-ddns" style="display:none;width:130px;flex:0 0 auto"></select></div></div>' +
             '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">外网映射 UDP 端口</div><input class="wis-inp wis-mono" id="wg-extport" type="number" style="width:100%;box-sizing:border-box" value="' + esc(extPort) + '" /></div>' +
             '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">家里内网网段</div><input class="wis-inp wis-mono" id="wg-homecidr" style="width:100%;box-sizing:border-box" value="' + esc(cfg.home_cidr || '192.168.0.0/24') + '" /></div>' +
           '</div>' +
           '<div class="wis-row" style="justify-content:space-between">' +
-            '<span class="wis-muted wis-mono" style="font-size:11.5px">服务端公钥：' + esc(cfg.public_key || '-') + ' · 出口网卡：' + esc(d.primary_iface || 'eth0') + '</span>' +
+            '<span class="wis-muted wis-mono" style="font-size:11.5px">出口网卡：' + esc(d.primary_iface || 'eth0') + '</span>' +
             '<div class="wis-row">' +
               '<button type="button" class="wis-btn sm" id="wg-refresh">刷新状态</button>' +
               '<button type="button" class="wis-btn sm pri" id="wg-save">保存并应用</button>' +
@@ -5372,6 +5372,8 @@
         } catch (e) { toast('移除失败：' + e.message, true); }
       };
 
+      attachDDNSPicker('wg-ep', 'wg-ep-ddns');
+
       async function saveWGConfig(overrideEnabled) {
         var en = overrideEnabled !== undefined ? overrideEnabled : document.getElementById('wg-enable').checked;
         var payload = {
@@ -5437,13 +5439,49 @@
     } catch (e) { root.innerHTML = '<div class="wis-card">加载 WireGuard 失败：' + esc(e.message) + '</div>'; }
   }
 
+  async function attachDDNSPicker(inputId, selectId) {
+    var inp = document.getElementById(inputId);
+    var sel = document.getElementById(selectId);
+    if (!inp || !sel) return;
+    try {
+      var st = await api('/external/state');
+      var list = (st && st.state && Array.isArray(st.state.ddns)) ? st.state.ddns : [];
+      var seen = {};
+      var items = [];
+      list.forEach(function (d) {
+        var dom = (d && d.domain || '').trim();
+        if (!dom || seen[dom]) return;
+        seen[dom] = true;
+        items.push({ domain: dom, enabled: !!d.enabled, stack: (d.ip_stack || 'ipv4').toUpperCase() });
+      });
+      if (!items.length) return;
+      items.sort(function (a, b) { return (b.enabled ? 1 : 0) - (a.enabled ? 1 : 0); });
+      sel.innerHTML = '<option value="">🔗 联动 DDNS</option>' + items.map(function (it) {
+        return '<option value="' + esc(it.domain) + '">' + esc(it.domain) + ' (' + esc(it.stack) + ')</option>';
+      }).join('');
+      sel.style.display = '';
+      if (!inp.value.trim()) {
+        inp.value = items[0].domain;
+        sel.value = items[0].domain;
+      } else if (seen[inp.value.trim()]) {
+        sel.value = inp.value.trim();
+      }
+      sel.onchange = function () {
+        if (sel.value) {
+          inp.value = sel.value;
+          inp.dispatchEvent(new Event('input'));
+        }
+      };
+    } catch (_) {}
+  }
+
   function openWGExportModal(peer, cfg, gwIP) {
     var extPort = cfg.ext_port || cfg.port || 51820;
     var body =
       '<div style="display:flex;flex-direction:column;gap:12px">' +
         '<div class="wis-tile" id="wge-tip" style="border-color:color-mix(in srgb,var(--w-accent) 45%,var(--w-line));font-size:12.5px"></div>' +
         '<div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">' +
-          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">公网 DDNS 域名或公网 IP</div><input class="wis-inp wis-mono" id="wge-ep" style="width:100%;box-sizing:border-box" value="' + esc(cfg.endpoint || '') + '" placeholder="home.yourdomain.com" /></div>' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">公网 DDNS 域名或公网 IP</div><div style="display:flex;gap:6px;align-items:center"><input class="wis-inp wis-mono" id="wge-ep" style="flex:1;min-width:0;box-sizing:border-box" value="' + esc(cfg.endpoint || '') + '" placeholder="home.yourdomain.com" /><select class="wis-sel" id="wge-ep-ddns" style="display:none;width:130px;flex:0 0 auto"></select></div></div>' +
           '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">外网映射 UDP 端口</div><input class="wis-inp wis-mono" id="wge-port" type="number" style="width:100%;box-sizing:border-box" value="' + esc(extPort) + '" /></div>' +
         '</div>' +
         '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
@@ -5480,6 +5518,7 @@
     }
     refreshTip();
     document.getElementById('wge-port').oninput = refreshTip;
+    attachDDNSPicker('wge-ep', 'wge-ep-ddns');
 
     async function doExport() {
       var btn = document.getElementById('wge-gen');
@@ -6037,7 +6076,7 @@
       '<div style="display:flex;flex-direction:column;gap:12px">' +
         '<div class="wis-tile" id="ex-nat-tip" style="border-color:color-mix(in srgb,var(--w-accent) 45%,var(--w-line));font-size:12.5px;line-height:1.6"></div>' +
         '<div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">' +
-          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">公网 DDNS 域名或公网 IP</div><input class="wis-inp wis-mono" id="ex-host" style="width:100%;box-sizing:border-box" value="' + esc(memHost) + '" placeholder="例如：home.example.com 或公网 IP" /></div>' +
+          '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">公网 DDNS 域名或公网 IP</div><div style="display:flex;gap:6px;align-items:center"><input class="wis-inp wis-mono" id="ex-host" style="flex:1;min-width:0;box-sizing:border-box" value="' + esc(memHost) + '" placeholder="例如：home.example.com 或公网 IP" /><select class="wis-sel" id="ex-host-ddns" style="display:none;width:130px;flex:0 0 auto"></select></div></div>' +
           '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">外网映射端口</div><input class="wis-inp wis-mono" id="ex-port" type="number" style="width:100%;box-sizing:border-box" value="' + esc(item.port) + '" /></div>' +
         '</div>' +
         '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
@@ -6086,6 +6125,7 @@
       '</div>';
     openModal('导出回家客户端配置 · ' + item.name, body, '<button type="button" class="wis-btn" id="ex-done">关闭</button>');
     document.getElementById('ex-done').onclick = closeModal;
+    attachDDNSPicker('ex-host', 'ex-host-ddns');
 
     async function doExport() {
       var host = (document.getElementById('ex-host').value || '').trim();
