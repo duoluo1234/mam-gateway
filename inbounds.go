@@ -299,6 +299,8 @@ func replaceListenersSectionInConfig(cfgText string, st InboundsState) string {
 }
 
 func syncMosDNSSocksListenersToProxy() {
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	raw, err := os.ReadFile(*mihomoCfgPath)
 	if err != nil {
 		return
@@ -465,6 +467,8 @@ func validateInboundPortConflict(st InboundsState, skipID string, port int) erro
 }
 
 func applyInboundsAndSave(st InboundsState) error {
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	raw, err := os.ReadFile(*mihomoCfgPath)
 	if err != nil {
 		return err
@@ -1029,23 +1033,23 @@ func buildV2RayNGRoutingRuleset(homeCIDR, mode string) (compactJSON, prettyJSON 
 }
 
 type InboundConnRecord struct {
-	ID           string `json:"id"`
-	InboundID    string `json:"inbound_id"`
-	InboundName  string `json:"inbound_name"`
-	InboundPort  string `json:"inbound_port"`
-	InboundType  string `json:"inbound_type"`
-	InboundUser  string `json:"inbound_user,omitempty"`
-	SourceIP     string `json:"source_ip"`
-	SourcePort   string `json:"source_port"`
-	Target       string `json:"target"`
-	Network      string `json:"network"`
-	Outbound     string `json:"outbound"`
-	Rule         string `json:"rule,omitempty"`
-	Upload       int64  `json:"upload"`
-	Download     int64  `json:"download"`
-	Start        string `json:"start"`
-	LastSeen     int64  `json:"last_seen"`
-	Active       bool   `json:"active"`
+	ID          string `json:"id"`
+	InboundID   string `json:"inbound_id"`
+	InboundName string `json:"inbound_name"`
+	InboundPort string `json:"inbound_port"`
+	InboundType string `json:"inbound_type"`
+	InboundUser string `json:"inbound_user,omitempty"`
+	SourceIP    string `json:"source_ip"`
+	SourcePort  string `json:"source_port"`
+	Target      string `json:"target"`
+	Network     string `json:"network"`
+	Outbound    string `json:"outbound"`
+	Rule        string `json:"rule,omitempty"`
+	Upload      int64  `json:"upload"`
+	Download    int64  `json:"download"`
+	Start       string `json:"start"`
+	LastSeen    int64  `json:"last_seen"`
+	Active      bool   `json:"active"`
 }
 
 type inboundSummaryStat struct {
@@ -1290,8 +1294,8 @@ type ipISPCacheEntry struct {
 }
 
 var (
-	ipISPMu      sync.Mutex
-	ipISPCache   = map[string]ipISPCacheEntry{}
+	ipISPMu       sync.Mutex
+	ipISPCache    = map[string]ipISPCacheEntry{}
 	ipISPInFlight = map[string]bool{}
 )
 

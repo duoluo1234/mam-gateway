@@ -23,6 +23,8 @@ import (
 const (
 	mcpStateFile       = "/etc/mihomo/mcp-state.json"
 	mcpProtocolVersion = "2024-11-05"
+	defaultMCPTokenTTL = 720 // 30 days
+	maxMCPTokenTTL     = 8760
 )
 
 var (
@@ -31,9 +33,11 @@ var (
 )
 
 type MCPConfig struct {
-	Enabled    bool   `json:"enabled"`
-	AllowWrite bool   `json:"allow_write"`
-	Token      string `json:"token"`
+	Enabled       bool   `json:"enabled"`
+	AllowWrite    bool   `json:"allow_write"`
+	Token         string `json:"token"`
+	TokenIssuedAt int64  `json:"token_issued_at,omitempty"`
+	TokenTTLHours int    `json:"token_ttl_hours,omitempty"`
 }
 
 type mcpToolDef struct {
@@ -52,21 +56,53 @@ func generateMCPToken() (string, error) {
 	return "mam_" + hex.EncodeToString(b), nil
 }
 
+func normalizeMCPTokenTTL(hours int) int {
+	if hours <= 0 {
+		return defaultMCPTokenTTL
+	}
+	if hours > maxMCPTokenTTL {
+		return maxMCPTokenTTL
+	}
+	return hours
+}
+
+func mcpTokenExpiresAt(cfg MCPConfig) int64 {
+	return cfg.TokenIssuedAt + int64(normalizeMCPTokenTTL(cfg.TokenTTLHours))*3600
+}
+
 func loadMCPConfigLocked() MCPConfig {
 	cfg := MCPConfig{
-		Enabled:    true,
-		AllowWrite: false,
+		Enabled:       true,
+		AllowWrite:    false,
+		TokenTTLHours: defaultMCPTokenTTL,
 	}
 	if b, err := os.ReadFile(mcpStateFile); err == nil {
 		_ = json.Unmarshal(b, &cfg)
 	}
-	if strings.TrimSpace(cfg.Token) == "" {
+	cfg.TokenTTLHours = normalizeMCPTokenTTL(cfg.TokenTTLHours)
+	now := time.Now().Unix()
+	changed := false
+	rotate := func() {
 		tok, err := generateMCPToken()
 		if err != nil {
 			cfg.Enabled = false
-			return cfg
+			return
 		}
 		cfg.Token = tok
+		cfg.TokenIssuedAt = now
+		changed = true
+	}
+	if strings.TrimSpace(cfg.Token) == "" {
+		rotate()
+	}
+	if cfg.TokenIssuedAt <= 0 {
+		cfg.TokenIssuedAt = now
+		changed = true
+	}
+	if now >= mcpTokenExpiresAt(cfg) {
+		rotate()
+	}
+	if changed && cfg.Token != "" {
 		_ = saveMCPConfigLocked(cfg)
 	}
 	return cfg
@@ -242,13 +278,16 @@ func handleMCPConfigAPI(w http.ResponseWriter, r *http.Request) {
 			masked = false
 		}
 		writeJSON(w, 200, map[string]any{
-			"ok":           true,
-			"enabled":      cfg.Enabled,
-			"allow_write":  cfg.AllowWrite,
-			"token":        tokenOut,
-			"token_masked": masked,
-			"endpoint":     "/mcp",
-			"tools":        toolsInfo,
+			"ok":               true,
+			"enabled":          cfg.Enabled,
+			"allow_write":      cfg.AllowWrite,
+			"token":            tokenOut,
+			"token_masked":     masked,
+			"token_issued_at":  cfg.TokenIssuedAt,
+			"token_expires_at": mcpTokenExpiresAt(cfg),
+			"token_ttl_hours":  cfg.TokenTTLHours,
+			"endpoint":         "/mcp",
+			"tools":            toolsInfo,
 		})
 		return
 	}
@@ -258,9 +297,10 @@ func handleMCPConfigAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Enabled    *bool `json:"enabled"`
-		AllowWrite *bool `json:"allow_write"`
-		Rotate     bool  `json:"rotate_token"`
+		Enabled       *bool `json:"enabled"`
+		AllowWrite    *bool `json:"allow_write"`
+		Rotate        bool  `json:"rotate_token"`
+		TokenTTLHours *int  `json:"token_ttl_hours"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		mcpMu.Unlock()
@@ -273,6 +313,13 @@ func handleMCPConfigAPI(w http.ResponseWriter, r *http.Request) {
 	if req.AllowWrite != nil {
 		cfg.AllowWrite = *req.AllowWrite
 	}
+	if req.TokenTTLHours != nil {
+		ttl := normalizeMCPTokenTTL(*req.TokenTTLHours)
+		if ttl != cfg.TokenTTLHours {
+			cfg.TokenTTLHours = ttl
+			cfg.TokenIssuedAt = time.Now().Unix()
+		}
+	}
 	if req.Rotate {
 		tok, terr := generateMCPToken()
 		if terr != nil {
@@ -281,6 +328,7 @@ func handleMCPConfigAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cfg.Token = tok
+		cfg.TokenIssuedAt = time.Now().Unix()
 	}
 	err := saveMCPConfigLocked(cfg)
 	mcpMu.Unlock()
@@ -289,10 +337,13 @@ func handleMCPConfigAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"ok":          true,
-		"enabled":     cfg.Enabled,
-		"allow_write": cfg.AllowWrite,
-		"token":       cfg.Token,
+		"ok":               true,
+		"enabled":          cfg.Enabled,
+		"allow_write":      cfg.AllowWrite,
+		"token":            cfg.Token,
+		"token_issued_at":  cfg.TokenIssuedAt,
+		"token_expires_at": mcpTokenExpiresAt(cfg),
+		"token_ttl_hours":  cfg.TokenTTLHours,
 	})
 }
 
@@ -632,16 +683,16 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 				totalActive += snap.ActiveConns
 			}
 			items = append(items, map[string]any{
-				"id":           it.ID,
-				"name":         it.Name,
-				"source_node":  it.SourceNode,
-				"group":        it.Group,
-				"target":       fmt.Sprintf("%s:%d", it.TargetHost, it.TargetPort),
-				"local_port":   it.LocalPort,
-				"race_count":   it.RaceCount,
-				"fast_ms":      it.FastMs,
-				"enabled":      it.Enabled,
-				"stats":        snap,
+				"id":          it.ID,
+				"name":        it.Name,
+				"source_node": it.SourceNode,
+				"group":       it.Group,
+				"target":      fmt.Sprintf("%s:%d", it.TargetHost, it.TargetPort),
+				"local_port":  it.LocalPort,
+				"race_count":  it.RaceCount,
+				"fast_ms":     it.FastMs,
+				"enabled":     it.Enabled,
+				"stats":       snap,
 			})
 		}
 		ecmpMu.Unlock()
@@ -756,15 +807,7 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 		} else {
 			policies[ip] = target
 		}
-		rawCfg, err := os.ReadFile(*mihomoCfgPath)
-		if err != nil {
-			return map[string]any{"error": err.Error()}, true
-		}
-		newCfg, err := applyClientPoliciesToYAML(string(rawCfg), policies)
-		if err != nil {
-			return map[string]any{"error": err.Error()}, true
-		}
-		if err := applyConfigWithRollback(newCfg); err != nil {
+		if err := applyClientPoliciesToGateway(policies); err != nil {
 			return map[string]any{"error": err.Error()}, true
 		}
 		if err := saveClientPolicies(policies); err != nil {

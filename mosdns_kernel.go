@@ -537,6 +537,8 @@ func isProxyQUICBlockActiveInKernel() bool {
 // syncQUICBlockToProxyConfig keeps Mihomo/sing-box Real-IP QUIC (UDP/443 non-CN) REJECT rule in sync.
 // In Fake-IP mode, kernel iptables handles 198.18.0.0/15 UDP/443 with zero proxy reload.
 func syncQUICBlockToProxyConfig(enable bool, dnsMode string) error {
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	rawBytes, err := os.ReadFile(*mihomoCfgPath)
 	if err != nil {
 		return nil
@@ -567,6 +569,8 @@ func syncQUICBlockToProxyConfig(enable bool, dnsMode string) error {
 }
 
 func ensureMihomoOverrideDestination() {
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	rawBytes, err := os.ReadFile(*mihomoCfgPath)
 	if err != nil {
 		return

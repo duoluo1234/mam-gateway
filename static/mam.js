@@ -4942,6 +4942,7 @@
           '</div>' +
           '<div class="wis-muted" style="margin-bottom:10px">支持一键从 GitHub Releases 自动下载并热升级，或上传本地 <code>mam-panel</code> 二进制 / <code>mam-gateway-*.tar.gz</code> 发布包。更新期间全程不断网（不重启 MosDNS / 代理内核 / ECMP）。</div>' +
           '<div class="wis-row"><input class="wis-inp" id="pnl-url" style="flex:1" placeholder="粘贴 mam-panel 或 mam-gateway-*.tar.gz 下载直链 URL" value="' + esc(pk.download_url || '') + '" /><button type="button" class="wis-btn sm" id="pnl-up-url">下载并安全更新</button></div>' +
+          '<div class="wis-row" style="margin-top:10px"><input class="wis-inp" id="pnl-sha" style="flex:1" placeholder="非官方 GitHub Release 下载必填：64 位 SHA-256（官方 Release 自动校验 Ed25519 签名清单）" /></div>' +
           '<div class="wis-row" style="margin-top:10px"><input type="file" id="pnl-file" style="font-size:12.5px" /><button type="button" class="wis-btn sm pri" id="pnl-up-file">上传本地包并安全更新</button></div>' +
         '</div>' +
         '<div class="wis-card">' +
@@ -4990,10 +4991,11 @@
       if (bPnlUrl) bPnlUrl.onclick = async function () {
         var u = (document.getElementById('pnl-url').value || '').trim();
         if (!u) return toast('请填写面板下载直链 URL', true);
+        var sha = (document.getElementById('pnl-sha').value || '').trim();
         if (!confirm('确认从该地址下载并安全更新 m@m Panel？（失败将自动回退）')) return;
         bPnlUrl.disabled = true; bPnlUrl.textContent = '下载预检中…';
         try {
-          var r = await api('/panel/upgrade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: u }) });
+          var r = await api('/panel/upgrade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: u, sha256: sha }) });
           waitPanelReconnect(r.msg);
         } catch (e) { toast('更新已中止: ' + e.message, true); bPnlUrl.disabled = false; bPnlUrl.textContent = '下载并安全更新'; }
       };
@@ -6217,6 +6219,8 @@
         var d = await api('/mcp/config?reveal=1');
         var endpointUrl = location.origin + (d.endpoint || '/mcp');
         var token = d.token || '';
+        var ttlDays = Math.max(1, Math.min(365, Math.round(Number(d.token_ttl_hours || 720) / 24)));
+        var tokenExpires = d.token_expires_at ? new Date(Number(d.token_expires_at) * 1000).toLocaleString() : '-';
         var mcpJson = JSON.stringify({
           mcpServers: {
             'mam-gateway': {
@@ -6247,6 +6251,10 @@
                   '<div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">Bearer Token（已纳入截图脱敏保护）</div>' +
                   '<div class="wis-row" style="gap:6px"><input class="wis-inp wis-mono" data-priv="1" readonly value="' + esc(token) + '" style="flex:1"><button type="button" class="wis-btn sm" id="mcp-cp-tok">复制</button><button type="button" class="wis-btn sm danger" id="mcp-rot">轮换</button></div>' +
                 '</div>' +
+                '<div>' +
+                  '<div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">Token 有效期（天，1–365；到期自动轮换）</div>' +
+                  '<div class="wis-row" style="gap:8px"><input class="wis-inp" id="mcp-ttl" type="number" min="1" max="365" value="' + ttlDays + '" style="width:110px"><span class="wis-muted" style="font-size:11.5px">到期：' + esc(tokenExpires) + '</span></div>' +
+                '</div>' +
               '</div>' +
             '</div>' +
             '<div class="wis-s6 wis-tile" style="padding:14px;display:flex;flex-direction:column;gap:8px">' +
@@ -6276,7 +6284,8 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 enabled: document.getElementById('mcp-en').checked,
-                allow_write: document.getElementById('mcp-wr').checked
+                allow_write: document.getElementById('mcp-wr').checked,
+                token_ttl_hours: Math.max(1, Math.min(365, parseInt(document.getElementById('mcp-ttl').value, 10) || 30)) * 24
               })
             });
             toast('MCP 配置已保存生效', 'ok');
@@ -6285,6 +6294,7 @@
         };
         document.getElementById('mcp-en').onchange = saveToggle;
         document.getElementById('mcp-wr').onchange = saveToggle;
+        document.getElementById('mcp-ttl').onchange = saveToggle;
         document.getElementById('mcp-rot').onclick = async function () {
           if (!confirm('轮换 Token 后旧客户端需同步更新，确认轮换？')) return;
           await api('/mcp/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rotate_token: true }) });
@@ -7593,7 +7603,7 @@
           (requiredSetup ? '<input id="ldm-auth-boot" class="wis-inp" placeholder="首次引导码 (/etc/mam/.bootstrap-token)" />' : '') +
           '<input id="ldm-auth-u" class="wis-inp" placeholder="用户名" value="' + esc(username || 'admin') + '" />' +
           (isManage ? '<input id="ldm-auth-old" class="wis-inp" type="password" placeholder="原密码（改密时填写）" />' : '') +
-          '<input id="ldm-auth-p" class="wis-inp" type="password" placeholder="' + (isLogin ? '密码' : '设置新密码（至少 6 位）') + '" />' +
+          '<input id="ldm-auth-p" class="wis-inp" type="password" placeholder="' + (isLogin ? '密码' : '设置新密码（至少 8 位）') + '" />' +
           '<div id="ldm-auth-err" style="font-size:12px;color:#f87171;min-height:16px"></div>' +
           '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">' +
             ((!isLogin && !requiredSetup) ? '<button type="button" id="ldm-auth-cancel" class="wis-btn sm">取消</button>' : '') +
@@ -10198,7 +10208,7 @@
               ? '<div class="wis-muted" style="font-size:12px">当前面板已开启密码登录保护，如需修改密码可前往「设置 → 面板与外观」。</div>'
               : '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px">' +
                   '<input id="ob-au" class="wis-inp" value="admin" placeholder="管理员用户名">' +
-                  '<input id="ob-ap" type="password" class="wis-inp" placeholder="设置登录密码（至少 6 位，留空则跳过）">' +
+                  '<input id="ob-ap" type="password" class="wis-inp" placeholder="设置登录密码（至少 8 位，留空则跳过）">' +
                 '</div><div style="margin-top:10px"><button type="button" class="wis-btn sm pri" id="ob-auth-save">🔒 立即启用登录保护</button></div>') +
           '</div>';
         foot = '<button type="button" class="wis-btn" id="ob-prev">← 上一步</button><button type="button" class="wis-btn pri" id="ob-next">下一步 →</button>';
@@ -10332,7 +10342,7 @@
       if (bAuthSave) bAuthSave.onclick = async function () {
         var u = (document.getElementById('ob-au').value || '').trim() || 'admin';
         var p = (document.getElementById('ob-ap').value || '').trim();
-        if (p.length < 6) return toast('密码长度至少 6 位', true);
+        if (p.length < 8) return toast('密码长度至少 8 位', true);
         try {
           var r = await api('/auth/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: p }) });
           if (!r.ok) throw new Error(r.error || '设置失败');

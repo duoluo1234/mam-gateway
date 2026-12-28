@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -27,6 +28,9 @@ const (
 	authHashRounds   = 120000
 	authMaxFailCount = 8
 	authFailWindow   = 10 * time.Minute
+	authKDFPBKDF2    = "pbkdf2-sha256"
+	authPBKDF2Iter   = 600000
+	minAuthPassword  = 8
 )
 
 type panelAuthConfig struct {
@@ -35,6 +39,8 @@ type panelAuthConfig struct {
 	PasswordSalt  string `json:"password_salt"`
 	PasswordHash  string `json:"password_hash"`
 	SessionSecret string `json:"session_secret"`
+	KDF           string `json:"kdf,omitempty"`
+	KDFIterations int    `json:"kdf_iterations,omitempty"`
 	UpdatedAt     string `json:"updated_at,omitempty"`
 }
 
@@ -151,6 +157,44 @@ func derivePasswordHash(password, salt string) string {
 	return hex.EncodeToString(sum)
 }
 
+func derivePasswordHashPBKDF2(password, saltHex string, iterations int) string {
+	salt, err := hex.DecodeString(saltHex)
+	if err != nil {
+		return ""
+	}
+	if iterations <= 0 {
+		iterations = authPBKDF2Iter
+	}
+	key, err := pbkdf2.Key(sha256.New, password, salt, iterations, 32)
+	if err != nil {
+		return ""
+	}
+	return hex.EncodeToString(key)
+}
+
+func newPasswordCredentials(password string) (salt, hash, kdf string, iterations int) {
+	salt = randomHex(16)
+	iterations = authPBKDF2Iter
+	kdf = authKDFPBKDF2
+	hash = derivePasswordHashPBKDF2(password, salt, iterations)
+	return salt, hash, kdf, iterations
+}
+
+func verifyPanelPassword(cfg panelAuthConfig, password string) bool {
+	switch cfg.KDF {
+	case "", authKDFPBKDF2:
+		var got string
+		if cfg.KDF == authKDFPBKDF2 {
+			got = derivePasswordHashPBKDF2(password, cfg.PasswordSalt, cfg.KDFIterations)
+		} else {
+			got = derivePasswordHash(password, cfg.PasswordSalt)
+		}
+		return got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(cfg.PasswordHash)) == 1
+	default:
+		return false
+	}
+}
+
 func signSessionToken(username, secret string, exp int64) string {
 	payload := fmt.Sprintf("%s|%d", username, exp)
 	mac := hmac.New(sha256.New, []byte(secret))
@@ -203,10 +247,65 @@ func isAuthEnabledAndVerified(r *http.Request) bool {
 	return cfg.Enabled && isRequestAuthenticated(r, cfg)
 }
 
+var (
+	trustedProxyOnce sync.Once
+	trustedProxyNets []*net.IPNet
+)
+
+func trustedProxyNetworks() []*net.IPNet {
+	trustedProxyOnce.Do(func() {
+		for _, raw := range strings.Split(*trustedProxies, ",") {
+			raw = strings.TrimSpace(raw)
+			if raw == "" {
+				continue
+			}
+			if ip := net.ParseIP(raw); ip != nil {
+				bits := 128
+				if ip.To4() != nil {
+					bits = 32
+					ip = ip.To4()
+				}
+				trustedProxyNets = append(trustedProxyNets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+				continue
+			}
+			if _, network, err := net.ParseCIDR(raw); err == nil && network != nil {
+				trustedProxyNets = append(trustedProxyNets, network)
+			}
+		}
+	})
+	return trustedProxyNets
+}
+
+func isTrustedProxyIP(ipStr string) bool {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return false
+	}
+	for _, network := range trustedProxyNetworks() {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 func clientRemoteIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	if isTrustedProxyIP(host) {
+		for _, header := range []string{"CF-Connecting-IP", "X-Real-IP"} {
+			if value := strings.TrimSpace(r.Header.Get(header)); net.ParseIP(value) != nil {
+				return value
+			}
+		}
+		if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
+			first := strings.TrimSpace(strings.Split(forwarded, ",")[0])
+			if net.ParseIP(first) != nil {
+				return first
+			}
+		}
 	}
 	return host
 }
@@ -346,7 +445,8 @@ func isAuthFileMissingLocked() bool {
 	// An enabled configuration without usable credentials is corrupt. Treat it
 	// like a fresh install so an operator with local access can re-initialize
 	// using the bootstrap token, while remote clients still cannot take over.
-	if cfg.Enabled && (cfg.PasswordSalt == "" || cfg.PasswordHash == "" || cfg.SessionSecret == "") {
+	if cfg.Enabled && (cfg.PasswordSalt == "" || cfg.PasswordHash == "" || cfg.SessionSecret == "" ||
+		(cfg.KDF != "" && cfg.KDF != authKDFPBKDF2)) {
 		return true
 	}
 	return false
@@ -358,6 +458,7 @@ func authMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
 		if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
@@ -549,8 +650,9 @@ func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	if u == "" {
 		u = "admin"
 	}
-	gotHash := derivePasswordHash(body.Password, cfg.PasswordSalt)
-	if u != cfg.Username || subtle.ConstantTimeCompare([]byte(gotHash), []byte(cfg.PasswordHash)) != 1 {
+	userOK := subtle.ConstantTimeCompare([]byte(u), []byte(cfg.Username)) == 1
+	passOK := verifyPanelPassword(cfg, body.Password)
+	if !userOK || !passOK {
 		authMu.Lock()
 		rec := authFails[ip]
 		if rec == nil || time.Now().After(rec.Until) {
@@ -564,6 +666,18 @@ func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	authMu.Lock()
 	delete(authFails, ip)
+	if cfg.KDF != authKDFPBKDF2 {
+		salt, hash, kdf, iterations := newPasswordCredentials(body.Password)
+		cfg.PasswordSalt = salt
+		cfg.PasswordHash = hash
+		cfg.KDF = kdf
+		cfg.KDFIterations = iterations
+		if err := saveAuthConfigLocked(cfg); err != nil {
+			authMu.Unlock()
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "口令存储升级失败: " + err.Error()})
+			return
+		}
+	}
 	authMu.Unlock()
 	exp := time.Now().Add(authSessionTTL).Unix()
 	tok := signSessionToken(cfg.Username, cfg.SessionSecret, exp)
@@ -622,8 +736,8 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
 		return
 	}
-	if len(body.Password) < 6 {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "密码长度至少 6 位"})
+	if len(body.Password) < minAuthPassword {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "密码长度至少 8 位"})
 		return
 	}
 	ip := clientRemoteIP(r)
@@ -656,8 +770,7 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "修改密码必须提供原密码"})
 			return
 		}
-		oldH := derivePasswordHash(body.OldPassword, cfg.PasswordSalt)
-		if subtle.ConstantTimeCompare([]byte(oldH), []byte(cfg.PasswordHash)) != 1 {
+		if !verifyPanelPassword(cfg, body.OldPassword) {
 			recordAuthFailureLocked(ip)
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "原密码不正确"})
 			return
@@ -674,14 +787,16 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "用户名仅支持英文字母、数字及 ._@- 字符，且不超过 64 位"})
 		return
 	}
-	salt := randomHex(16)
+	salt, hash, kdf, iterations := newPasswordCredentials(body.Password)
 	secret := randomHex(32)
 	cfg = panelAuthConfig{
 		Enabled:       true,
 		Username:      u,
 		PasswordSalt:  salt,
-		PasswordHash:  derivePasswordHash(body.Password, salt),
+		PasswordHash:  hash,
 		SessionSecret: secret,
+		KDF:           kdf,
+		KDFIterations: iterations,
 	}
 	if err := saveAuthConfigLocked(cfg); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
@@ -737,8 +852,7 @@ func handleAuthDisable(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "关闭鉴权必须提供当前管理员密码"})
 			return
 		}
-		oldH := derivePasswordHash(pw, cfg.PasswordSalt)
-		if subtle.ConstantTimeCompare([]byte(oldH), []byte(cfg.PasswordHash)) != 1 {
+		if !verifyPanelPassword(cfg, pw) {
 			recordAuthFailureLocked(ip)
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "当前管理员密码不正确"})
 			return

@@ -32,13 +32,14 @@ import (
 var staticFS embed.FS
 
 var (
-	listenAddr    = flag.String("listen", ":80", "HTTP listen address")
-	mihomoAPI     = flag.String("mihomo-api", "http://127.0.0.1:9090", "mihomo Clash API base URL")
-	mihomoSecret  = flag.String("mihomo-secret", "", "mihomo Clash API secret")
-	mosdnsAPI     = flag.String("mosdns-api", "http://127.0.0.1:9099", "MosDNS API base URL")
-	mihomoCfgPath = flag.String("mihomo-config", "/etc/mihomo/config.yaml", "mihomo config.yaml path")
-	customDir     = flag.String("custom-dir", "/etc/mihomo/rules", "custom rule yaml directory")
-	httpClient    = &http.Client{
+	listenAddr     = flag.String("listen", ":80", "HTTP listen address")
+	mihomoAPI      = flag.String("mihomo-api", "http://127.0.0.1:9090", "mihomo Clash API base URL")
+	mihomoSecret   = flag.String("mihomo-secret", "", "mihomo Clash API secret")
+	trustedProxies = flag.String("trusted-proxies", "127.0.0.1/8,::1/128", "comma-separated trusted reverse proxy IPs/CIDRs for client IP headers")
+	mosdnsAPI      = flag.String("mosdns-api", "http://127.0.0.1:9099", "MosDNS API base URL")
+	mihomoCfgPath  = flag.String("mihomo-config", "/etc/mihomo/config.yaml", "mihomo config.yaml path")
+	customDir      = flag.String("custom-dir", "/etc/mihomo/rules", "custom rule yaml directory")
+	httpClient     = &http.Client{
 		Timeout: 15 * time.Second,
 		Transport: &http.Transport{
 			MaxIdleConns:        64,
@@ -736,6 +737,8 @@ func handleProviderURL(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": "PUT only"})
 		return
 	}
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	var body struct {
 		Name string `json:"name"`
 		URL  string `json:"url"`
@@ -761,16 +764,52 @@ func handleProviderURL(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "conns_flushed": true})
 }
 
+// normalizeCustomDomainValue returns a lowercase, validated domain value.
+// It accepts an optional +. / . suffix marker on input; callers decide exact
+// versus suffix semantics before calling it.
+func normalizeCustomDomainValue(raw string) (string, bool) {
+	d := strings.ToLower(strings.TrimSpace(raw))
+	d = strings.TrimPrefix(d, "+.")
+	d = strings.TrimPrefix(d, ".")
+	d = strings.Trim(d, `"'`)
+	if d == "" || hasUnsafeLineChars(d) || strings.ContainsAny(d, " \t/\\,:;|&$`'\"") {
+		return "", false
+	}
+	for _, r := range d {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' {
+			continue
+		}
+		return "", false
+	}
+	return d, true
+}
+
+// parsePayloadYAML preserves the on-disk distinction used by
+// formatPayloadYAML: a plain entry is an exact match, while a +. entry is a
+// suffix match. The returned list uses the same exact: / +. prefixes as the
+// HTTP API so a load/save round-trip cannot widen an exact rule into a suffix.
 func parsePayloadYAML(text string) []string {
 	var out []string
 	for _, line := range strings.Split(text, "\n") {
 		s := strings.TrimSpace(line)
-		if strings.HasPrefix(s, "- ") {
-			item := strings.TrimSpace(strings.TrimPrefix(s, "- "))
-			item = strings.Trim(item, `"'`)
-			item = strings.TrimPrefix(item, "+.")
-			if item != "" {
-				out = append(out, item)
+		if !strings.HasPrefix(s, "- ") {
+			continue
+		}
+		item := strings.TrimSpace(strings.TrimPrefix(s, "- "))
+		item = strings.Trim(item, `"'`)
+		lower := strings.ToLower(item)
+		switch {
+		case strings.HasPrefix(lower, "exact:"):
+			if d, ok := normalizeCustomDomainValue(item[len("exact:"):]); ok {
+				out = append(out, "exact:"+d)
+			}
+		case strings.HasPrefix(item, "+.") || strings.HasPrefix(item, "."):
+			if d, ok := normalizeCustomDomainValue(item); ok {
+				out = append(out, "+."+d)
+			}
+		default:
+			if d, ok := normalizeCustomDomainValue(item); ok {
+				out = append(out, "exact:"+d)
 			}
 		}
 	}
@@ -786,13 +825,17 @@ func formatPayloadYAML(domains []string) string {
 		if raw == "" || strings.HasPrefix(raw, "#") || hasUnsafeLineChars(raw) || strings.ContainsAny(raw, "'\"\\ ") {
 			continue
 		}
+		lower := strings.ToLower(raw)
 		exact := false
-		if strings.HasPrefix(raw, "exact:") {
+		if strings.HasPrefix(lower, "exact:") {
 			exact = true
-			raw = strings.TrimSpace(strings.TrimPrefix(raw, "exact:"))
+			raw = strings.TrimSpace(raw[len("exact:"):])
+		} else if strings.HasPrefix(lower, "full:") {
+			exact = true
+			raw = strings.TrimSpace(raw[len("full:"):])
 		}
-		d := strings.TrimPrefix(raw, "+.")
-		if d == "" {
+		d, ok := normalizeCustomDomainValue(raw)
+		if !ok {
 			continue
 		}
 		entry := "+." + d
@@ -806,6 +849,31 @@ func formatPayloadYAML(domains []string) string {
 		b.WriteString("  - '" + entry + "'\n")
 	}
 	return b.String()
+}
+
+func customEntryMatches(host, entry string) bool {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	e := strings.ToLower(strings.TrimSpace(entry))
+	if strings.HasPrefix(e, "exact:") {
+		return host == strings.TrimPrefix(e, "exact:")
+	}
+	return domainMatchesSuffix(host, strings.TrimPrefix(e, "+."))
+}
+
+func splitCustomDomains(entries []string) (suffixes, exact []string) {
+	for _, entry := range entries {
+		e := strings.ToLower(strings.TrimSpace(entry))
+		if strings.HasPrefix(e, "exact:") {
+			if d, ok := normalizeCustomDomainValue(strings.TrimPrefix(e, "exact:")); ok {
+				exact = append(exact, d)
+			}
+			continue
+		}
+		if d, ok := normalizeCustomDomainValue(e); ok {
+			suffixes = append(suffixes, d)
+		}
+	}
+	return suffixes, exact
 }
 
 func handleRules(w http.ResponseWriter, r *http.Request) {
@@ -831,9 +899,9 @@ func handleCustomRulesSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": "PUT only"})
 		return
 	}
-	// Serialize custom-rule writes with other Mihomo config mutations.
-	mihomoCfgMu.Lock()
-	defer mihomoCfgMu.Unlock()
+	// Serialize custom-rule writes with read-modify-apply config transactions.
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	var body struct {
 		CustomDirect []string `json:"custom_direct"`
 		CustomProxy  []string `json:"custom_proxy"`
@@ -1022,10 +1090,10 @@ func handleRulesDryRun(w http.ResponseWriter, r *http.Request) {
 	// 1. Check highest-priority custom-direct / custom-proxy lists
 	dirB, _ := os.ReadFile(filepath.Join(*customDir, "custom-direct.yaml"))
 	for _, d := range parsePayloadYAML(string(dirB)) {
-		if domainMatchesSuffix(host, d) {
+		if customEntryMatches(host, d) {
 			result["matched"] = true
 			result["ruleType"] = "CUSTOM-DIRECT"
-			result["rule"] = "+." + d
+			result["rule"] = d
 			result["proxy"] = "DIRECT"
 			result["note"] = "命中最高优先级自定义直连域名"
 			break
@@ -1034,10 +1102,10 @@ func handleRulesDryRun(w http.ResponseWriter, r *http.Request) {
 	if !result["matched"].(bool) {
 		prxB, _ := os.ReadFile(filepath.Join(*customDir, "custom-proxy.yaml"))
 		for _, d := range parsePayloadYAML(string(prxB)) {
-			if domainMatchesSuffix(host, d) {
+			if customEntryMatches(host, d) {
 				result["matched"] = true
 				result["ruleType"] = "CUSTOM-PROXY"
-				result["rule"] = "+." + d
+				result["rule"] = d
 				result["proxy"] = "🚀 默认代理"
 				result["note"] = "命中最高优先级自定义代理域名"
 				break

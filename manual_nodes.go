@@ -205,6 +205,8 @@ func ensureFileProviderInConfig(cfgText, provName, relPath string, present bool)
 }
 
 func syncManualNodesToGateway(st ManualNodesState) error {
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	provDir := filepath.Join(filepath.Dir(*mihomoCfgPath), "providers")
 	if err := os.MkdirAll(provDir, 0o755); err != nil {
 		return err

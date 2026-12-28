@@ -754,7 +754,13 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 	// 2. Custom direct / proxy domains
 	if dirB, err := os.ReadFile(filepath.Join(*customDir, "custom-direct.yaml")); err == nil {
 		if doms := parsePayloadYAML(string(dirB)); len(doms) > 0 {
-			routeRules = append(routeRules, map[string]any{"domain_suffix": doms, "outbound": "DIRECT"})
+			suffixes, exact := splitCustomDomains(doms)
+			if len(suffixes) > 0 {
+				routeRules = append(routeRules, map[string]any{"domain_suffix": suffixes, "outbound": "DIRECT"})
+			}
+			if len(exact) > 0 {
+				routeRules = append(routeRules, map[string]any{"domain": exact, "outbound": "DIRECT"})
+			}
 		}
 	}
 	if prxB, err := os.ReadFile(filepath.Join(*customDir, "custom-proxy.yaml")); err == nil {
@@ -763,7 +769,13 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 			if !groupNames[tgt] {
 				tgt = "DIRECT"
 			}
-			routeRules = append(routeRules, map[string]any{"domain_suffix": doms, "outbound": tgt})
+			suffixes, exact := splitCustomDomains(doms)
+			if len(suffixes) > 0 {
+				routeRules = append(routeRules, map[string]any{"domain_suffix": suffixes, "outbound": tgt})
+			}
+			if len(exact) > 0 {
+				routeRules = append(routeRules, map[string]any{"domain": exact, "outbound": tgt})
+			}
 		}
 	}
 

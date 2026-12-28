@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -263,7 +265,8 @@ func handlePanelUpgrade(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var body struct {
-			URL string `json:"url"`
+			URL    string `json:"url"`
+			SHA256 string `json:"sha256"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.URL) == "" {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "请提供有效的下载直链 URL"})
@@ -289,9 +292,16 @@ func handlePanelUpgrade(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 502, map[string]any{"ok": false, "error": "读取安装包失败: " + err.Error()})
 			return
 		}
-		if err := verifyGitHubReleaseSHA256(dlURL, rawPkg); err != nil {
-			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
-			return
+		if isSignedReleaseURL(dlURL) {
+			if err := verifyGitHubReleaseSHA256(dlURL, rawPkg); err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		} else {
+			if err := verifyArtifactSHA256(rawPkg, body.SHA256); err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
 		}
 		if err := unpackPanelBinary(bytes.NewReader(rawPkg), tmpBin); err != nil {
 			_ = os.Remove(tmpBin)
@@ -358,20 +368,56 @@ func validateUpgradeURL(raw string) error {
 	return nil
 }
 
-// verifyGitHubReleaseSHA256 verifies the downloaded archive against SHA256SUMS.txt
-// when upgrading from an official GitHub Release URL.
-func verifyGitHubReleaseSHA256(dlURL string, rawPkg []byte) error {
-	u, err := url.Parse(dlURL)
+func isSignedReleaseURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || !strings.EqualFold(u.Hostname(), "github.com") {
-		return nil
+		return false
 	}
-	if !strings.Contains(u.Path, "/releases/download/") {
-		return nil
+	prefix := "/" + strings.ToLower(mamGitHubRepo) + "/releases/download/"
+	return strings.HasPrefix(strings.ToLower(u.Path), prefix)
+}
+
+func verifyReleaseManifestSignature(manifest, signature []byte, publicKeyBase64 string) error {
+	publicKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(publicKeyBase64))
+	if err != nil || len(publicKey) != ed25519.PublicKeySize {
+		return fmt.Errorf("发布验签公钥配置无效")
+	}
+	if len(signature) != ed25519.SignatureSize || !ed25519.Verify(ed25519.PublicKey(publicKey), manifest, signature) {
+		return fmt.Errorf("发布清单 Ed25519 签名校验失败，已中止更新")
+	}
+	return nil
+}
+
+func verifyArtifactSHA256(rawPkg []byte, expected string) error {
+	expected = strings.ToLower(strings.TrimSpace(expected))
+	if len(expected) != sha256.Size*2 {
+		return fmt.Errorf("该下载地址不是 m@m 官方签名 Release，必须提供 64 位 SHA-256 校验值")
+	}
+	if _, err := hex.DecodeString(expected); err != nil {
+		return fmt.Errorf("SHA-256 校验值格式无效")
+	}
+	sum := sha256.Sum256(rawPkg)
+	got := hex.EncodeToString(sum[:])
+	if got != expected {
+		return fmt.Errorf("安装包 SHA-256 校验不匹配（期望 %s，实际 %s），已中止更新", expected, got)
+	}
+	return nil
+}
+
+// verifyGitHubReleaseSHA256 verifies the downloaded archive against a
+// signature-protected SHA256SUMS.txt from this repository's GitHub Release.
+func verifyGitHubReleaseSHA256(dlURL string, rawPkg []byte) error {
+	if !isSignedReleaseURL(dlURL) {
+		return fmt.Errorf("该下载地址不是 m@m 官方签名 Release")
+	}
+	u, err := url.Parse(dlURL)
+	if err != nil {
+		return fmt.Errorf("解析下载地址失败: %w", err)
 	}
 	assetName := filepath.Base(u.Path)
 	lastSlash := strings.LastIndex(dlURL, "/")
 	if lastSlash <= 0 {
-		return nil
+		return fmt.Errorf("下载地址缺少资源文件名")
 	}
 	sumsURL := dlURL[:lastSlash+1] + "SHA256SUMS.txt"
 	resp, err := downloadViaProxy(sumsURL)
@@ -379,16 +425,28 @@ func verifyGitHubReleaseSHA256(dlURL string, rawPkg []byte) error {
 		return fmt.Errorf("拉取官方 SHA256SUMS.txt 失败，已中止更新: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == 404 {
-		// Older releases before SHA256SUMS.txt was published
-		return nil
-	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("拉取 SHA256SUMS.txt 返回 HTTP %d，已中止更新", resp.StatusCode)
 	}
 	sumsBytes, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if err != nil {
 		return fmt.Errorf("读取 SHA256SUMS.txt 失败: %w", err)
+	}
+	sigURL := sumsURL + ".sig"
+	sigResp, err := downloadViaProxy(sigURL)
+	if err != nil {
+		return fmt.Errorf("拉取 SHA256SUMS.txt.sig 失败，已中止更新: %w", err)
+	}
+	defer sigResp.Body.Close()
+	if sigResp.StatusCode >= 400 {
+		return fmt.Errorf("该 Release 未提供有效签名清单（HTTP %d），已中止更新", sigResp.StatusCode)
+	}
+	sigBytes, err := io.ReadAll(io.LimitReader(sigResp.Body, 16*1024))
+	if err != nil {
+		return fmt.Errorf("读取 SHA256SUMS.txt.sig 失败: %w", err)
+	}
+	if err := verifyReleaseManifestSignature(sumsBytes, sigBytes, releaseSigningPublicKeyBase64); err != nil {
+		return err
 	}
 	expected := ""
 	for _, line := range strings.Split(string(sumsBytes), "\n") {
@@ -401,10 +459,5 @@ func verifyGitHubReleaseSHA256(dlURL string, rawPkg []byte) error {
 	if expected == "" {
 		return fmt.Errorf("SHA256SUMS.txt 中未找到 %s 的校验值，已中止更新", assetName)
 	}
-	sum := sha256.Sum256(rawPkg)
-	got := hex.EncodeToString(sum[:])
-	if got != expected {
-		return fmt.Errorf("安装包 SHA-256 校验不匹配（期望 %s，实际 %s），已中止更新", expected, got)
-	}
-	return nil
+	return verifyArtifactSHA256(rawPkg, expected)
 }

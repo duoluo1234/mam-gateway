@@ -31,15 +31,15 @@ var ecmpStatePath = flag.String("ecmp-state", "/etc/mihomo/ecmp-state.json", "EC
 
 type ECMPItem struct {
 	ID            string         `json:"id"`
-	Name          string         `json:"name"`         // Mihomo node name, e.g. "⚡ JP-ECMP-快路"
-	SourceNode    string         `json:"source_node"`  // Source subscription node name, e.g. "JP-VLESS-Vision"
-	Group         string         `json:"group"`        // Target region group, e.g. "🇯🇵 日本节点"
-	TargetHost    string         `json:"target_host"`  // Upstream host or IP, e.g. "198.51.100.1" or "node.example.com"
-	TargetPort    int            `json:"target_port"`  // Upstream port, e.g. 55558
-	LocalPort     int            `json:"local_port"`   // Local loopback listen port, e.g. 55588
-	RaceCount     int            `json:"race_count"`   // Concurrent TCP legs (1-8, default 2)
-	FastMs        int            `json:"fast_ms"`      // RTT threshold counted as fast path (ms)
-	BindIP        string         `json:"bind_ip"`      // Source IPv4 to bind (bypass utun), auto-detected if empty
+	Name          string         `json:"name"`        // Mihomo node name, e.g. "⚡ JP-ECMP-快路"
+	SourceNode    string         `json:"source_node"` // Source subscription node name, e.g. "JP-VLESS-Vision"
+	Group         string         `json:"group"`       // Target region group, e.g. "🇯🇵 日本节点"
+	TargetHost    string         `json:"target_host"` // Upstream host or IP, e.g. "198.51.100.1" or "node.example.com"
+	TargetPort    int            `json:"target_port"` // Upstream port, e.g. 55558
+	LocalPort     int            `json:"local_port"`  // Local loopback listen port, e.g. 55588
+	RaceCount     int            `json:"race_count"`  // Concurrent TCP legs (1-8, default 2)
+	FastMs        int            `json:"fast_ms"`     // RTT threshold counted as fast path (ms)
+	BindIP        string         `json:"bind_ip"`     // Source IPv4 to bind (bypass utun), auto-detected if empty
 	Enabled       bool           `json:"enabled"`
 	ProxyTemplate map[string]any `json:"proxy_template,omitempty"` // Cloned Clash proxy fields (server/port overridden to 127.0.0.1:local_port)
 }
@@ -1120,6 +1120,8 @@ func syncECMPToMihomoConfig(cfgText string, st ECMPState) string {
 }
 
 func applyECMPAndSave(st ECMPState) error {
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	if err := saveECMPStateFile(st); err != nil {
 		return err
 	}
@@ -1685,7 +1687,7 @@ func traceECMPFastSlowPaths(ip4 string, port int, bindIP string) (map[string]any
 	sort.Slice(samples, func(i, j int) bool { return samples[i].rtt < samples[j].rtt })
 	fastS := samples[0]
 	slowS := samples[len(samples)-1]
-	hasSlow := (slowS.rtt - fastS.rtt) >= 6.0 && slowS.sport != fastS.sport
+	hasSlow := (slowS.rtt-fastS.rtt) >= 6.0 && slowS.sport != fastS.sport
 
 	var fastPath ECMPTracePath
 	var slowPath *ECMPTracePath

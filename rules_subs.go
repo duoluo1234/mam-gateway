@@ -590,7 +590,13 @@ func sanitizeKey(s string) string {
 	return b.String()
 }
 
+// mihomoCfgMu serializes the apply/reload step itself.
 var mihomoCfgMu sync.Mutex
+
+// mihomoTxnMu serializes read-modify-apply transactions. Every path that reads
+// the whole Mihomo config, changes it, and applies it must hold this lock from
+// the read through the apply so concurrent saves cannot overwrite one another.
+var mihomoTxnMu sync.Mutex
 
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
@@ -776,33 +782,33 @@ func updateRegionUseList(cfgText, name string, add bool, fallback string) string
 	re := regexp.MustCompile(`(?m)^(\s+use:\s*\[)([^\]]*)(\])`)
 	if re.MatchString(cfgText) {
 		return re.ReplaceAllStringFunc(cfgText, func(match string) string {
-		sub := re.FindStringSubmatch(match)
-		if len(sub) != 4 {
-			return match
-		}
-		var items []string
-		has := false
-		for _, part := range strings.Split(sub[2], ",") {
-			p := strings.Trim(strings.TrimSpace(part), `"'`)
-			if p == "" {
-				continue
+			sub := re.FindStringSubmatch(match)
+			if len(sub) != 4 {
+				return match
 			}
-			if p == name {
-				has = true
-				if !add {
+			var items []string
+			has := false
+			for _, part := range strings.Split(sub[2], ",") {
+				p := strings.Trim(strings.TrimSpace(part), `"'`)
+				if p == "" {
 					continue
 				}
+				if p == name {
+					has = true
+					if !add {
+						continue
+					}
+				}
+				items = append(items, p)
 			}
-			items = append(items, p)
-		}
-		if add && !has {
-			items = append(items, name)
-		}
-		if len(items) == 0 && fallback != "" {
-			items = append(items, fallback)
-		}
-		return sub[1] + strings.Join(items, ", ") + sub[3]
-	})
+			if add && !has {
+				items = append(items, name)
+			}
+			if len(items) == 0 && fallback != "" {
+				items = append(items, fallback)
+			}
+			return sub[1] + strings.Join(items, ", ") + sub[3]
+		})
 	}
 	if !add {
 		return cfgText
@@ -819,6 +825,8 @@ func handleProviderAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
 		return
 	}
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	var body struct {
 		Name         string `json:"name"`
 		URL          string `json:"url"`
@@ -851,6 +859,8 @@ func handleProviderDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": "DELETE/POST only"})
 		return
 	}
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	name := strings.TrimPrefix(r.URL.Path, "/api/mam/providers/")
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -884,6 +894,8 @@ func handleProviderMountToggle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
 		return
 	}
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	var body struct {
 		Name  string `json:"name"`
 		Mount bool   `json:"mount"`
@@ -938,6 +950,8 @@ func handleManagedRulesSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": "PUT/POST only"})
 		return
 	}
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	var payload struct {
 		Items      []RuleItem `json:"items"`
 		CloseConns *bool      `json:"close_conns"`
@@ -1188,13 +1202,13 @@ func handleMRSCatalog(w http.ResponseWriter, r *http.Request) {
 // --- Business Proxy Group Add / Delete (Bi-directional sync with rules) ---
 
 var protectedGroups = map[string]bool{
-	"🚀 默认代理": true,
-	"🐟 漏网之鱼": true,
-	"🇯🇵 日本节点": true,
-	"🇭🇰 香港节点": true,
+	"🚀 默认代理":   true,
+	"🐟 漏网之鱼":   true,
+	"🇯🇵 日本节点":  true,
+	"🇭🇰 香港节点":  true,
 	"🇸🇬 新加坡节点": true,
-	"🇹🇼 台湾节点": true,
-	"🇺🇸 美国节点": true,
+	"🇹🇼 台湾节点":  true,
+	"🇺🇸 美国节点":  true,
 }
 
 func addBusinessGroupToConfig(cfgText, name string, members []string) (string, error) {
@@ -1268,6 +1282,8 @@ func handleGroupAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
 		return
 	}
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	var body struct {
 		Name    string   `json:"name"`
 		Proxies []string `json:"proxies"`
@@ -1298,6 +1314,8 @@ func handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": "DELETE/POST only"})
 		return
 	}
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	name := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/mam/groups/"))
 	if name == "" {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "group name required"})

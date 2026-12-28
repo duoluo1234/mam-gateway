@@ -872,6 +872,8 @@ func syncCFDirectToProxyCustom(activeDomains, managedDomains map[string]bool) er
 	if customDir == nil || strings.TrimSpace(*customDir) == "" {
 		return nil
 	}
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	targetFile := filepath.Join(*customDir, "custom-direct.yaml")
 	existingB, readErr := os.ReadFile(targetFile)
 	if readErr != nil && !os.IsNotExist(readErr) {
@@ -885,7 +887,7 @@ func syncCFDirectToProxyCustom(activeDomains, managedDomains map[string]bool) er
 	if err := os.MkdirAll(*customDir, 0o755); err != nil {
 		return err
 	}
-	if err := atomicWriteFile(targetFile, []byte(formatPayloadYAML(merged)), 0o644); err != nil {
+	if err := atomicWriteFile(targetFile, []byte(formatPayloadYAML(merged)), 0o600); err != nil {
 		return err
 	}
 	if getBackendInfo().Active == "sing-box" {

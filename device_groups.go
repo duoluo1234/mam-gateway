@@ -355,18 +355,8 @@ func reconcileDeviceGroupsAndForwards() {
 		return
 	}
 
-	rawCfg, err := os.ReadFile(*mihomoCfgPath)
-	if err != nil {
+	if err := applyClientPoliciesToGateway(merged); err != nil {
 		return
-	}
-	nextCfg, err := applyClientPoliciesToYAML(string(rawCfg), merged)
-	if err != nil {
-		return
-	}
-	if nextCfg != string(rawCfg) {
-		if applyConfigWithRollback(nextCfg) != nil {
-			return
-		}
 	}
 	lastAppliedGroupMapMu.Lock()
 	lastAppliedGroupSig = sig

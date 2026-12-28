@@ -1207,7 +1207,11 @@ func handleMosDNSRules(w http.ResponseWriter, r *http.Request) {
 	}
 	if syncProxy && (req.Kind == "direct" || req.Kind == "proxy") {
 		var proxyErr error
-		syncedProxy, proxyErr = syncMosDNSListToProxyCustom(req.Kind, req.Content)
+		oldRuleContent := ""
+		if hadOldRule {
+			oldRuleContent = string(oldRuleBytes)
+		}
+		syncedProxy, proxyErr = syncMosDNSListToProxyCustom(req.Kind, oldRuleContent, req.Content)
 		if proxyErr != nil {
 			writeJSON(w, 500, map[string]any{
 				"ok":           false,
@@ -1241,6 +1245,20 @@ func extractPureDomainRule(raw string) (mosLine string, ok bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" || strings.HasPrefix(s, "#") || hasUnsafeLineChars(s) {
 		return "", false
+	}
+	lower := strings.ToLower(s)
+	for _, item := range []struct{ in, out string }{
+		{"exact:", "full:"},
+		{"full:", "full:"},
+		{"domain:", "domain:"},
+	} {
+		if strings.HasPrefix(lower, item.in) {
+			d, valid := normalizeCustomDomainValue(s[len(item.in):])
+			if !valid || !strings.Contains(d, ".") {
+				return "", false
+			}
+			return item.out + d, true
+		}
 	}
 	// Strip Clash/Mihomo prefixes like DOMAIN-SUFFIX,example.com or +.example.com
 	upper := strings.ToUpper(s)
@@ -1399,7 +1417,77 @@ func syncProxyCustomDomainsToMosDNS(directList, proxyList []string) (bool, error
 	return true, nil
 }
 
-func syncMosDNSListToProxyCustom(kind, content string) (bool, error) {
+func proxyCustomEntriesFromRuleContent(content string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, raw := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		line, ok := extractPureDomainRule(raw)
+		if !ok {
+			continue
+		}
+		var entry string
+		switch {
+		case strings.HasPrefix(line, "full:"):
+			entry = "exact:" + strings.TrimPrefix(line, "full:")
+		case strings.HasPrefix(line, "domain:"):
+			entry = "+." + strings.TrimPrefix(line, "domain:")
+		}
+		if entry != "" && !seen[entry] {
+			seen[entry] = true
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// mergeProxyCustomEntries synchronizes the domains owned by the MosDNS
+// direct/proxy lists into the proxy custom lists. Entries that disappeared
+// from the MosDNS list since oldContent are removed, while unrelated manual
+// entries in the custom YAML are preserved.
+func mergeProxyCustomEntries(existing []string, oldContent, newContent string) ([]string, bool) {
+	desired := proxyCustomEntriesFromRuleContent(newContent)
+	desiredSet := map[string]bool{}
+	for _, entry := range desired {
+		desiredSet[entry] = true
+	}
+	removedSet := map[string]bool{}
+	for _, entry := range proxyCustomEntriesFromRuleContent(oldContent) {
+		if !desiredSet[entry] {
+			removedSet[entry] = true
+		}
+	}
+	changed := false
+	seen := map[string]bool{}
+	var merged []string
+	for _, raw := range existing {
+		key := strings.ToLower(strings.TrimSpace(raw))
+		if key == "" {
+			continue
+		}
+		if removedSet[key] && !desiredSet[key] {
+			changed = true
+			continue
+		}
+		if seen[key] {
+			changed = true
+			continue
+		}
+		seen[key] = true
+		merged = append(merged, strings.TrimSpace(raw))
+	}
+	for _, entry := range desired {
+		if !seen[entry] {
+			seen[entry] = true
+			merged = append(merged, entry)
+			changed = true
+		}
+	}
+	return merged, changed
+}
+
+func syncMosDNSListToProxyCustom(kind, oldContent, newContent string) (bool, error) {
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
 	targetFile := filepath.Join(*customDir, "custom-direct.yaml")
 	if kind == "proxy" {
 		targetFile = filepath.Join(*customDir, "custom-proxy.yaml")
@@ -1409,46 +1497,14 @@ func syncMosDNSListToProxyCustom(kind, content string) (bool, error) {
 		return false, readErr
 	}
 	existing := parsePayloadYAML(string(existingB))
-	seen := map[string]bool{}
-	var merged []string
-	for _, x := range existing {
-		k := strings.ToLower(strings.TrimSpace(x))
-		if k != "" && !seen[k] {
-			seen[k] = true
-			merged = append(merged, strings.TrimSpace(x))
-		}
-	}
-	changed := false
-	for _, raw := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
-		t := strings.TrimSpace(raw)
-		if t == "" || strings.HasPrefix(t, "#") {
-			continue
-		}
-		var proxyEntry string
-		if strings.HasPrefix(t, "full:") {
-			d := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(t, "full:")))
-			if d != "" && strings.Contains(d, ".") {
-				proxyEntry = "exact:" + d
-			}
-		} else {
-			d := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(t, "domain:")))
-			if d != "" && strings.Contains(d, ".") && !strings.ContainsAny(d, " /:,") {
-				proxyEntry = "+." + strings.TrimPrefix(d, ".")
-			}
-		}
-		if proxyEntry != "" && !seen[proxyEntry] {
-			seen[proxyEntry] = true
-			merged = append(merged, proxyEntry)
-			changed = true
-		}
-	}
+	merged, changed := mergeProxyCustomEntries(existing, oldContent, newContent)
 	if !changed {
 		return false, nil
 	}
 	if err := os.MkdirAll(*customDir, 0o755); err != nil {
 		return false, err
 	}
-	if err := atomicWriteFile(targetFile, []byte(formatPayloadYAML(merged)), 0o644); err != nil {
+	if err := atomicWriteFile(targetFile, []byte(formatPayloadYAML(merged)), 0o600); err != nil {
 		return false, err
 	}
 	if getBackendInfo().Active == "sing-box" {

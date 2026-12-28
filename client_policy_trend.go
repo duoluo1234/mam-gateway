@@ -188,6 +188,26 @@ func applyClientPoliciesToYAML(cfgText string, policies map[string]string) (stri
 	return cfgText[:insertAt] + block + cfgText[insertAt:], nil
 }
 
+// applyClientPoliciesToGateway runs one read-modify-apply transaction for the
+// managed client-policy block. Callers serialize policy mutations with
+// clientPolicyMu; this helper adds the Mihomo config transaction lock.
+func applyClientPoliciesToGateway(policies map[string]string) error {
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
+	rawCfg, err := os.ReadFile(*mihomoCfgPath)
+	if err != nil {
+		return err
+	}
+	newCfg, err := applyClientPoliciesToYAML(string(rawCfg), policies)
+	if err != nil {
+		return err
+	}
+	if newCfg == string(rawCfg) {
+		return nil
+	}
+	return applyConfigWithRollback(newCfg)
+}
+
 func availableClientPolicyOptions() []string {
 	return []string{
 		"DIRECT",
@@ -236,17 +256,7 @@ func handleClientPolicySave(w http.ResponseWriter, r *http.Request) {
 		policies[req.IP] = req.Target
 	}
 
-	rawCfg, err := os.ReadFile(*mihomoCfgPath)
-	if err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": "读取配置失败: " + err.Error()})
-		return
-	}
-	newCfg, err := applyClientPoliciesToYAML(string(rawCfg), policies)
-	if err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	if err := applyConfigWithRollback(newCfg); err != nil {
+	if err := applyClientPoliciesToGateway(policies); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": "热重载失败: " + err.Error()})
 		return
 	}
