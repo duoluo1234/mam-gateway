@@ -18,6 +18,7 @@ REPO="duoluo1234/mam-gateway"
 MAM_PORT="${MAM_PORT:-80}"
 MAM_VERSION="${MAM_VERSION:-latest}"
 GH_PROXY="${GH_PROXY:-}"
+SKIP_SINGBOX_EXPLICIT="${SKIP_SINGBOX:+1}"
 SKIP_SINGBOX="${SKIP_SINGBOX:-0}"
 MODE="native"
 UNINSTALL=0
@@ -191,12 +192,15 @@ if [[ "$MODE" == "docker" ]]; then
   gzip -dc "${TMP_DIR}/mihomo.gz" > "${DOCKER_DIR}/cores/linux-${ARCH}/mihomo"
   chmod 0755 "${DOCKER_DIR}/cores/linux-${ARCH}/mihomo"
 
-  SB_TAG="$(get_latest_tag "SagerNet/sing-box")"
-  SB_VER="${SB_TAG#v}"
-  SB_NAME="sing-box-${SB_VER}-linux-${ARCH}"
-  curl -fsSL -o "${TMP_DIR}/sb.tar.gz" "$(gh_url "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/${SB_NAME}.tar.gz")"
-  tar -xzf "${TMP_DIR}/sb.tar.gz" -C "$TMP_DIR" "${SB_NAME}/sing-box"
-  install -m 0755 "${TMP_DIR}/${SB_NAME}/sing-box" "${DOCKER_DIR}/cores/linux-${ARCH}/sing-box"
+  # Docker 版默认跳过 sing-box（可省 71MB 镜像体积，面板内可随时一键按需安装；设置 SKIP_SINGBOX=0 可内置双核）
+  if [[ "${SKIP_SINGBOX_EXPLICIT:-0}" == "1" && "$SKIP_SINGBOX" == "0" ]]; then
+    SB_TAG="$(get_latest_tag "SagerNet/sing-box")"
+    SB_VER="${SB_TAG#v}"
+    SB_NAME="sing-box-${SB_VER}-linux-${ARCH}"
+    curl -fsSL -o "${TMP_DIR}/sb.tar.gz" "$(gh_url "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/${SB_NAME}.tar.gz")"
+    tar -xzf "${TMP_DIR}/sb.tar.gz" -C "$TMP_DIR" "${SB_NAME}/sing-box"
+    install -m 0755 "${TMP_DIR}/${SB_NAME}/sing-box" "${DOCKER_DIR}/cores/linux-${ARCH}/sing-box"
+  fi
 
   echo "[Docker 3/4] 构建本地镜像 mam-gateway:latest..."
   docker build --build-arg "TARGETARCH=${ARCH}" -f "${DOCKER_DIR}/docker/Dockerfile" -t mam-gateway:latest "${DOCKER_DIR}"

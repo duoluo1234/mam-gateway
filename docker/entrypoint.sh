@@ -10,11 +10,22 @@ for f in direct_domains.txt proxy_domains.txt realip_domains.txt block_domains.t
   [[ -f "/etc/mosdns/rules/$f" ]] || touch "/etc/mosdns/rules/$f"
 done
 
-for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_cn.txt ad_block.txt geoip_cn.txt; do
-  if [[ ! -s "/etc/mosdns/rules/$f" ]] && [[ -f "/opt/mam-defaults/rules/$f" ]]; then
-    cp -p "/opt/mam-defaults/rules/$f" "/etc/mosdns/rules/$f"
-  fi
-done
+if [[ -f /opt/mam-defaults/rules.tar.gz ]] && [[ ! -s /etc/mosdns/rules/geosite_cn.txt ]]; then
+  mkdir -p /tmp/mam-rules-unpack
+  tar -xzf /opt/mam-defaults/rules.tar.gz -C /tmp/mam-rules-unpack 2>/dev/null || true
+  for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_cn.txt ad_block.txt geoip_cn.txt; do
+    if [[ ! -s "/etc/mosdns/rules/$f" ]] && [[ -f "/tmp/mam-rules-unpack/$f" ]]; then
+      cp -p "/tmp/mam-rules-unpack/$f" "/etc/mosdns/rules/$f"
+    fi
+  done
+  rm -rf /tmp/mam-rules-unpack
+else
+  for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_cn.txt ad_block.txt geoip_cn.txt; do
+    if [[ ! -s "/etc/mosdns/rules/$f" ]] && [[ -f "/opt/mam-defaults/rules/$f" ]]; then
+      cp -p "/opt/mam-defaults/rules/$f" "/etc/mosdns/rules/$f"
+    fi
+  done
+fi
 
 if [[ ! -f /etc/mihomo/config.yaml ]]; then
   cp -p /opt/mam-defaults/mihomo-config.yaml /etc/mihomo/config.yaml

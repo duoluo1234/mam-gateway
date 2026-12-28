@@ -201,6 +201,28 @@ func sampleRandomIPFromCIDR(cidr string, rng *rand.Rand) string {
 	return net.IP(base).String()
 }
 
+// newPhysicalDirectDialer builds a net.Dialer bound to the physical NIC and its IPv4 LocalAddr
+// so outbound probes bypass local Mihomo/sing-box utun transparent proxy rules.
+func newPhysicalDirectDialer(timeout time.Duration, physIface, network string) *net.Dialer {
+	if physIface == "" {
+		physIface = detectPhysicalIface()
+	}
+	d := &net.Dialer{
+		Timeout: timeout,
+		Control: bindSocketToIface(physIface),
+	}
+	if strings.HasPrefix(network, "tcp4") || network == "tcp" {
+		if physIP := net.ParseIP(detectPhysicalIPv4()); physIP != nil {
+			d.LocalAddr = &net.TCPAddr{IP: physIP}
+		}
+	} else if strings.HasPrefix(network, "udp4") {
+		if physIP := net.ParseIP(detectPhysicalIPv4()); physIP != nil {
+			d.LocalAddr = &net.UDPAddr{IP: physIP}
+		}
+	}
+	return d
+}
+
 func probeTCPOrCFEdge(ipStr string, port int, checkCFTrace bool, physIface string) (ms int64, colo string, ok bool) {
 	parsed := net.ParseIP(strings.TrimSpace(ipStr))
 	if !isAllowedHostsProbeIP(parsed) {
@@ -217,15 +239,7 @@ func probeTCPOrCFEdge(ipStr string, port int, checkCFTrace bool, physIface strin
 		network = "tcp6"
 	}
 	addr := net.JoinHostPort(parsed.String(), fmt.Sprintf("%d", port))
-	dialer := &net.Dialer{
-		Timeout: 1800 * time.Millisecond,
-		Control: bindSocketToIface(physIface),
-	}
-	if network == "tcp4" {
-		if physIP := net.ParseIP(detectPhysicalIPv4()); physIP != nil {
-			dialer.LocalAddr = &net.TCPAddr{IP: physIP}
-		}
-	}
+	dialer := newPhysicalDirectDialer(1800*time.Millisecond, physIface, network)
 
 	if !checkCFTrace {
 		t0 := time.Now()
@@ -280,12 +294,6 @@ func probeCFEdgeDownloadSpeed(ipStr string, physIface string) float64 {
 		network = "tcp6"
 	}
 	targetAddr := net.JoinHostPort(parsed.String(), "443")
-	var localAddr net.Addr
-	if network == "tcp4" {
-		if physIP := net.ParseIP(detectPhysicalIPv4()); physIP != nil {
-			localAddr = &net.TCPAddr{IP: physIP}
-		}
-	}
 	tr := &http.Transport{
 		DisableKeepAlives: true,
 		ForceAttemptHTTP2: true,
@@ -294,12 +302,7 @@ func probeCFEdgeDownloadSpeed(ipStr string, physIface string) float64 {
 			InsecureSkipVerify: true,
 		},
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			d := &net.Dialer{
-				Timeout:   1800 * time.Millisecond,
-				LocalAddr: localAddr,
-				Control:   bindSocketToIface(physIface),
-			}
-			return d.DialContext(ctx, network, targetAddr)
+			return newPhysicalDirectDialer(1800*time.Millisecond, physIface, network).DialContext(ctx, network, targetAddr)
 		},
 	}
 	defer tr.CloseIdleConnections()
@@ -1014,15 +1017,10 @@ func collectRecentActiveHosts() []activeHostHit {
 
 func lookupRealIPv4Direct(ctx context.Context, domain string) net.IP {
 	physIface := detectPhysicalIface()
-	physIP := net.ParseIP(detectPhysicalIPv4())
 	r := &net.Resolver{
 		PreferGo: true,
 		Dial: func(dctx context.Context, network, address string) (net.Conn, error) {
-			d := &net.Dialer{Timeout: 2 * time.Second, Control: bindSocketToIface(physIface)}
-			if physIP != nil {
-				d.LocalAddr = &net.UDPAddr{IP: physIP}
-			}
-			return d.DialContext(dctx, "udp4", "223.5.5.5:53")
+			return newPhysicalDirectDialer(2*time.Second, physIface, "udp4").DialContext(dctx, "udp4", "223.5.5.5:53")
 		},
 	}
 	ips, err := r.LookupIP(ctx, "ip4", domain)

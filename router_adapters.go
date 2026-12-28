@@ -640,6 +640,41 @@ func testIKuaiConnection(cfg RouterAdapterConfig) (string, error) {
 	return "爱快 iKuai 登录与 API 会话验证通过", nil
 }
 
+// decodeIKuaiRows decodes iKuai v3 ("Data.data") and v4 ("results.data") table responses uniformly.
+func decodeIKuaiRows[T any](raw []byte) ([]T, error) {
+	var resp struct {
+		Data struct {
+			Data []T `json:"data"`
+		} `json:"Data"`
+		Results struct {
+			Data []T `json:"data"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, err
+	}
+	if len(resp.Results.Data) > 0 {
+		return resp.Results.Data, nil
+	}
+	return resp.Data.Data, nil
+}
+
+// commitAndReloadOpenWrtFirewall commits OpenWrt firewall UCI changes with automatic uci.apply fallback.
+func commitAndReloadOpenWrtFirewall(cfg RouterAdapterConfig, tok string) error {
+	if _, cerr := openwrtUbusCall(cfg, tok, "uci", "commit", map[string]any{"config": "firewall"}); cerr != nil {
+		if _, aerr := openwrtUbusCall(cfg, tok, "uci", "apply", map[string]any{"rollback": false}); aerr != nil {
+			return fmt.Errorf("OpenWrt 提交防火墙规则失败（请在 OpenWrt 安装 luci-mod-rpc 或使用对接脚本）: %w", cerr)
+		}
+		return nil
+	}
+	if _, rerr := openwrtUbusCall(cfg, tok, "rc", "init", map[string]any{"name": "firewall", "action": "reload"}); rerr != nil {
+		if _, aerr := openwrtUbusCall(cfg, tok, "uci", "apply", map[string]any{"rollback": false}); aerr != nil {
+			_, _ = openwrtUbusCall(cfg, tok, "file", "exec", map[string]any{"command": "/etc/init.d/firewall", "params": []string{"reload"}})
+		}
+	}
+	return nil
+}
+
 func fetchIKuaiLeases(cfg RouterAdapterConfig) ([]RouterLeaseEntry, error) {
 	cli, base, ck, err := ikuaiLogin(cfg)
 	if err != nil {
@@ -655,20 +690,9 @@ func fetchIKuaiLeases(cfg RouterAdapterConfig) ([]RouterLeaseEntry, error) {
 		Hostname string `json:"hostname"`
 		Comment  string `json:"comment"`
 	}
-	var j struct {
-		Data struct {
-			Data []ikLease `json:"data"`
-		} `json:"Data"`
-		Results struct {
-			Data []ikLease `json:"data"`
-		} `json:"results"`
-	}
-	if err := json.Unmarshal(raw, &j); err != nil {
+	rows, err := decodeIKuaiRows[ikLease](raw)
+	if err != nil {
 		return nil, err
-	}
-	rows := j.Results.Data
-	if len(rows) == 0 {
-		rows = j.Data.Data
 	}
 	var out []RouterLeaseEntry
 	for _, d := range rows {
@@ -1289,19 +1313,7 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 					DstAddr string `json:"dst_addr"`
 					Netmask string `json:"netmask"`
 				}
-				var sr struct {
-					Data struct {
-						Data []rtRow `json:"data"`
-					} `json:"Data"`
-					Results struct {
-						Data []rtRow `json:"data"`
-					} `json:"results"`
-				}
-				if json.Unmarshal(sraw, &sr) == nil {
-					rows := sr.Results.Data
-					if len(rows) == 0 {
-						rows = sr.Data.Data
-					}
+				if rows, derr := decodeIKuaiRows[rtRow](sraw); derr == nil {
 					for _, r0 := range rows {
 						existDst[r0.DstAddr+"/"+r0.Netmask] = true
 					}
@@ -1538,19 +1550,7 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 					Protocol string `json:"protocol"`
 					WanPort  string `json:"wan_port"`
 				}
-				var dr struct {
-					Data struct {
-						Data []dnatRow `json:"data"`
-					} `json:"Data"`
-					Results struct {
-						Data []dnatRow `json:"data"`
-					} `json:"results"`
-				}
-				if json.Unmarshal(raw, &dr) == nil {
-					rows := dr.Results.Data
-					if len(rows) == 0 {
-						rows = dr.Data.Data
-					}
+				if rows, derr := decodeIKuaiRows[dnatRow](raw); derr == nil {
 					for _, r0 := range rows {
 						p := strings.ToLower(strings.TrimSpace(r0.Protocol))
 						wp := strings.TrimSpace(r0.WanPort)
@@ -1571,22 +1571,8 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 				type wanRow struct {
 					Name string `json:"name"`
 				}
-				var wr struct {
-					Data struct {
-						Data []wanRow `json:"data"`
-					} `json:"Data"`
-					Results struct {
-						Data []wanRow `json:"data"`
-					} `json:"results"`
-				}
-				if json.Unmarshal(wraw, &wr) == nil {
-					rows := wr.Results.Data
-					if len(rows) == 0 {
-						rows = wr.Data.Data
-					}
-					if len(rows) > 0 && strings.TrimSpace(rows[0].Name) != "" {
-						wanIf = strings.TrimSpace(rows[0].Name)
-					}
+				if rows, derr := decodeIKuaiRows[wanRow](wraw); derr == nil && len(rows) > 0 && strings.TrimSpace(rows[0].Name) != "" {
+					wanIf = strings.TrimSpace(rows[0].Name)
 				}
 			}
 			added, skipped := 0, 0
@@ -1727,15 +1713,9 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if added > 0 {
-				if _, cerr := openwrtUbusCall(cfg, tok, "uci", "commit", map[string]any{"config": "firewall"}); cerr != nil {
-					if _, aerr := openwrtUbusCall(cfg, tok, "uci", "apply", map[string]any{"rollback": false}); aerr != nil {
-						writeJSON(w, 200, map[string]any{"ok": false, "error": "OpenWrt 提交防火墙规则失败（请在 OpenWrt 安装 luci-mod-rpc 或使用对接脚本）: " + cerr.Error()})
-						return
-					}
-				} else {
-					if _, rerr := openwrtUbusCall(cfg, tok, "rc", "init", map[string]any{"name": "firewall", "action": "reload"}); rerr != nil {
-						_, _ = openwrtUbusCall(cfg, tok, "uci", "apply", map[string]any{"rollback": false})
-					}
+				if cerr := commitAndReloadOpenWrtFirewall(cfg, tok); cerr != nil {
+					writeJSON(w, 200, map[string]any{"ok": false, "error": cerr.Error()})
+					return
 				}
 			}
 			msg := fmt.Sprintf("OpenWrt 外网入口端口同步完成：新增防火墙转发 %d 条，跳过已存在 %d 条", added, skipped)
@@ -2070,14 +2050,8 @@ func syncOpenWrtDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarge
 		changed = true
 	}
 	if changed {
-		if _, err := openwrtUbusCall(cfg, tok, "uci", "commit", map[string]any{"config": "firewall"}); err != nil {
+		if err := commitAndReloadOpenWrtFirewall(cfg, tok); err != nil {
 			return err
-		}
-		// OpenWrt 24.10 标准 ACL 允许 rc.init / uci.apply，默认禁止 file.exec
-		if _, rerr := openwrtUbusCall(cfg, tok, "rc", "init", map[string]any{"name": "firewall", "action": "reload"}); rerr != nil {
-			if _, aerr := openwrtUbusCall(cfg, tok, "uci", "apply", map[string]any{"rollback": false}); aerr != nil {
-				_, _ = openwrtUbusCall(cfg, tok, "file", "exec", map[string]any{"command": "/etc/init.d/firewall", "params": []string{"reload"}})
-			}
 		}
 	}
 	return nil
@@ -2097,19 +2071,7 @@ func syncIKuaiDeviceBlocks(cfg RouterAdapterConfig, targets []RouterBlockTarget)
 		MAC     string `json:"mac"`
 		Comment string `json:"comment"`
 	}
-	var resp struct {
-		Data struct {
-			Data []aclRow `json:"data"`
-		} `json:"Data"`
-		Results struct {
-			Data []aclRow `json:"data"`
-		} `json:"results"`
-	}
-	_ = json.Unmarshal(raw, &resp)
-	rows := resp.Results.Data
-	if len(rows) == 0 {
-		rows = resp.Data.Data
-	}
+	rows, _ := decodeIKuaiRows[aclRow](raw)
 
 	existing := map[string]int{} // mac -> id
 	for _, r := range rows {
@@ -2328,19 +2290,7 @@ func fetchRouterPortMappings(cfg RouterAdapterConfig) ([]RouterPortMapping, erro
 			Interface string `json:"interface"`
 			Comment   string `json:"comment"`
 		}
-		var resp struct {
-			Data struct {
-				Data []dnatRow `json:"data"`
-			} `json:"Data"`
-			Results struct {
-				Data []dnatRow `json:"data"`
-			} `json:"results"`
-		}
-		_ = json.Unmarshal(raw, &resp)
-		rows := resp.Results.Data
-		if len(rows) == 0 {
-			rows = resp.Data.Data
-		}
+		rows, _ := decodeIKuaiRows[dnatRow](raw)
 		out := []RouterPortMapping{}
 		for _, r := range rows {
 			out = append(out, RouterPortMapping{
