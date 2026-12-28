@@ -38,3 +38,30 @@ func TestReplaceManagedTextBlockPreservesUserRules(t *testing.T) {
 		t.Fatalf("user rule lost after clearing managed block: %s", cleared)
 	}
 }
+
+func TestApplyCFDirectProxyCustomEntriesReversible(t *testing.T) {
+	existing := []string{"+.user-manual.com", "exact:keep.me"}
+	managed := map[string]bool{"opencode.ai": true, "hcfy.ai": true}
+	active := map[string]bool{"opencode.ai": true, "hcfy.ai": true}
+
+	added, changed := applyCFDirectProxyCustomEntries(existing, active, managed)
+	if !changed || len(added) != 4 {
+		t.Fatalf("expected 4 entries after add, got changed=%v %v", changed, added)
+	}
+
+	active2 := map[string]bool{"opencode.ai": true}
+	removed, changed2 := applyCFDirectProxyCustomEntries(added, active2, managed)
+	if !changed2 || len(removed) != 3 {
+		t.Fatalf("expected 3 entries after excluding one, got changed=%v %v", changed2, removed)
+	}
+	for _, x := range removed {
+		if x == "exact:hcfy.ai" {
+			t.Fatalf("excluded domain was not removed: %v", removed)
+		}
+	}
+
+	cleared, changed3 := applyCFDirectProxyCustomEntries(removed, map[string]bool{}, managed)
+	if !changed3 || len(cleared) != 2 {
+		t.Fatalf("expected only 2 user entries left, got changed=%v %v", changed3, cleared)
+	}
+}

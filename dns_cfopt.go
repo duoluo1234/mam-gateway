@@ -639,32 +639,124 @@ func replaceManagedTextBlock(raw, beginMarker, endMarker string, lines []string)
 	return sb.String()
 }
 
+func applyCFDirectProxyCustomEntries(existing []string, activeDomains, managedDomains map[string]bool) ([]string, bool) {
+	var out []string
+	seen := map[string]bool{}
+	changed := false
+	for _, raw := range existing {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			continue
+		}
+		lower := strings.ToLower(item)
+		if strings.HasPrefix(lower, "exact:") {
+			dom := strings.TrimPrefix(lower, "exact:")
+			if managedDomains[dom] && !activeDomains[dom] {
+				changed = true
+				continue
+			}
+		}
+		if !seen[lower] {
+			seen[lower] = true
+			out = append(out, item)
+		}
+	}
+	var toAdd []string
+	for dom := range activeDomains {
+		entry := "exact:" + dom
+		if !seen[entry] {
+			toAdd = append(toAdd, entry)
+		}
+	}
+	sort.Strings(toAdd)
+	if len(toAdd) > 0 {
+		out = append(out, toAdd...)
+		changed = true
+	}
+	return out, changed
+}
+
+func syncCFDirectToProxyCustom(activeDomains, managedDomains map[string]bool) error {
+	if customDir == nil || strings.TrimSpace(*customDir) == "" {
+		return nil
+	}
+	targetFile := filepath.Join(*customDir, "custom-direct.yaml")
+	existingB, readErr := os.ReadFile(targetFile)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return readErr
+	}
+	existing := parsePayloadYAML(string(existingB))
+	merged, changed := applyCFDirectProxyCustomEntries(existing, activeDomains, managedDomains)
+	if !changed {
+		return nil
+	}
+	if err := os.MkdirAll(*customDir, 0o755); err != nil {
+		return err
+	}
+	if err := atomicWriteFile(targetFile, []byte(formatPayloadYAML(merged)), 0o644); err != nil {
+		return err
+	}
+	if getBackendInfo().Active == "sing-box" {
+		cfgBytes, _, err := compileSingBoxConfig()
+		if err != nil {
+			return fmt.Errorf("编译 sing-box 配置失败: %w", err)
+		}
+		if _, verr := validateSingBoxConfig(cfgBytes); verr != nil {
+			return fmt.Errorf("校验 sing-box 配置失败: %w", verr)
+		}
+		if werr := atomicWriteFile(singboxCfgPath, cfgBytes, 0o600); werr != nil {
+			return fmt.Errorf("写入 sing-box 配置失败: %w", werr)
+		}
+		if out, rerr := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); rerr != nil {
+			return fmt.Errorf("重启 sing-box 失败: %v (%s)", rerr, strings.TrimSpace(string(out)))
+		}
+	} else {
+		reloadPayload, _ := json.Marshal(map[string]string{"path": *mihomoCfgPath})
+		rb, rcode, rerr := mihomoReq("PUT", "/configs?force=true", reloadPayload)
+		if rerr != nil || rcode < 200 || rcode >= 300 {
+			return fmt.Errorf("Mihomo 重载配置失败 (HTTP %d): %v %s", rcode, rerr, strings.TrimSpace(string(rb)))
+		}
+	}
+	return nil
+}
+
 func syncCFDirectDomainsFile(st DNSHostsOptState) (bool, error) {
 	directFile := filepath.Join(mosdnsRulesDir, "direct_domains.txt")
 	rawBytes, _ := os.ReadFile(directFile)
 	var lines []string
-	if st.CFAutoBind && st.CFBypassProxy && len(st.CFRanked) > 0 {
-		excl := buildLowerSet(st.CFExcluded)
-		proxyForced := loadMosDNSRuleDomainSet(filepath.Join(mosdnsRulesDir, "proxy_domains.txt"))
-		for _, cd := range st.CFDiscovered {
-			dom := strings.ToLower(strings.TrimSpace(cd.Domain))
-			if dom == "" || !isSafeHostsDomain(dom) || excl[dom] || proxyForced[dom] {
-				continue
-			}
+	activeDomains := map[string]bool{}
+	managedDomains := map[string]bool{}
+	excl := buildLowerSet(st.CFExcluded)
+	for _, ex := range st.CFExcluded {
+		d := strings.ToLower(strings.TrimSpace(ex))
+		if d != "" {
+			managedDomains[d] = true
+		}
+	}
+	proxyForced := loadMosDNSRuleDomainSet(filepath.Join(mosdnsRulesDir, "proxy_domains.txt"))
+	for _, cd := range st.CFDiscovered {
+		dom := strings.ToLower(strings.TrimSpace(cd.Domain))
+		if dom == "" || !isSafeHostsDomain(dom) {
+			continue
+		}
+		managedDomains[dom] = true
+		if st.CFAutoBind && st.CFBypassProxy && len(st.CFRanked) > 0 && !excl[dom] && !proxyForced[dom] {
 			lines = append(lines, "full:"+dom)
+			activeDomains[dom] = true
 		}
 	}
 	next := replaceManagedTextBlock(string(rawBytes), mosdnsCFDirectBegin, mosdnsCFDirectEnd, lines)
-	if next == string(rawBytes) {
-		return false, nil
+	mosdnsChanged := next != string(rawBytes)
+	if mosdnsChanged {
+		if err := os.MkdirAll(filepath.Dir(directFile), 0o755); err != nil {
+			return false, err
+		}
+		if err := atomicWriteFile(directFile, []byte(next), 0o644); err != nil {
+			return false, err
+		}
 	}
-	if err := os.MkdirAll(filepath.Dir(directFile), 0o755); err != nil {
-		return false, err
-	}
-	if err := atomicWriteFile(directFile, []byte(next), 0o644); err != nil {
-		return false, err
-	}
-	return true, nil
+	_ = syncCFDirectToProxyCustom(activeDomains, managedDomains)
+	return mosdnsChanged, nil
 }
 
 type activeHostHit struct {
