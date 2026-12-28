@@ -187,6 +187,11 @@ func probeTCPOrCFEdge(ipStr string, port int, checkCFTrace bool, physIface strin
 		Timeout: 1800 * time.Millisecond,
 		Control: bindSocketToIface(physIface),
 	}
+	if network == "tcp4" {
+		if physIP := net.ParseIP(detectPhysicalIPv4()); physIP != nil {
+			dialer.LocalAddr = &net.TCPAddr{IP: physIP}
+		}
+	}
 
 	if !checkCFTrace {
 		t0 := time.Now()

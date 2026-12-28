@@ -123,6 +123,11 @@ func newStackHTTPClient(network string, useProxy bool, timeout time.Duration) *h
 				Timeout: timeout,
 				Control: bindSocketToIface(physIface),
 			}
+			if !useProxy && network == "tcp4" {
+				if physIP := net.ParseIP(detectPhysicalIPv4()); physIP != nil {
+					d.LocalAddr = &net.TCPAddr{IP: physIP}
+				}
+			}
 			return d.DialContext(ctx, network, addr)
 		},
 	}
