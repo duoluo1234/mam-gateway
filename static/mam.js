@@ -9011,6 +9011,12 @@
         await api('/dns/hosts-opt', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(st) });
       }
 
+      document.getElementById('cfopt-auto').onchange = async function () {
+        try { await saveState(); toast(this.checked ? '已开启每日定时自动重测（失效也会自动切换新边缘 IP）' : '已关闭每日定时自动重测'); } catch (e) { toast(e.message, true); }
+      };
+      document.getElementById('cfopt-fam').onchange = async function () {
+        try { await saveState(); toast('已切换 CF 优选协议栈配置'); } catch (e) { toast(e.message, true); }
+      };
       document.getElementById('cfopt-auto-save-btn').onclick = async function () {
         try { await saveState(); toast('CF 自动识别与直连策略已保存并同步 MosDNS'); loadDNSHostsOptPage(); } catch (e) { toast(e.message, true); }
       };

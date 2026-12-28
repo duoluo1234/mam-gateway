@@ -879,6 +879,19 @@ func isAllowedHostsProbePort(port int) bool {
 	return port == 0 || port == 80 || port == 443 || port == 8080 || port == 8443
 }
 
+func syncCFDiscoveredBoundIP(st *DNSHostsOptState) {
+	if len(st.CFRanked) == 0 {
+		return
+	}
+	best := strings.TrimSpace(st.CFRanked[0].IP)
+	if best == "" {
+		return
+	}
+	for i := range st.CFDiscovered {
+		st.CFDiscovered[i].BoundIP = best
+	}
+}
+
 func startDNSHostsOptScheduler() {
 	go func() {
 		ticker := time.NewTicker(30 * time.Minute)
@@ -891,7 +904,7 @@ func startDNSHostsOptScheduler() {
 			}
 			interval := time.Duration(st.CFIntervalHours) * time.Hour
 			if interval < time.Hour {
-				interval = 12 * time.Hour
+				interval = 24 * time.Hour
 			}
 			if !lastAutoRun.IsZero() && time.Since(lastAutoRun) < interval {
 				continue
@@ -902,6 +915,7 @@ func startDNSHostsOptScheduler() {
 				if len(ranked) > 0 {
 					st.CFRanked = ranked
 					st.CFLastRunAt = time.Now().Format("2006-01-02 15:04:05")
+					syncCFDiscoveredBoundIP(&st)
 				}
 			}
 			probeAndRankHostsEntries(&st)
@@ -911,24 +925,49 @@ func startDNSHostsOptScheduler() {
 			dnsHostsOptMu.Unlock()
 		}
 	}()
-	// Lightweight 5-minute CF CDN discovery loop when cf_auto_bind is enabled
+	// Lightweight 5-minute loop: health-check Top 1 CF edge IP (failover re-opt if dead) & discover new CF CDN domains
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
 		for range ticker.C {
 			st := loadDNSHostsOptState()
-			if !st.CFAutoBind {
+			if !st.CFAutoBind && !st.CFEnabled {
 				continue
 			}
+			needSave := false
+			// Health-check current Top 1 CF edge IP; if unreachable, immediately re-optimize and switch
 			if len(st.CFRanked) == 0 {
 				ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR)
 				if len(ranked) > 0 {
 					st.CFRanked = ranked
 					st.CFLastRunAt = time.Now().Format("2006-01-02 15:04:05")
+					syncCFDiscoveredBoundIP(&st)
+					needSave = true
+				}
+			} else {
+				physIface := detectPhysicalIface()
+				if _, _, ok := probeTCPOrCFEdge(st.CFRanked[0].IP, 443, true, physIface); !ok {
+					// Double-check once before triggering failover re-optimization
+					time.Sleep(1500 * time.Millisecond)
+					if _, _, ok2 := probeTCPOrCFEdge(st.CFRanked[0].IP, 443, true, physIface); !ok2 {
+						ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR)
+						if len(ranked) > 0 {
+							st.CFRanked = ranked
+							st.CFLastRunAt = time.Now().Format("2006-01-02 15:04:05")
+							syncCFDiscoveredBoundIP(&st)
+							probeAndRankHostsEntries(&st)
+							needSave = true
+						}
+					}
 				}
 			}
-			added, _ := scanAndBindCFDomains(&st)
-			if added > 0 {
+			if st.CFAutoBind {
+				added, _ := scanAndBindCFDomains(&st)
+				if added > 0 {
+					needSave = true
+				}
+			}
+			if needSave {
 				dnsHostsOptMu.Lock()
 				_ = saveDNSHostsOptState(st)
 				_ = syncOptimizedHostsToMosDNS(st)
@@ -1049,6 +1088,7 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		st.CFRanked = ranked
 		st.CFLastRunAt = time.Now().Format("2006-01-02 15:04:05")
+		syncCFDiscoveredBoundIP(&st)
 		probeAndRankHostsEntries(&st)
 		_ = saveDNSHostsOptState(st)
 		_ = syncOptimizedHostsToMosDNS(st)
