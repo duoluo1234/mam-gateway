@@ -65,3 +65,26 @@ func TestApplyCFDirectProxyCustomEntriesReversible(t *testing.T) {
 		t.Fatalf("expected only 2 user entries left, got changed=%v %v", changed3, cleared)
 	}
 }
+
+func TestCFEdgeScoreAndSelectBestBindingIPs(t *testing.T) {
+	fastHighBW := CFOptRankedIP{IP: "172.64.85.223", Family: "v4", LatencyMs: 80, SpeedMBps: 35.0}
+	lowLatSlowBW := CFOptRankedIP{IP: "104.16.1.1", Family: "v4", LatencyMs: 35, SpeedMBps: 2.0}
+	if cfEdgeScore(fastHighBW) <= cfEdgeScore(lowLatSlowBW) {
+		t.Fatalf("expected high-throughput node to beat low-latency throttled node")
+	}
+
+	ranked := []CFOptRankedIP{
+		fastHighBW,
+		{IP: "104.16.132.229", Family: "v4", LatencyMs: 90, SpeedMBps: 28.0},
+		{IP: "2606:4700::6810:84e5", Family: "v6", LatencyMs: 95, SpeedMBps: 25.0},
+		{IP: "104.17.112.188", Family: "v4", LatencyMs: 110, SpeedMBps: 15.0},
+	}
+	dual := selectBestCFBindingIPs(ranked, "dual")
+	if len(dual) != 3 || dual[0] != "172.64.85.223" || dual[1] != "104.16.132.229" || dual[2] != "2606:4700::6810:84e5" {
+		t.Fatalf("unexpected dual binding IPs: %v", dual)
+	}
+	v4only := selectBestCFBindingIPs(ranked, "ipv4")
+	if len(v4only) != 2 || v4only[0] != "172.64.85.223" || v4only[1] != "104.16.132.229" {
+		t.Fatalf("unexpected ipv4 binding IPs: %v", v4only)
+	}
+}

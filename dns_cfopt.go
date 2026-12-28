@@ -55,10 +55,11 @@ var defaultCloudflareIPv6CIDRs = []string{
 }
 
 type CFOptRankedIP struct {
-	IP        string `json:"ip"`
-	Family    string `json:"family"` // "v4" | "v6"
-	LatencyMs int64  `json:"latency_ms"`
-	Colo      string `json:"colo,omitempty"`
+	IP        string  `json:"ip"`
+	Family    string  `json:"family"` // "v4" | "v6"
+	LatencyMs int64   `json:"latency_ms"`
+	SpeedMBps float64 `json:"speed_mbps,omitempty"`
+	Colo      string  `json:"colo,omitempty"`
 }
 
 type HostOptEntry struct {
@@ -269,7 +270,135 @@ func probeTCPOrCFEdge(ipStr string, port int, checkCFTrace bool, physIface strin
 	return lat, kv["colo"], true
 }
 
-func runCloudflareIPOptimization(family string, cidrs []string) []CFOptRankedIP {
+func probeCFEdgeDownloadSpeed(ipStr string, physIface string) float64 {
+	parsed := net.ParseIP(strings.TrimSpace(ipStr))
+	if !isAllowedHostsProbeIP(parsed) {
+		return 0
+	}
+	network := "tcp4"
+	if parsed.To4() == nil {
+		network = "tcp6"
+	}
+	dialer := &net.Dialer{
+		Timeout: 1800 * time.Millisecond,
+		Control: bindSocketToIface(physIface),
+	}
+	if network == "tcp4" {
+		if physIP := net.ParseIP(detectPhysicalIPv4()); physIP != nil {
+			dialer.LocalAddr = &net.TCPAddr{IP: physIP}
+		}
+	}
+	rawConn, err := dialer.Dial(network, net.JoinHostPort(parsed.String(), "443"))
+	if err != nil {
+		return 0
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(3200 * time.Millisecond))
+	tlsConn := tls.Client(rawConn, &tls.Config{
+		ServerName:         "speed.cloudflare.com",
+		InsecureSkipVerify: true,
+	})
+	if err := tlsConn.Handshake(); err != nil {
+		return 0
+	}
+	_, err = tlsConn.Write([]byte("GET /__down?bytes=6000000 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: mam-cfopt/2.0\r\nConnection: close\r\n\r\n"))
+	if err != nil {
+		return 0
+	}
+	buf := make([]byte, 32*1024)
+	headerDone := false
+	var headerBuf []byte
+	var totalBytes int64
+	var startAt time.Time
+	deadline := time.Now().Add(2400 * time.Millisecond)
+
+	for time.Now().Before(deadline) {
+		_ = tlsConn.SetReadDeadline(deadline)
+		n, rerr := tlsConn.Read(buf)
+		if n > 0 {
+			if !headerDone {
+				headerBuf = append(headerBuf, buf[:n]...)
+				if idx := strings.Index(string(headerBuf), "\r\n\r\n"); idx >= 0 {
+					if !strings.Contains(string(headerBuf[:idx]), "200 OK") {
+						return 0
+					}
+					headerDone = true
+					startAt = time.Now()
+					bodyPart := len(headerBuf) - (idx + 4)
+					if bodyPart > 0 {
+						totalBytes += int64(bodyPart)
+					}
+				} else if len(headerBuf) > 8192 {
+					return 0
+				}
+			} else {
+				totalBytes += int64(n)
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	if !headerDone || totalBytes < 64*1024 {
+		return 0
+	}
+	elapsed := time.Since(startAt).Seconds()
+	if elapsed < 0.05 {
+		elapsed = 0.05
+	}
+	mbps := float64(totalBytes) / (1024.0 * 1024.0) / elapsed
+	return float64(int(mbps*10+0.5)) / 10.0
+}
+
+func cfEdgeScore(it CFOptRankedIP) float64 {
+	if it.SpeedMBps > 0 {
+		return it.SpeedMBps*10.0 - float64(it.LatencyMs)*0.15
+	}
+	return -1000.0 - float64(it.LatencyMs)
+}
+
+func selectBestCFBindingIPs(ranked []CFOptRankedIP, family string) []string {
+	var v4s, v6s []string
+	seen := map[string]bool{}
+	for _, it := range ranked {
+		ip := strings.TrimSpace(it.IP)
+		p := net.ParseIP(ip)
+		if p == nil || seen[p.String()] {
+			continue
+		}
+		seen[p.String()] = true
+		if p.To4() != nil {
+			if len(v4s) < 2 {
+				v4s = append(v4s, p.String())
+			}
+		} else {
+			if len(v6s) < 2 {
+				v6s = append(v6s, p.String())
+			}
+		}
+	}
+	switch family {
+	case "ipv6":
+		if len(v6s) > 0 {
+			return v6s
+		}
+		return v4s
+	case "dual":
+		var out []string
+		out = append(out, v4s...)
+		if len(v6s) > 0 {
+			out = append(out, v6s[0])
+		}
+		return out
+	default:
+		if len(v4s) > 0 {
+			return v4s
+		}
+		return v6s
+	}
+}
+
+func runCloudflareIPOptimization(family string, cidrs []string, prevRanked ...CFOptRankedIP) []CFOptRankedIP {
 	cfOptRunMu.Lock()
 	defer cfOptRunMu.Unlock()
 
@@ -295,23 +424,31 @@ func runCloudflareIPOptimization(family string, cidrs []string) []CFOptRankedIP 
 		candidates = append(candidates, ip)
 	}
 
-	// Include popular well-known Cloudflare Anycast IPs + 3 random samples per CIDR
+	// Keep top 4 previous champions as incumbent seeds so fast IPs are never lost to random sampling
+	for i, prev := range prevRanked {
+		if i >= 4 {
+			break
+		}
+		addCand(strings.TrimSpace(prev.IP))
+	}
+	// Include popular well-known Cloudflare Anycast IPs + 7 random samples per CIDR
 	for _, wellKnown := range []string{"104.16.132.229", "104.17.112.188", "172.64.32.1", "162.159.192.1", "2606:4700::6810:84e5"} {
 		addCand(wellKnown)
 	}
 	for _, c := range cidrs {
-		for k := 0; k < 3; k++ {
+		for k := 0; k < 7; k++ {
 			addCand(sampleRandomIPFromCIDR(c, rng))
 		}
 	}
-	if len(candidates) > 54 {
-		candidates = candidates[:54]
+	if len(candidates) > 120 {
+		candidates = candidates[:120]
 	}
 
+	// Stage 1: Wide parallel latency + /cdn-cgi/trace screening (24 workers)
 	physIface := detectPhysicalIface()
 	var mu sync.Mutex
 	var results []CFOptRankedIP
-	sem := make(chan struct{}, 16)
+	sem := make(chan struct{}, 24)
 	var wg sync.WaitGroup
 
 	for _, ip := range candidates {
@@ -342,6 +479,53 @@ func runCloudflareIPOptimization(family string, cidrs []string) []CFOptRankedIP 
 	wg.Wait()
 
 	sort.Slice(results, func(i, j int) bool {
+		return results[i].LatencyMs < results[j].LatencyMs
+	})
+
+	// Stage 2: Pick up to 8 lowest-latency finalists for real HTTPS download throughput test (2 workers)
+	var finalistIdx []int
+	if family == "dual" {
+		v4c, v6c := 0, 0
+		for i, it := range results {
+			if it.Family == "v4" && v4c < 5 {
+				finalistIdx = append(finalistIdx, i)
+				v4c++
+			} else if it.Family == "v6" && v6c < 3 {
+				finalistIdx = append(finalistIdx, i)
+				v6c++
+			}
+			if len(finalistIdx) >= 8 {
+				break
+			}
+		}
+	} else {
+		for i := 0; i < len(results) && i < 8; i++ {
+			finalistIdx = append(finalistIdx, i)
+		}
+	}
+
+	dlSem := make(chan struct{}, 2)
+	var dlWg sync.WaitGroup
+	for _, idx := range finalistIdx {
+		idx := idx
+		dlWg.Add(1)
+		go func() {
+			defer dlWg.Done()
+			dlSem <- struct{}{}
+			defer func() { <-dlSem }()
+			sp := probeCFEdgeDownloadSpeed(results[idx].IP, physIface)
+			mu.Lock()
+			results[idx].SpeedMBps = sp
+			mu.Unlock()
+		}()
+	}
+	dlWg.Wait()
+
+	sort.Slice(results, func(i, j int) bool {
+		si, sj := cfEdgeScore(results[i]), cfEdgeScore(results[j])
+		if si != sj {
+			return si > sj
+		}
 		return results[i].LatencyMs < results[j].LatencyMs
 	})
 	if len(results) > 12 {
@@ -494,10 +678,11 @@ func syncOptimizedHostsToMosDNS(st DNSHostsOptState) error {
 		fmt.Fprintf(&block, "%s %s\n", dom, strings.Join(ips, " "))
 		activeCount++
 	}
-	// Also append auto-discovered CF CDN domains when cf_auto_bind is enabled
+	// Also append auto-discovered CF CDN domains when cf_auto_bind is enabled (supports dual-stack + multi-IP redundancy)
 	if st.CFAutoBind && len(st.CFRanked) > 0 {
-		bestCF := strings.TrimSpace(st.CFRanked[0].IP)
-		if net.ParseIP(bestCF) != nil {
+		bestIPs := selectBestCFBindingIPs(st.CFRanked, st.CFFamily)
+		if len(bestIPs) > 0 {
+			joinedIPs := strings.Join(bestIPs, " ")
 			excl := buildLowerSet(st.CFExcluded)
 			proxyForced := loadMosDNSRuleDomainSet(filepath.Join(mosdnsRulesDir, "proxy_domains.txt"))
 			manualSeen := map[string]bool{}
@@ -511,7 +696,7 @@ func syncOptimizedHostsToMosDNS(st DNSHostsOptState) error {
 				if dom == "" || !isSafeHostsDomain(dom) || excl[dom] || proxyForced[dom] || manualSeen[dom] {
 					continue
 				}
-				fmt.Fprintf(&block, "%s %s\n", dom, bestCF)
+				fmt.Fprintf(&block, "%s %s\n", dom, joinedIPs)
 				activeCount++
 			}
 		}
@@ -862,10 +1047,7 @@ func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 	for i, cd := range st.CFDiscovered {
 		existing[strings.ToLower(strings.TrimSpace(cd.Domain))] = i
 	}
-	bestCF := ""
-	if len(st.CFRanked) > 0 {
-		bestCF = strings.TrimSpace(st.CFRanked[0].IP)
-	}
+	bestCF := strings.Join(selectBestCFBindingIPs(st.CFRanked, st.CFFamily), " / ")
 	now := time.Now().Format("2006-01-02 15:04:05")
 	added := 0
 
@@ -978,15 +1160,13 @@ func isAllowedHostsProbePort(port int) bool {
 }
 
 func syncCFDiscoveredBoundIP(st *DNSHostsOptState) {
-	if len(st.CFRanked) == 0 {
+	bestIPs := selectBestCFBindingIPs(st.CFRanked, st.CFFamily)
+	if len(bestIPs) == 0 {
 		return
 	}
-	best := strings.TrimSpace(st.CFRanked[0].IP)
-	if best == "" {
-		return
-	}
+	bound := strings.Join(bestIPs, " / ")
 	for i := range st.CFDiscovered {
-		st.CFDiscovered[i].BoundIP = best
+		st.CFDiscovered[i].BoundIP = bound
 	}
 }
 
@@ -1009,7 +1189,7 @@ func startDNSHostsOptScheduler() {
 			}
 			lastAutoRun = time.Now()
 			if st.CFEnabled {
-				ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR)
+				ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR, st.CFRanked...)
 				if len(ranked) > 0 {
 					st.CFRanked = ranked
 					st.CFLastRunAt = time.Now().Format("2006-01-02 15:04:05")
@@ -1041,7 +1221,7 @@ func startDNSHostsOptScheduler() {
 			if lastHealth.IsZero() || now.Sub(lastHealth) >= 5*time.Minute {
 				lastHealth = now
 				if len(st.CFRanked) == 0 {
-					ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR)
+					ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR, st.CFRanked...)
 					if len(ranked) > 0 {
 						st.CFRanked = ranked
 						st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
@@ -1053,7 +1233,7 @@ func startDNSHostsOptScheduler() {
 					if _, _, ok := probeTCPOrCFEdge(st.CFRanked[0].IP, 443, true, physIface); !ok {
 						time.Sleep(1500 * time.Millisecond)
 						if _, _, ok2 := probeTCPOrCFEdge(st.CFRanked[0].IP, 443, true, physIface); !ok2 {
-							ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR)
+							ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR, st.CFRanked...)
 							if len(ranked) > 0 {
 								st.CFRanked = ranked
 								st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
@@ -1195,7 +1375,7 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 		if body.Family != "" {
 			st.CFFamily = body.Family
 		}
-		ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR)
+		ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR, st.CFRanked...)
 		dnsHostsOptMu.Lock()
 		st = loadDNSHostsOptState()
 		if body.Family != "" {
@@ -1213,7 +1393,7 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 	case p == "/api/mam/dns/cfopt/scan" && r.Method == http.MethodPost:
 		st := loadDNSHostsOptState()
 		if len(st.CFRanked) == 0 {
-			ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR)
+			ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR, st.CFRanked...)
 			if len(ranked) > 0 {
 				st.CFRanked = ranked
 				st.CFLastRunAt = time.Now().Format("2006-01-02 15:04:05")

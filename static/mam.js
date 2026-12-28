@@ -8890,7 +8890,7 @@
         '<div style="display:flex;flex-direction:column;gap:14px">' +
           '<div class="wis-card">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
-              '<div><div class="wis-card-t">☁️ Cloudflare 官方边缘网段直连优选器 (CF Anycast Optimizer)</div><div class="wis-muted" style="font-size:12px">从 Cloudflare 官方 15 个 IPv4 网段 + 7 个 IPv6 网段抽样并发直出物理口测速（TLS 握手 + /cdn-cgi/trace 机房验证），自动选出最低延迟边缘 IP</div></div>' +
+              '<div><div class="wis-card-t">☁️ Cloudflare 官方边缘网段直连优选器 (CF Anycast Optimizer)</div><div class="wis-muted" style="font-size:12px">两阶段漏斗优选：物理口直出 120 IP 并发粗筛 + Top 8 真实下行带宽测速（保留卫冕种子），自动以双栈多 IP 冗余写入 MosDNS</div></div>' +
               '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
                 '<select id="cfopt-fam" class="wis-sel" style="height:30px;box-sizing:border-box">' +
                   '<option value="ipv4" ' + (st.cf_family === 'ipv4' ? 'selected' : '') + '>仅优选 IPv4</option>' +
@@ -8902,13 +8902,14 @@
               '</div>' +
             '</div>' +
             (st.cf_last_run_at ? '<div class="wis-muted" style="font-size:11.5px;margin-bottom:8px">上次优选时间：' + esc(st.cf_last_run_at) + ' · Top ' + ranked.length + ' 边缘节点：</div>' : '') +
-            '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:8px">' +
+            '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:8px">' +
               (ranked.length ? ranked.map(function (it, idx) {
+                var spTag = it.speed_mbps ? ('<span class="wis-pill pri wis-mono" style="margin-left:4px">' + Number(it.speed_mbps).toFixed(1) + ' MB/s</span>') : '';
                 return '<div style="padding:8px 11px;border-radius:10px;border:1px solid rgba(148,163,184,.18);background:rgba(15,23,42,.38);display:flex;align-items:center;justify-content:space-between;gap:6px">' +
                   '<div style="min-width:0"><div class="wis-mono" style="font-size:12px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">#' + (idx + 1) + ' ' + esc(it.ip) + '</div><div class="wis-muted wis-mono" style="font-size:10.5px">' + esc((it.family || 'v4').toUpperCase() + (it.colo ? (' · ' + it.colo) : '')) + '</div></div>' +
-                  '<span class="wis-pill ok wis-mono">' + it.latency_ms + 'ms</span>' +
+                  '<div style="display:flex;align-items:center;flex-shrink:0"><span class="wis-pill ok wis-mono">' + it.latency_ms + 'ms</span>' + spTag + '</div>' +
                 '</div>';
-              }).join('') : '<div class="wis-muted" style="grid-column:1/-1;font-size:12px">尚未运行优选测速，点击右上角「⚡ 立即并发测速优选」即可在 4 秒内测出你家宽带直连最快的 Cloudflare 边缘 IP。</div>') +
+              }).join('') : '<div class="wis-muted" style="grid-column:1/-1;font-size:12px">尚未运行优选测速，点击右上角「⚡ 立即并发测速优选」即可在约 8 秒内完成粗筛与真实下行测速，选出你家宽带直连最快的 Cloudflare 边缘 IP。</div>') +
             '</div>' +
           '</div>' +
           '<div class="wis-card">' +
@@ -9157,11 +9158,12 @@
 
       document.getElementById('cfopt-run-btn').onclick = async function () {
         var btn = document.getElementById('cfopt-run-btn');
-        btn.disabled = true; btn.textContent = '⏳ 抽样并发测速中…';
+        btn.disabled = true; btn.textContent = '⏳ 粗筛 + 下行测速中（约 8 秒）…';
         try {
           var fam = document.getElementById('cfopt-fam').value;
           var res = await api('/dns/cfopt/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ family: fam }) });
-          toast('Cloudflare 优选完成：已选出 ' + ((res.ranked || []).length) + ' 个低延迟边缘 IP');
+          var top = (res.ranked && res.ranked[0]) || null;
+          toast('Cloudflare 两阶段优选完成：Top 1 ' + (top ? (top.ip + (top.speed_mbps ? (' · ' + top.speed_mbps + ' MB/s') : '') + ' · ' + top.latency_ms + 'ms') : ('共 ' + ((res.ranked || []).length) + ' 个节点')));
           loadDNSHostsOptPage();
         } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '⚡ 立即并发测速优选'; }
       };
