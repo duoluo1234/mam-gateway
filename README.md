@@ -2,7 +2,7 @@
 
 **100% 开源全平台双核透明代理网关与智能 DNS 牵引控制面** — `MosDNS v5 + Mihomo / sing-box`
 
-`m@m` 将开源高性能 **MosDNS v5**（解析层分流牵引引擎）与 **Mihomo (Meta)** / **sing-box**（数据面硬互斥透明代理内核）深度解耦整合，提供全中文 Liquid Glass 统一控制面（6 大模块化导航：`概览 / 监控 / 出口 / 入站 / DNS / 设置`），原生支持 **PVE LXC、KVM 虚拟机、物理机（systemd / OpenRC / OpenWrt procd）与 Docker（`amd64` + `arm64`）**，已实测完整对接 **RouterOS v7、OpenWrt 24.10 与爱快 iKuai 3.x/4.0**。
+`m@m` 将开源高性能 **MosDNS v5**（解析层分流牵引引擎）与 **Mihomo (Meta)** / **sing-box**（数据面硬互斥透明代理内核）深度解耦整合，提供全中文 Liquid Glass 统一控制面（6 大模块化导航：`概览 / 监控 / 出口 / 入站 / DNS / 设置`），原生支持 **PVE LXC、KVM 虚拟机、物理机（systemd / OpenRC / OpenWrt procd）与 Docker（`amd64` + `arm64`）**，已实测完整对接 **RouterOS v7、OpenWrt 24.10 / 25.12、ImmortalWrt 25.12 与爱快 iKuai 3.x/4.0**。
 
 ---
 
@@ -54,7 +54,7 @@
 - [核心技术特性](#核心技术特性)
 - [环境要求](#环境要求)
 - [快速部署](#快速部署)
-  - [方式一：全平台离线一体化发行包（推荐 · LXC / VM / 物理机）](#方式一全平台离线一体化发行包推荐--lxc--vm--物理机)
+  - [方式一：GitHub 一键在线安装 / 无损升级（推荐 · LXC / VM / 物理机）](#方式一github-一键在线安装--无损升级推荐--lxc--vm--物理机)
   - [方式二：Docker Compose 容器化部署](#方式二docker-compose-容器化部署)
   - [方式三：从源码静态编译](#方式三从源码静态编译)
 - [主路由对接指南](#主路由对接指南)
@@ -101,13 +101,13 @@
 - **免 Key 多源出口 IP 纯净度评分**：并发查询 RDAP 官方注册国（原生 IP vs 广播 IP）、`ipwho.is` ASN、Shodan InternetDB 开放端口与风险标签及公共 DNSBL 黑名单，输出 `0–100` 评分与扣分明细，支持任意 IP 手动体检。
 - **单节点全项沙盒验货台（零打扰现网）**：拉起独立瞬时沙盒进程直出物理网卡，不修改现网配置、不中断在线连接；支持选择网关已有节点或粘贴新节点链接（`vless://`、`trojan://`、`ss://`、`vmess://`、`hysteria2://`、`tuic://`、`socks5://`、Clash YAML）先验货（29 项 AI/流媒体真解锁 + IP 纯净度）并一键将已解锁服务分流至该节点。
 
-### 5. 多主路由自动对接、外网入口六合一、网络医生与全量备份（v1.1 ~ v1.5 演进）
+### 5. 多主路由自动对接、外网入口六合一、网络医生与全量备份（v1.1 起持续演进）
 - **DNS ↔ 代理规则双边自动联动**：在「出口 → 分流规则」或「DNS → DNS 规则与名单」任一侧增删自定义直连/代理域名，后台自动同步写齐另一侧并热重载，彻底消除双引擎规则打架。
 - **单节点手工导入 & 定时规则库更新**：支持全协议分享链接（`vless://`、`trojan://`、`ss://`、`vmess://`、`hysteria2://`、`tuic://` 等）或 Clash YAML 单条/批量直导入库（导入前自动 `mihomo -t` 校验）；MosDNS GeoIP/GeoSite 规则库支持自定义库源与每周定时自动更新开关。
 - **GitHub 自动检查更新 + Ed25519 签名校验一键热升级**：侧栏与顶栏实时展示当前版本；后台每 6 小时自动检查 GitHub Release 新版并在顶栏提示，支持面板一键热升级（官方 `SHA256SUMS.txt` + Ed25519 签名清单校验 + ELF 预检 + 12 秒看门狗探活失败自动回退，升级期间不断网并联动重启 `mam-ecmp`）。非官方下载地址必须提供 SHA-256 才会更新。
 - **上游二进制摘要校验**：Mihomo / sing-box / MosDNS / cloudflared 官方升级会校验 GitHub Release 资产自带的 SHA-256 摘要，上游缺失摘要时安全失败；自定义内核直链必须填写 64 位 SHA-256。acme.sh 引导改为在固定 Release tag 下校验 `acme.sh` 与 `dnsapi/dns_cf.sh` 后本地安装，不再 `curl | sh`。可通过环境变量 `MAM_GITHUB_TOKEN`（或 `GITHUB_TOKEN`）提高 GitHub API 额度。
 - **可选 FORWARD 默认 DROP 加固**：执行 `mam-panel -harden-forward` 会仅放行 eth0↔eth0、eth0↔utun 与 wg0 转发，并将 IPv4/IPv6 `FORWARD` 默认策略改为 `DROP`，同时安装重启后仍生效的 systemd 单元；已启用时网络自愈巡检会维持该策略。该白名单按当前网关拓扑设计，多网卡自定义拓扑请先核对规则。
-- **多主路由自动对接器（Router Adapters）**：实测完整适配 **RouterOS v7 (REST API)**、**OpenWrt 24.10 / ImmortalWrt (ubus RPC / UCI)**、**爱快 iKuai 3.x & 4.0 (HTTP/HTTPS API)**、**OPNsense** 与 **VyOS**；支持一键同步 DHCP 租约、通用拉取主路由现役端口映射防冲突、极简 FastTrack 无损加速牵引与回家/反代/STUN 端口一键联动（RouterOS 自动补齐 `dstnat` + 置于兜底丢弃前的 `forward accept`）。
+- **多主路由自动对接器（Router Adapters）**：实测完整适配 **RouterOS v7 (REST API)**、**OpenWrt 24.10 / 25.12、ImmortalWrt 25.12 (ubus RPC / UCI)**、**爱快 iKuai 3.x & 4.0 (HTTP/HTTPS API)**、**OPNsense** 与 **VyOS**；支持一键同步 DHCP 租约、通用拉取主路由现役端口映射防冲突、极简 FastTrack 无损加速牵引与回家/反代/STUN 端口一键联动（RouterOS 自动补齐 `dstnat` + 置于兜底丢弃前的 `forward accept`）。
 - **按 MAC 设备分组管控与全网定时断网联动**：预置 4 组策略，后台每 30 秒跟随 ARP/租约自动追踪换 IP；进入 `REJECT` 断网状态时自动联动 RouterOS / OpenWrt (`fw4`) / 爱快 (`acl_mac`) 实现含国内直连在内的真全网断网，到点自动恢复。
 - **抗 AI 零像素泄露实心强脱敏**：一键将全站域名、IP、密钥、UUID、订阅链接与二维码替换为不可逆实心斜纹封条，截图分享零隐私风险。
 - **外网入口六合一（原生平替 Lucky + Cloudflare Tunnel）**：内置双栈 DDNS、Let's Encrypt EC-384 自动签发续期、多域名 SNI 反代（WebSocket + CIDR 白名单）、跟随 MAC 端口映射、**纯 Go 原生 STUN 内网穿透**（RFC 3489/5780 精确 NAT1~NAT4 体检 + TCP `SO_KEEPALIVE` 长连接保活打洞 + UDP 打洞 + Webhook 自动推送 + 主路由一键放行联动）与 **Cloudflare Tunnel (`cloudflared`)** 一键安装托管（Token `0600` 隔离 + Fake-IP 旁路由自动边缘直连）。
@@ -195,9 +195,15 @@ MAM_IMAGE=mam-gateway:v1.8.1-amd64 docker compose -f docker-compose.ghcr.yml up 
 
 容器采用 `network_mode: host` 并需要 `NET_ADMIN` 权限与 `/dev/net/tun` 设备映射；持久化数据挂载在 `./data/`。
 
+首次启动后获取 `0600` 引导码并访问 `http://<网关IP>/` 初始化管理员密码：
+
+```bash
+docker exec mam-gateway cat /etc/mam/.bootstrap-token
+```
+
 ### 方式三：从源码静态编译
 
-需 Go 1.22+：
+需 Go 1.24+：
 
 ```bash
 git clone https://github.com/duoluo1234/mam-gateway.git
@@ -209,7 +215,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o mam
 构建完整离线发行包（需先将官方 `mosdns`、`mihomo`、`sing-box` 置于 `cores/linux-amd64/` 或 `cores/linux-arm64/`）：
 
 ```bash
-ARCH=amd64 VER=v1.0.0 bash package.sh
+ARCH=amd64 VER=v1.8.1 bash package.sh
 ```
 
 ---
@@ -282,7 +288,7 @@ ARCH=amd64 VER=v1.0.0 bash package.sh
 
 ### 6. 设置（Settings）
 - **代理与内核**：`Mihomo (Meta) ↔ sing-box` 硬互斥双核一键热切换（自动转换全部节点与规则并脱机校验）、MosDNS / Mihomo / sing-box 三核官方 Release 一键在线升级与自动回滚、零重载 QUIC 快速降级开关。
-- **主路由自动对接**：内置 4 步首次接入引导向导；统一对接 **RouterOS v7 / OpenWrt 24.10 / 爱快 iKuai 3.x & 4.0 / OPNsense / VyOS**，支持连通测试、DHCP 租约同步、极简 FastTrack 无损路由下发与一键脚本生成。
+- **主路由自动对接**：内置 4 步首次接入引导向导；统一对接 **RouterOS v7 / OpenWrt 24.10 / 25.12 / 爱快 iKuai 3.x & 4.0 / OPNsense / VyOS**，支持连通测试、DHCP 租约同步、极简 FastTrack 无损路由下发与一键脚本生成。
 - **网络优化**：自动识别 LXC / KVM / 物理机 / Docker，一键落地 BBRv1 + fq、网卡 GRO、旁路由 NAT 与 5 分钟自动巡检自愈；内置 RFC 9636 Slim TZif 时区设置。
 - **配置快照与全量备份**：一键导出全量 `.tar.gz` 配置包与上传迁移还原，内置定时自动备份（默认每天 1 次、仅保留最近 7 份自动轮转清理）与历史回滚。
 - **面板与外观**：多套深浅/毛玻璃主题切换、侧栏/顶栏布局切换、自定义品牌名称与管理密码鉴权保护（PBKDF2-HMAC-SHA256 600,000 轮、旧哈希登录时自动迁移、至少 8 位密码 + 可识别可信反代的暴力破解限流 + CSP/HSTS + 写操作审计日志）。
