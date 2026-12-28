@@ -158,7 +158,6 @@ if [[ -n "${WAN_IF:-}" ]]; then
   ip6tables -t nat -C POSTROUTING -o "$WAN_IF" -j MASQUERADE >/dev/null 2>&1 || \
     ip6tables -t nat -A POSTROUTING -o "$WAN_IF" -j MASQUERADE >/dev/null 2>&1 || true
 fi
-iptables -P FORWARD ACCEPT >/dev/null 2>&1 || true
 iptables -C FORWARD -d 198.18.0.0/15 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable >/dev/null 2>&1 || \
   iptables -I FORWARD 1 -d 198.18.0.0/15 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable >/dev/null 2>&1 || true
 
@@ -172,10 +171,16 @@ if [[ -f /etc/mihomo/.ldm-active-proxy ]]; then
   fi
 fi
 systemctl start "${ACTIVE_PROXY}.service"
+systemctl start mam-ecmp.service
 systemctl start mam-panel.service
+if [[ -f /etc/mam/cf-tunnel.env && -x /usr/local/bin/cloudflared ]]; then
+  systemctl start mam-cloudflared.service || true
+fi
 
 cleanup() {
+  systemctl stop mam-cloudflared.service || true
   systemctl stop mam-panel.service || true
+  systemctl stop mam-ecmp.service || true
   systemctl stop mihomo.service || true
   systemctl stop sing-box.service || true
   systemctl stop mosdns.service || true
@@ -186,5 +191,9 @@ trap cleanup SIGTERM SIGINT
 while true; do
   sleep 5
   systemctl is-active --quiet mosdns.service 2>/dev/null || systemctl start mosdns.service || true
+  systemctl is-active --quiet mam-ecmp.service 2>/dev/null || systemctl start mam-ecmp.service || true
   systemctl is-active --quiet mam-panel.service 2>/dev/null || systemctl start mam-panel.service || true
+  if [[ -f /etc/mam/cf-tunnel.env && -x /usr/local/bin/cloudflared ]]; then
+    systemctl is-active --quiet mam-cloudflared.service 2>/dev/null || systemctl start mam-cloudflared.service || true
+  fi
 done

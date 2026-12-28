@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# m@m Docker 容器轻量 systemctl 兼容层（支持 mosdns / mihomo / sing-box / mam-panel）
+# m@m Docker 容器轻量 systemctl 兼容层（支持 mosdns / mihomo / sing-box / mam-panel / mam-ecmp / mam-cloudflared）
 set -euo pipefail
 
 CMD="${1:-}"
@@ -51,6 +51,27 @@ start_svc() {
         -mihomo-api "http://127.0.0.1:9090" \
         -mihomo-config "/etc/mihomo/config.yaml" >>"$lf" 2>&1 </dev/null &
       echo $! >"$pf"
+      ;;
+    mam-ecmp)
+      GOGC=60 GOMEMLIMIT=128MiB nohup /usr/local/bin/mam-panel -ecmp-daemon >>"$lf" 2>&1 </dev/null &
+      echo $! >"$pf"
+      ;;
+    mam-cloudflared)
+      if [[ -x /usr/local/bin/cloudflared && -f /etc/mam/cf-tunnel.env ]]; then
+        local exec_cmd=""
+        if [[ -f /etc/systemd/system/mam-cloudflared.service ]]; then
+          exec_cmd="$(sed -n 's/^ExecStart=//p' /etc/systemd/system/mam-cloudflared.service | head -n 1)"
+        fi
+        [[ -n "$exec_cmd" ]] || exec_cmd="/usr/local/bin/cloudflared tunnel --no-autoupdate --protocol http2 run"
+        (
+          set -a
+          # shellcheck disable=SC1091
+          source /etc/mam/cf-tunnel.env
+          set +a
+          exec $exec_cmd
+        ) >>"$lf" 2>&1 </dev/null &
+        echo $! >"$pf"
+      fi
       ;;
     *)
       return 0
@@ -108,7 +129,31 @@ case "$CMD" in
       start_svc "${u%.service}"
     done
     ;;
-  enable|disable|daemon-reload)
+  enable)
+    shift
+    do_now=0
+    units=()
+    for arg in "$@"; do
+      if [[ "$arg" == "--now" ]]; then do_now=1; else units+=("${arg%.service}"); fi
+    done
+    if [[ "$do_now" -eq 1 ]]; then
+      for u in "${units[@]}"; do start_svc "$u"; done
+    fi
+    exit 0
+    ;;
+  disable)
+    shift
+    do_now=0
+    units=()
+    for arg in "$@"; do
+      if [[ "$arg" == "--now" ]]; then do_now=1; else units+=("${arg%.service}"); fi
+    done
+    if [[ "$do_now" -eq 1 ]]; then
+      for u in "${units[@]}"; do stop_svc "$u"; done
+    fi
+    exit 0
+    ;;
+  daemon-reload|reset-failed)
     exit 0
     ;;
   *)
