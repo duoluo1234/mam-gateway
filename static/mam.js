@@ -8890,7 +8890,7 @@
         '<div style="display:flex;flex-direction:column;gap:14px">' +
           '<div class="wis-card">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
-              '<div><div class="wis-card-t">☁️ Cloudflare 官方边缘网段直连优选器 (CF Anycast Optimizer)</div><div class="wis-muted" style="font-size:12px">两阶段漏斗优选：物理口直出 120 IP 并发粗筛 + Top 8 真实下行带宽测速（保留卫冕种子），自动以双栈多 IP 冗余写入 MosDNS</div></div>' +
+              '<div><div class="wis-card-t">☁️ Cloudflare 官方边缘网段直连优选器 (CF Anycast Optimizer)</div><div class="wis-muted" style="font-size:12px">两阶段漏斗优选：物理口直出 120 IP 并发粗筛 + Top 6 单路串行独占下行测速（保留卫冕种子），自动以双栈多 IP 冗余写入 MosDNS</div></div>' +
               '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
                 '<select id="cfopt-fam" class="wis-sel" style="height:30px;box-sizing:border-box">' +
                   '<option value="ipv4" ' + (st.cf_family === 'ipv4' ? 'selected' : '') + '>仅优选 IPv4</option>' +
@@ -9158,7 +9158,7 @@
 
       document.getElementById('cfopt-run-btn').onclick = async function () {
         var btn = document.getElementById('cfopt-run-btn');
-        btn.disabled = true; btn.textContent = '⏳ 粗筛 + 下行测速中（约 8 秒）…';
+        btn.disabled = true; btn.textContent = '⏳ 粗筛 + 单路串行测速中（约 10 秒）…';
         try {
           var fam = document.getElementById('cfopt-fam').value;
           var res = await api('/dns/cfopt/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ family: fam }) });

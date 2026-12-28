@@ -301,16 +301,16 @@ func probeCFEdgeDownloadSpeed(ipStr string, physIface string) float64 {
 	if err := tlsConn.Handshake(); err != nil {
 		return 0
 	}
-	_, err = tlsConn.Write([]byte("GET /__down?bytes=6000000 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: mam-cfopt/2.0\r\nConnection: close\r\n\r\n"))
+	_, err = tlsConn.Write([]byte("GET /__down?bytes=15000000 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: mam-cfopt/2.1\r\nConnection: close\r\n\r\n"))
 	if err != nil {
 		return 0
 	}
-	buf := make([]byte, 32*1024)
+	buf := make([]byte, 64*1024)
 	headerDone := false
 	var headerBuf []byte
 	var totalBytes int64
 	var startAt time.Time
-	deadline := time.Now().Add(2400 * time.Millisecond)
+	deadline := time.Now().Add(1800 * time.Millisecond)
 
 	for time.Now().Before(deadline) {
 		_ = tlsConn.SetReadDeadline(deadline)
@@ -482,44 +482,32 @@ func runCloudflareIPOptimization(family string, cidrs []string, prevRanked ...CF
 		return results[i].LatencyMs < results[j].LatencyMs
 	})
 
-	// Stage 2: Pick up to 8 lowest-latency finalists for real HTTPS download throughput test (2 workers)
+	// Stage 2: Pick up to 6 lowest-latency finalists and run STRICTLY SERIAL single-thread download test
+	// so each edge IP gets exclusive full-line bandwidth without competing with another download.
 	var finalistIdx []int
 	if family == "dual" {
 		v4c, v6c := 0, 0
 		for i, it := range results {
-			if it.Family == "v4" && v4c < 5 {
+			if it.Family == "v4" && v4c < 4 {
 				finalistIdx = append(finalistIdx, i)
 				v4c++
-			} else if it.Family == "v6" && v6c < 3 {
+			} else if it.Family == "v6" && v6c < 2 {
 				finalistIdx = append(finalistIdx, i)
 				v6c++
 			}
-			if len(finalistIdx) >= 8 {
+			if len(finalistIdx) >= 6 {
 				break
 			}
 		}
 	} else {
-		for i := 0; i < len(results) && i < 8; i++ {
+		for i := 0; i < len(results) && i < 6; i++ {
 			finalistIdx = append(finalistIdx, i)
 		}
 	}
 
-	dlSem := make(chan struct{}, 2)
-	var dlWg sync.WaitGroup
 	for _, idx := range finalistIdx {
-		idx := idx
-		dlWg.Add(1)
-		go func() {
-			defer dlWg.Done()
-			dlSem <- struct{}{}
-			defer func() { <-dlSem }()
-			sp := probeCFEdgeDownloadSpeed(results[idx].IP, physIface)
-			mu.Lock()
-			results[idx].SpeedMBps = sp
-			mu.Unlock()
-		}()
+		results[idx].SpeedMBps = probeCFEdgeDownloadSpeed(results[idx].IP, physIface)
 	}
-	dlWg.Wait()
 
 	sort.Slice(results, func(i, j int) bool {
 		si, sj := cfEdgeScore(results[i]), cfEdgeScore(results[j])
