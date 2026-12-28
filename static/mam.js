@@ -8927,34 +8927,30 @@
             '<div class="wis-muted" style="font-size:11.5px;margin-bottom:10px">提示：若某 CF 站点因 SNI 阻断无法直连，点击右侧「排除 / 走代理」即可永久移出优选与直连，不干扰手动规则。</div>' +
             '<div style="overflow-x:auto"><table class="wis-tbl" style="width:100%">' +
               '<thead><tr><th>已识别 CF 域名</th><th>来源内网 IP</th><th>原解析 IP</th><th>当前绑定优选 IP</th><th>生效状态</th><th>最近访问</th><th style="text-align:right">操作</th></tr></thead>' +
-              '<tbody>' + (cfDisc.length ? cfDisc.map(function (cd) {
-                var dom = String(cd.domain || '').toLowerCase();
-                var isEx = !!cfExclSet[dom];
-                var cip = String(cd.client_ip || '').trim();
-                var cname = cip && clientNameByIP[cip] ? clientNameByIP[cip] : '';
-                var clientCell = cip
-                  ? ('<span class="wis-mono" style="font-size:11.5px">' + esc(cip) + '</span>' + (cname ? (' <span class="wis-muted" style="font-size:11px">(' + esc(cname) + ')</span>') : ''))
-                  : '<span class="wis-muted">-</span>';
-                var stBadge = isEx
-                  ? '<span class="wis-pill">已排除 (走代理)</span>'
-                  : (!st.cf_auto_bind
-                    ? '<span class="wis-pill">未启用绑定</span>'
-                    : (st.cf_bypass_proxy
-                      ? '<span class="wis-pill ok">直连优选</span>'
-                      : '<span class="wis-pill warn">仅绑定 Hosts</span>'));
-                return '<tr>' +
-                  '<td class="wis-mono"><b>' + esc(cd.domain) + '</b></td>' +
-                  '<td>' + clientCell + '</td>' +
-                  '<td class="wis-mono wis-muted" style="font-size:11.5px">' + esc(cd.orig_ip || '-') + '</td>' +
-                  '<td class="wis-mono" style="color:#34d399;font-weight:700">' + esc(isEx ? '-' : (cd.bound_ip || bestCFIP || '待先跑优选')) + '</td>' +
-                  '<td>' + stBadge + '</td>' +
-                  '<td class="wis-mono wis-muted" style="font-size:11.5px">' + esc(cd.last_seen || '-') + '</td>' +
-                  '<td style="text-align:right">' + (isEx
-                    ? '<button type="button" class="wis-btn sm" data-cf-unexcl="' + esc(dom) + '">恢复优选</button>'
-                    : '<button type="button" class="wis-btn sm" data-cf-excl="' + esc(dom) + '" style="color:#fbbf24">排除 / 走代理</button>') + '</td>' +
-                '</tr>';
-              }).join('') : '<tr><td colspan="7" class="wis-muted" style="text-align:center;padding:16px">暂未识别到 CF CDN 网站，开启上方开关或点击「🔍 立即扫描 CF 网站」即可自动整理。</td></tr>') + '</tbody>' +
+              '<tbody id="cfdisc-tbody"></tbody>' +
             '</table></div>' +
+            '<div id="cfdisc-pager" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid rgba(148,163,184,.14)">' +
+              '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px">' +
+                '<span class="wis-muted">每页显示</span>' +
+                '<select id="cfdisc-ps-sel" class="wis-sel" style="width:auto;min-width:86px;height:30px;max-height:30px;padding:0 8px;box-sizing:border-box">' +
+                  '<option value="10">10 条</option>' +
+                  '<option value="20">20 条</option>' +
+                  '<option value="50">50 条</option>' +
+                  '<option value="custom">自定义</option>' +
+                '</select>' +
+                '<input id="cfdisc-ps-custom" type="number" min="1" max="200" class="wis-inp wis-mono" placeholder="条数" style="display:none;width:68px;flex:0 0 68px;height:30px;max-height:30px;padding:0 8px;box-sizing:border-box">' +
+                '<span id="cfdisc-page-info" class="wis-muted wis-mono"></span>' +
+              '</div>' +
+              '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">' +
+                '<button type="button" class="wis-btn sm" id="cfdisc-first">首页</button>' +
+                '<button type="button" class="wis-btn sm" id="cfdisc-prev">上一页</button>' +
+                '<span class="wis-muted" style="font-size:12px">第</span>' +
+                '<input id="cfdisc-jump" type="number" min="1" class="wis-inp wis-mono" style="width:56px;flex:0 0 56px;height:28px;max-height:28px;padding:0 6px;text-align:center;box-sizing:border-box">' +
+                '<span id="cfdisc-total-pages" class="wis-muted wis-mono" style="font-size:12px">/ 1 页</span>' +
+                '<button type="button" class="wis-btn sm" id="cfdisc-next">下一页</button>' +
+                '<button type="button" class="wis-btn sm" id="cfdisc-last">末页</button>' +
+              '</div>' +
+            '</div>' +
             (cfExcl.length ? (
               '<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">' +
                 '<span class="wis-muted" style="font-size:11.5px">已排除（强制走原分流/代理）：</span>' +
@@ -9029,19 +9025,124 @@
           loadDNSHostsOptPage();
         } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '🔍 立即扫描 CF 网站'; }
       };
-      root.querySelectorAll('[data-cf-excl]').forEach(function (b) {
-        b.onclick = async function () {
-          var d = String(b.getAttribute('data-cf-excl') || '').toLowerCase();
+      var cfPageSize = Number(localStorage.getItem('mam_cf_page_size') || 10);
+      if (!cfPageSize || cfPageSize < 1 || cfPageSize > 200) cfPageSize = 10;
+      var cfPage = Number(window._cfDiscPage || 1);
+      var psSel = document.getElementById('cfdisc-ps-sel');
+      var psCustom = document.getElementById('cfdisc-ps-custom');
+      if (cfPageSize === 10 || cfPageSize === 20 || cfPageSize === 50) {
+        psSel.value = String(cfPageSize);
+        psCustom.style.display = 'none';
+      } else {
+        psSel.value = 'custom';
+        psCustom.style.display = 'inline-block';
+        psCustom.value = String(cfPageSize);
+      }
+
+      function renderCFDiscTable() {
+        var total = cfDisc.length;
+        var totalPages = Math.max(1, Math.ceil(total / cfPageSize));
+        if (cfPage < 1) cfPage = 1;
+        if (cfPage > totalPages) cfPage = totalPages;
+        window._cfDiscPage = cfPage;
+        var start = (cfPage - 1) * cfPageSize;
+        var slice = cfDisc.slice(start, start + cfPageSize);
+        var tbody = document.getElementById('cfdisc-tbody');
+        if (tbody) {
+          tbody.innerHTML = slice.length ? slice.map(function (cd) {
+            var dom = String(cd.domain || '').toLowerCase();
+            var isEx = !!cfExclSet[dom];
+            var cip = String(cd.client_ip || '').trim();
+            var cname = cip && clientNameByIP[cip] ? clientNameByIP[cip] : '';
+            var clientCell = cip
+              ? ('<span class="wis-mono" style="font-size:11.5px">' + esc(cip) + '</span>' + (cname ? (' <span class="wis-muted" style="font-size:11px">(' + esc(cname) + ')</span>') : ''))
+              : '<span class="wis-muted">-</span>';
+            var stBadge = isEx
+              ? '<span class="wis-pill">已排除 (走代理)</span>'
+              : (!st.cf_auto_bind
+                ? '<span class="wis-pill">未启用绑定</span>'
+                : (st.cf_bypass_proxy
+                  ? '<span class="wis-pill ok">直连优选</span>'
+                  : '<span class="wis-pill warn">仅绑定 Hosts</span>'));
+            return '<tr>' +
+              '<td class="wis-mono"><b>' + esc(cd.domain) + '</b></td>' +
+              '<td>' + clientCell + '</td>' +
+              '<td class="wis-mono wis-muted" style="font-size:11.5px">' + esc(cd.orig_ip || '-') + '</td>' +
+              '<td class="wis-mono" style="color:#34d399;font-weight:700">' + esc(isEx ? '-' : (cd.bound_ip || bestCFIP || '待先跑优选')) + '</td>' +
+              '<td>' + stBadge + '</td>' +
+              '<td class="wis-mono wis-muted" style="font-size:11.5px">' + esc(cd.last_seen || '-') + '</td>' +
+              '<td style="text-align:right">' + (isEx
+                ? '<button type="button" class="wis-btn sm" data-cf-unexcl="' + esc(dom) + '">恢复优选</button>'
+                : '<button type="button" class="wis-btn sm" data-cf-excl="' + esc(dom) + '" style="color:#fbbf24">排除 / 走代理</button>') + '</td>' +
+            '</tr>';
+          }).join('') : '<tr><td colspan="7" class="wis-muted" style="text-align:center;padding:16px">暂未识别到 CF CDN 网站，开启上方开关或点击「🔍 立即扫描 CF 网站」即可自动整理。</td></tr>';
+        }
+        var infoEl = document.getElementById('cfdisc-page-info');
+        if (infoEl) infoEl.textContent = '共 ' + total + ' 条 · 当前第 ' + cfPage + ' / ' + totalPages + ' 页';
+        var tpEl = document.getElementById('cfdisc-total-pages');
+        if (tpEl) tpEl.textContent = '/ ' + totalPages + ' 页';
+        var jEl = document.getElementById('cfdisc-jump');
+        if (jEl) { jEl.value = String(cfPage); jEl.max = String(totalPages); }
+        document.getElementById('cfdisc-first').disabled = (cfPage <= 1);
+        document.getElementById('cfdisc-prev').disabled = (cfPage <= 1);
+        document.getElementById('cfdisc-next').disabled = (cfPage >= totalPages);
+        document.getElementById('cfdisc-last').disabled = (cfPage >= totalPages);
+        var pager = document.getElementById('cfdisc-pager');
+        if (pager) pager.style.display = total ? 'flex' : 'none';
+      }
+      renderCFDiscTable();
+
+      psSel.onchange = function () {
+        if (this.value === 'custom') {
+          psCustom.style.display = 'inline-block';
+          psCustom.value = String(cfPageSize);
+          psCustom.focus();
+          psCustom.select();
+          return;
+        }
+        psCustom.style.display = 'none';
+        cfPageSize = Math.max(1, Math.min(200, Number(this.value) || 10));
+        localStorage.setItem('mam_cf_page_size', String(cfPageSize));
+        cfPage = 1;
+        renderCFDiscTable();
+      };
+      function applyCustomPageSize() {
+        var n = Math.max(1, Math.min(200, Math.floor(Number(psCustom.value) || 10)));
+        psCustom.value = String(n);
+        cfPageSize = n;
+        localStorage.setItem('mam_cf_page_size', String(cfPageSize));
+        cfPage = 1;
+        renderCFDiscTable();
+      }
+      psCustom.onchange = applyCustomPageSize;
+      psCustom.onkeydown = function (ev) { if (ev.key === 'Enter') applyCustomPageSize(); };
+      document.getElementById('cfdisc-first').onclick = function () { cfPage = 1; renderCFDiscTable(); };
+      document.getElementById('cfdisc-prev').onclick = function () { cfPage = Math.max(1, cfPage - 1); renderCFDiscTable(); };
+      document.getElementById('cfdisc-next').onclick = function () { cfPage = cfPage + 1; renderCFDiscTable(); };
+      document.getElementById('cfdisc-last').onclick = function () { cfPage = Math.max(1, Math.ceil(cfDisc.length / cfPageSize)); renderCFDiscTable(); };
+      var jumpInp = document.getElementById('cfdisc-jump');
+      jumpInp.onchange = function () { cfPage = Math.floor(Number(this.value) || 1); renderCFDiscTable(); };
+      jumpInp.onkeydown = function (ev) { if (ev.key === 'Enter') { cfPage = Math.floor(Number(this.value) || 1); renderCFDiscTable(); } };
+
+      async function handleCFExclAction(ev) {
+        var btnEx = ev.target && ev.target.closest ? ev.target.closest('[data-cf-excl]') : null;
+        if (btnEx) {
+          var d = String(btnEx.getAttribute('data-cf-excl') || '').toLowerCase();
           if (d && cfExcl.indexOf(d) === -1) cfExcl.push(d);
           try { await saveState(); toast('已排除 ' + d + '，已移出托管 Hosts 与直连（走原分流/代理）'); loadDNSHostsOptPage(); } catch (e) { toast(e.message, true); }
-        };
-      });
-      root.querySelectorAll('[data-cf-unexcl]').forEach(function (b) {
-        b.onclick = async function () {
-          var d = String(b.getAttribute('data-cf-unexcl') || '').toLowerCase();
-          cfExcl = cfExcl.filter(function (x) { return String(x || '').toLowerCase() !== d; });
-          try { await saveState(); toast('已恢复 ' + d + ' 参与 CF 优选'); loadDNSHostsOptPage(); } catch (e) { toast(e.message, true); }
-        };
+          return;
+        }
+        var btnUn = ev.target && ev.target.closest ? ev.target.closest('[data-cf-unexcl]') : null;
+        if (btnUn) {
+          var d2 = String(btnUn.getAttribute('data-cf-unexcl') || '').toLowerCase();
+          cfExcl = cfExcl.filter(function (x) { return String(x || '').toLowerCase() !== d2; });
+          try { await saveState(); toast('已恢复 ' + d2 + ' 参与 CF 优选'); loadDNSHostsOptPage(); } catch (e) { toast(e.message, true); }
+        }
+      }
+      var cfTbodyEl = document.getElementById('cfdisc-tbody');
+      if (cfTbodyEl) cfTbodyEl.onclick = handleCFExclAction;
+      root.querySelectorAll('.wis-pill [data-cf-unexcl]').forEach(function (b) {
+        b.onclick = handleCFExclAction;
       });
 
       document.getElementById('cfopt-run-btn').onclick = async function () {
