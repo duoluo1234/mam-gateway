@@ -6410,7 +6410,7 @@
         '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,.42);border:1px solid rgba(148,163,184,.18);margin-bottom:14px">' +
           '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
             '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;cursor:pointer"><input type="checkbox" id="snap-auto-en" checked> ⏰ 定时自动备份</label>' +
-            '<select id="snap-auto-iv" class="wis-sel" style="height:30px;font-size:12px">' +
+            '<select id="snap-auto-iv" class="wis-sel" style="height:32px;font-size:12px">' +
               '<option value="6">每 6 小时</option>' +
               '<option value="12">每 12 小时</option>' +
               '<option value="24" selected>每天 1 次</option>' +
@@ -6418,7 +6418,7 @@
               '<option value="168">每周 1 次</option>' +
             '</select>' +
             '<span style="font-size:12px;color:#94a3b8">只保留最近</span>' +
-            '<input id="snap-auto-keep" type="number" min="1" max="60" value="7" class="wis-inp wis-mono" style="width:62px;height:30px;font-size:12px;text-align:center">' +
+            '<input id="snap-auto-keep" type="number" min="1" max="60" value="7" class="wis-inp wis-mono" style="width:64px;height:32px;font-size:12px;text-align:center">' +
             '<span style="font-size:12px;color:#94a3b8">份（超出自动删除最旧）</span>' +
           '</div>' +
           '<div style="display:flex;align-items:center;gap:8px">' +
