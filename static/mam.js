@@ -8913,8 +8913,11 @@
           '</div>' +
           '<div class="wis-card">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
-              '<div><div class="wis-card-t">🤖 CF CDN 网站自动识别与优选绑定</div><div class="wis-muted" style="font-size:12px">每 5 分钟自动扫描活跃访问域名，命中 Cloudflare 官方网段即绑定最优边缘 IP 写入 MosDNS 托管区；可选绕过代理直连（默认关闭，自动避开强制代理名单）</div></div>' +
+              '<div><div class="wis-card-t">🤖 CF CDN 网站自动识别与优选绑定</div><div class="wis-muted" style="font-size:12px">每 ' + (Number(st.cf_scan_interval_sec) || 300) + ' 秒自动扫描活跃访问域名，命中 Cloudflare 官方网段即绑定最优边缘 IP 写入 MosDNS 托管区；可选绕过代理直连（默认关闭，自动避开强制代理名单）</div></div>' +
               '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+                '<span class="wis-muted" style="font-size:12px">扫描间隔</span>' +
+                '<input id="cfopt-scan-sec" type="number" min="10" max="86400" class="wis-inp wis-mono" value="' + (Number(st.cf_scan_interval_sec) || 300) + '" title="自动扫描间隔（10~86400 秒）" style="width:74px;flex:0 0 74px;height:30px;max-height:30px;padding:0 8px;text-align:center;box-sizing:border-box">' +
+                '<span class="wis-muted" style="font-size:12px">秒</span>' +
                 '<button type="button" class="wis-btn sm" id="cfopt-scan-btn">🔍 立即扫描 CF 网站</button>' +
                 '<button type="button" class="wis-btn sm pri" id="cfopt-auto-save-btn">💾 保存策略</button>' +
               '</div>' +
@@ -8997,6 +9000,9 @@
         st.cf_enabled = document.getElementById('cfopt-auto').checked;
         st.cf_auto_bind = document.getElementById('cfopt-autobind').checked;
         st.cf_bypass_proxy = document.getElementById('cfopt-bypass').checked;
+        var sSec = Math.max(10, Math.min(86400, Math.floor(Number(document.getElementById('cfopt-scan-sec').value) || 300)));
+        document.getElementById('cfopt-scan-sec').value = String(sSec);
+        st.cf_scan_interval_sec = sSec;
         st.cf_discovered = cfDisc;
         st.cf_excluded = cfExcl;
         hosts.forEach(function (h, idx) {
@@ -9006,6 +9012,10 @@
         st.hosts = hosts;
         await api('/dns/hosts-opt', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(st) });
       }
+
+      document.getElementById('cfopt-scan-sec').onchange = async function () {
+        try { await saveState(); toast('已更新自动扫描间隔为 ' + st.cf_scan_interval_sec + ' 秒'); loadDNSHostsOptPage(); } catch (e) { toast(e.message, true); }
+      };
 
       document.getElementById('cfopt-auto').onchange = async function () {
         try { await saveState(); toast(this.checked ? '已开启每日定时自动重测（失效也会自动切换新边缘 IP）' : '已关闭每日定时自动重测'); } catch (e) { toast(e.message, true); }

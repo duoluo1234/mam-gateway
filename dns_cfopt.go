@@ -85,11 +85,12 @@ type CFDiscoveredDomain struct {
 }
 
 type DNSHostsOptState struct {
-	CFEnabled       bool                 `json:"cf_enabled"`
-	CFAutoBind      bool                 `json:"cf_auto_bind"`    // 自动识别访问过的 CF CDN 网站并绑定优选边缘 IP
-	CFBypassProxy   bool                 `json:"cf_bypass_proxy"` // CF 优选域名是否绕过代理直连（默认关闭，防误伤被墙站）
-	CFFamily        string               `json:"cf_family"`       // "ipv4" | "ipv6" | "dual"
-	CFIntervalHours int                  `json:"cf_interval_hours"`
+	CFEnabled         bool                 `json:"cf_enabled"`
+	CFAutoBind        bool                 `json:"cf_auto_bind"`         // 自动识别访问过的 CF CDN 网站并绑定优选边缘 IP
+	CFBypassProxy     bool                 `json:"cf_bypass_proxy"`      // CF 优选域名是否绕过代理直连（默认关闭，防误伤被墙站）
+	CFFamily          string               `json:"cf_family"`            // "ipv4" | "ipv6" | "dual"
+	CFIntervalHours   int                  `json:"cf_interval_hours"`
+	CFScanIntervalSec int                  `json:"cf_scan_interval_sec"` // 自动扫描 CF 网站间隔（秒），默认 300，范围 10~86400
 	CFCandidateCIDR []string             `json:"cf_candidate_cidrs"`
 	CFRanked        []CFOptRankedIP      `json:"cf_ranked"`
 	CFLastRunAt     string               `json:"cf_last_run_at,omitempty"`
@@ -103,16 +104,17 @@ func defaultDNSHostsOptState() DNSHostsOptState {
 	cidrs := append([]string{}, defaultCloudflareIPv4CIDRs...)
 	cidrs = append(cidrs, defaultCloudflareIPv6CIDRs...)
 	return DNSHostsOptState{
-		CFEnabled:       false,
-		CFAutoBind:      false,
-		CFBypassProxy:   false,
-		CFFamily:        "ipv4",
-		CFIntervalHours: 24,
-		CFCandidateCIDR: cidrs,
-		CFRanked:        []CFOptRankedIP{},
-		CFDiscovered:    []CFDiscoveredDomain{},
-		CFExcluded:      []string{},
-		Hosts:           []HostOptEntry{},
+		CFEnabled:         false,
+		CFAutoBind:        false,
+		CFBypassProxy:     false,
+		CFFamily:          "ipv4",
+		CFIntervalHours:   24,
+		CFScanIntervalSec: 300,
+		CFCandidateCIDR:   cidrs,
+		CFRanked:          []CFOptRankedIP{},
+		CFDiscovered:      []CFDiscoveredDomain{},
+		CFExcluded:        []string{},
+		Hosts:             []HostOptEntry{},
 	}
 }
 
@@ -128,6 +130,11 @@ func loadDNSHostsOptState() DNSHostsOptState {
 	}
 	if st.CFIntervalHours <= 0 {
 		st.CFIntervalHours = 24
+	}
+	if st.CFScanIntervalSec < 10 {
+		st.CFScanIntervalSec = 300
+	} else if st.CFScanIntervalSec > 86400 {
+		st.CFScanIntervalSec = 86400
 	}
 	if len(st.CFCandidateCIDR) == 0 {
 		st.CFCandidateCIDR = defaultDNSHostsOptState().CFCandidateCIDR
@@ -649,15 +656,14 @@ func applyCFDirectProxyCustomEntries(existing []string, activeDomains, managedDo
 			continue
 		}
 		lower := strings.ToLower(item)
-		if strings.HasPrefix(lower, "exact:") {
-			dom := strings.TrimPrefix(lower, "exact:")
-			if managedDomains[dom] && !activeDomains[dom] {
-				changed = true
-				continue
-			}
+		dom := strings.TrimPrefix(lower, "exact:")
+		if !strings.HasPrefix(dom, "+.") && !strings.HasPrefix(dom, ".") && managedDomains[dom] && !activeDomains[dom] {
+			changed = true
+			continue
 		}
-		if !seen[lower] {
+		if !seen[lower] && !seen[dom] {
 			seen[lower] = true
+			seen[dom] = true
 			out = append(out, item)
 		}
 	}
@@ -1017,48 +1023,65 @@ func startDNSHostsOptScheduler() {
 			dnsHostsOptMu.Unlock()
 		}
 	}()
-	// Lightweight 5-minute loop: health-check Top 1 CF edge IP (failover re-opt if dead) & discover new CF CDN domains
+	// Dynamic CF CDN discovery loop (configurable interval in seconds) & 5-minute Top 1 edge IP health-check
 	go func() {
-		ticker := time.NewTicker(5 * time.Minute)
+		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
+		var lastScan time.Time
+		var lastHealth time.Time
 		for range ticker.C {
 			st := loadDNSHostsOptState()
 			if !st.CFAutoBind && !st.CFEnabled {
 				continue
 			}
+			now := time.Now()
 			needSave := false
-			// Health-check current Top 1 CF edge IP; if unreachable, immediately re-optimize and switch
-			if len(st.CFRanked) == 0 {
-				ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR)
-				if len(ranked) > 0 {
-					st.CFRanked = ranked
-					st.CFLastRunAt = time.Now().Format("2006-01-02 15:04:05")
-					syncCFDiscoveredBoundIP(&st)
-					needSave = true
-				}
-			} else {
-				physIface := detectPhysicalIface()
-				if _, _, ok := probeTCPOrCFEdge(st.CFRanked[0].IP, 443, true, physIface); !ok {
-					// Double-check once before triggering failover re-optimization
-					time.Sleep(1500 * time.Millisecond)
-					if _, _, ok2 := probeTCPOrCFEdge(st.CFRanked[0].IP, 443, true, physIface); !ok2 {
-						ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR)
-						if len(ranked) > 0 {
-							st.CFRanked = ranked
-							st.CFLastRunAt = time.Now().Format("2006-01-02 15:04:05")
-							syncCFDiscoveredBoundIP(&st)
-							probeAndRankHostsEntries(&st)
-							needSave = true
+
+			// Health-check current Top 1 CF edge IP every 5 minutes; if unreachable, failover re-optimize
+			if lastHealth.IsZero() || now.Sub(lastHealth) >= 5*time.Minute {
+				lastHealth = now
+				if len(st.CFRanked) == 0 {
+					ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR)
+					if len(ranked) > 0 {
+						st.CFRanked = ranked
+						st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
+						syncCFDiscoveredBoundIP(&st)
+						needSave = true
+					}
+				} else {
+					physIface := detectPhysicalIface()
+					if _, _, ok := probeTCPOrCFEdge(st.CFRanked[0].IP, 443, true, physIface); !ok {
+						time.Sleep(1500 * time.Millisecond)
+						if _, _, ok2 := probeTCPOrCFEdge(st.CFRanked[0].IP, 443, true, physIface); !ok2 {
+							ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR)
+							if len(ranked) > 0 {
+								st.CFRanked = ranked
+								st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
+								syncCFDiscoveredBoundIP(&st)
+								probeAndRankHostsEntries(&st)
+								needSave = true
+							}
 						}
 					}
 				}
 			}
+
 			if st.CFAutoBind {
-				added, _ := scanAndBindCFDomains(&st)
-				if added > 0 {
-					needSave = true
+				scanSec := st.CFScanIntervalSec
+				if scanSec < 10 {
+					scanSec = 300
+				} else if scanSec > 86400 {
+					scanSec = 86400
+				}
+				if lastScan.IsZero() || now.Sub(lastScan) >= time.Duration(scanSec)*time.Second {
+					lastScan = now
+					added, _ := scanAndBindCFDomains(&st)
+					if added > 0 {
+						needSave = true
+					}
 				}
 			}
+
 			if needSave {
 				dnsHostsOptMu.Lock()
 				_ = saveDNSHostsOptState(st)
