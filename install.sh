@@ -2,8 +2,10 @@
 # ==============================================================================
 #  m@m Gateway — GitHub 一键在线安装 / 无损升级脚本
 #  仓库: https://github.com/duoluo1234/mam-gateway
+#  支持环境自动探测: PVE LXC / KVM·VM / 物理机 / Docker 容器 / 宿主机 --docker 一键部署
 #  用法:
 #    curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo bash
+#    curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo bash -s -- --docker
 #  可选环境变量:
 #    MAM_PORT=80           面板监听端口（默认 80）
 #    MAM_VERSION=latest    指定版本号（如 v1.5.6，默认 latest）
@@ -17,11 +19,13 @@ MAM_PORT="${MAM_PORT:-80}"
 MAM_VERSION="${MAM_VERSION:-latest}"
 GH_PROXY="${GH_PROXY:-}"
 SKIP_SINGBOX="${SKIP_SINGBOX:-0}"
+MODE="native"
 UNINSTALL=0
 
 for arg in "$@"; do
   case "$arg" in
     --uninstall) UNINSTALL=1 ;;
+    --docker) MODE="docker" ;;
     --port=*) MAM_PORT="${arg#*=}" ;;
     --version=*) MAM_VERSION="${arg#*=}" ;;
     --gh-proxy=*) GH_PROXY="${arg#*=}" ;;
@@ -32,18 +36,6 @@ if [[ "$(id -u)" -ne 0 ]]; then
   echo "❌ 请使用 root 权限运行，例如:" >&2
   echo "   curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sudo bash" >&2
   exit 1
-fi
-
-if [[ "$UNINSTALL" -eq 1 ]]; then
-  echo "正在停止并移除 m@m Gateway 系统服务（保留 /etc/mam /etc/mosdns /etc/mihomo 配置以便重装）..."
-  for svc in mam-cloudflared mam-panel mam-ecmp mihomo sing-box mosdns; do
-    systemctl disable --now "${svc}.service" 2>/dev/null || true
-    rm -f "/etc/systemd/system/${svc}.service"
-  done
-  systemctl daemon-reload 2>/dev/null || true
-  rm -f /usr/local/bin/mam-panel /etc/sysctl.d/99-mam-gateway.conf
-  echo "✅ 已卸载服务。如需彻底清空配置请手动执行: rm -rf /etc/mam /etc/mosdns /etc/mihomo /etc/sing-box"
-  exit 0
 fi
 
 # 规范化 GH_PROXY（末尾补 /）
@@ -60,6 +52,20 @@ gh_url() {
   fi
 }
 
+# 使用 github.com/<repo>/releases/latest 的 302 跳转拿最新 tag，彻底免疫 api.github.com 403 限流
+get_latest_tag() {
+  local repo="$1"
+  local url eff tag
+  url="$(gh_url "https://github.com/${repo}/releases/latest")"
+  eff="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$url" 2>/dev/null || true)"
+  tag="${eff##*/}"
+  if [[ -z "$tag" || "$tag" == "latest" || "$tag" == "releases" ]]; then
+    # 兜底尝试 GitHub API
+    tag="$(curl -fsSL "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+  fi
+  echo "$tag"
+}
+
 detect_arch() {
   local m
   m="$(uname -m)"
@@ -70,16 +76,137 @@ detect_arch() {
   esac
 }
 
+detect_platform() {
+  local virt=""
+  if command -v systemd-detect-virt >/dev/null 2>&1; then
+    virt="$(systemd-detect-virt 2>/dev/null || true)"
+  fi
+  if [[ -f /.dockerenv ]] || grep -qaE 'docker|containerd' /proc/1/cgroup 2>/dev/null || [[ "$virt" == "docker" ]]; then
+    echo "docker-container"
+  elif [[ "$virt" == "lxc" ]] || grep -qa 'container=lxc' /proc/1/environ 2>/dev/null || grep -qa '/lxc/' /proc/1/cgroup 2>/dev/null; then
+    echo "pve-lxc"
+  elif [[ "$virt" == "kvm" || "$virt" == "qemu" ]]; then
+    echo "kvm-vm"
+  elif [[ "$virt" == "vmware" || "$virt" == "microsoft" || "$virt" == "xen" ]]; then
+    echo "vm-${virt}"
+  else
+    echo "bare-metal"
+  fi
+}
+
+platform_label() {
+  case "$1" in
+    docker-container) echo "Docker 容器内部 (Container)" ;;
+    pve-lxc)          echo "PVE / Linux LXC 容器" ;;
+    kvm-vm)           echo "KVM / QEMU 虚拟机" ;;
+    vm-*)             echo "虚拟机 (${1#vm-})" ;;
+    bare-metal)       echo "物理机 (Bare-Metal)" ;;
+    *)                echo "$1" ;;
+  esac
+}
+
+if [[ "$UNINSTALL" -eq 1 ]]; then
+  echo "正在停止并移除 m@m Gateway 系统服务（保留 /etc/mam /etc/mosdns /etc/mihomo 配置以便重装）..."
+  for svc in mam-cloudflared mam-panel mam-ecmp mihomo sing-box mosdns; do
+    systemctl disable --now "${svc}.service" 2>/dev/null || true
+    rm -f "/etc/systemd/system/${svc}.service"
+  done
+  systemctl daemon-reload 2>/dev/null || true
+  rm -f /usr/local/bin/mam-panel /etc/sysctl.d/99-mam-gateway.conf
+  echo "✅ 已卸载服务。如需彻底清空配置请手动执行: rm -rf /etc/mam /etc/mosdns /etc/mihomo /etc/sing-box"
+  exit 0
+fi
+
 ARCH="$(detect_arch)"
+PLATFORM="$(detect_platform)"
+PLAT_LABEL="$(platform_label "$PLATFORM")"
 TMP_DIR="$(mktemp -d /tmp/mam-install.XXXXXX)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "=============================================================="
-echo "  m@m Gateway 一键在线安装 / 无损升级 (Linux ${ARCH})"
-echo "  核心：MosDNS v5 + Mihomo + sing-box + m@m Panel"
-echo "  仓库：https://github.com/${REPO}"
+echo "  m@m Gateway 一键在线安装 / 无损升级"
+echo "  探测环境: ${PLAT_LABEL} | 架构: linux/${ARCH} | 模式: ${MODE}"
+echo "  核心栈  : MosDNS v5 + Mihomo + sing-box + m@m Panel"
+echo "  官方仓库: https://github.com/${REPO}"
 echo "=============================================================="
 
+# TUN 设备检查与 LXC 精准提示
+if [[ ! -c /dev/net/tun ]]; then
+  echo "⚠️ 警告: 当前未检测到 /dev/net/tun 设备，透明代理 TUN 模式将无法启动！"
+  if [[ "$PLATFORM" == "pve-lxc" ]]; then
+    echo "   请在 PVE 宿主机 /etc/pve/lxc/<CTID>.conf 中追加以下两行后重启容器："
+    echo "     lxc.cgroup2.devices.allow: c 10:200 rwm"
+    echo "     lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file"
+  fi
+fi
+
+# ======================== Docker 一键部署模式 (--docker) ========================
+if [[ "$MODE" == "docker" ]]; then
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "❌ 未检测到 docker 命令，请先安装 Docker Engine 后重试。" >&2
+    exit 1
+  fi
+  DOCKER_DIR="${MAM_DOCKER_DIR:-/opt/mam-gateway-docker}"
+  echo "[Docker 1/4] 准备部署目录: ${DOCKER_DIR}"
+  mkdir -p "${DOCKER_DIR}/docker" "${DOCKER_DIR}/dist" "${DOCKER_DIR}/cores/linux-${ARCH}" "${DOCKER_DIR}/rules"
+  mkdir -p "${DOCKER_DIR}/data/mosdns" "${DOCKER_DIR}/data/mihomo" "${DOCKER_DIR}/data/sing-box" "${DOCKER_DIR}/data/wireguard" "${DOCKER_DIR}/data/mam"
+
+  RAW_BASE="https://raw.githubusercontent.com/${REPO}/main"
+  for f in Dockerfile docker-compose.yml entrypoint.sh systemctl journalctl mihomo-default.yaml; do
+    curl -fsSL -o "${DOCKER_DIR}/docker/${f}" "$(gh_url "${RAW_BASE}/docker/${f}")"
+  done
+  chmod +x "${DOCKER_DIR}/docker/entrypoint.sh" "${DOCKER_DIR}/docker/systemctl" "${DOCKER_DIR}/docker/journalctl"
+  for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_cn.txt ad_block.txt geoip_cn.txt; do
+    curl -fsSL -o "${DOCKER_DIR}/rules/${f}" "$(gh_url "${RAW_BASE}/rules/${f}")"
+  done
+
+  echo "[Docker 2/4] 从 GitHub 拉取最新版 m@m Panel + 三大核心 (${ARCH})..."
+  if [[ "$MAM_VERSION" == "latest" ]]; then
+    MAM_VERSION="$(get_latest_tag "$REPO")"
+  fi
+  [[ -n "$MAM_VERSION" ]] || { echo "❌ 获取最新版本号失败" >&2; exit 1; }
+  PANEL_TAR="mam-panel-${MAM_VERSION}-linux-${ARCH}.tar.gz"
+  BASE_DL="https://github.com/${REPO}/releases/download/${MAM_VERSION}"
+  curl -fsSL -o "${TMP_DIR}/${PANEL_TAR}" "$(gh_url "${BASE_DL}/${PANEL_TAR}")"
+  if curl -fsSL -o "${TMP_DIR}/SHA256SUMS.txt" "$(gh_url "${BASE_DL}/SHA256SUMS.txt")" 2>/dev/null; then
+    (cd "$TMP_DIR" && grep " ${PANEL_TAR}$" SHA256SUMS.txt | sha256sum -c -)
+  fi
+  tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "$TMP_DIR" mam-panel
+  install -m 0755 "${TMP_DIR}/mam-panel" "${DOCKER_DIR}/dist/mam-panel-linux-${ARCH}"
+
+  MOS_TAG="$(get_latest_tag "IrineSistiana/mosdns")"
+  curl -fsSL -o "${TMP_DIR}/mosdns.zip" "$(gh_url "https://github.com/IrineSistiana/mosdns/releases/download/${MOS_TAG}/mosdns-linux-${ARCH}.zip")"
+  unzip -qo "${TMP_DIR}/mosdns.zip" mosdns -d "$TMP_DIR"
+  install -m 0755 "${TMP_DIR}/mosdns" "${DOCKER_DIR}/cores/linux-${ARCH}/mosdns"
+
+  MIH_TAG="$(get_latest_tag "MetaCubeX/mihomo")"
+  MIH_FILE="$([[ "$ARCH" == "amd64" ]] && echo "mihomo-linux-amd64-compatible-${MIH_TAG}.gz" || echo "mihomo-linux-arm64-${MIH_TAG}.gz")"
+  curl -fsSL -o "${TMP_DIR}/mihomo.gz" "$(gh_url "https://github.com/MetaCubeX/mihomo/releases/download/${MIH_TAG}/${MIH_FILE}")"
+  gzip -dc "${TMP_DIR}/mihomo.gz" > "${DOCKER_DIR}/cores/linux-${ARCH}/mihomo"
+  chmod 0755 "${DOCKER_DIR}/cores/linux-${ARCH}/mihomo"
+
+  SB_TAG="$(get_latest_tag "SagerNet/sing-box")"
+  SB_VER="${SB_TAG#v}"
+  SB_NAME="sing-box-${SB_VER}-linux-${ARCH}"
+  curl -fsSL -o "${TMP_DIR}/sb.tar.gz" "$(gh_url "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/${SB_NAME}.tar.gz")"
+  tar -xzf "${TMP_DIR}/sb.tar.gz" -C "$TMP_DIR" "${SB_NAME}/sing-box"
+  install -m 0755 "${TMP_DIR}/${SB_NAME}/sing-box" "${DOCKER_DIR}/cores/linux-${ARCH}/sing-box"
+
+  echo "[Docker 3/4] 构建本地镜像 mam-gateway:latest..."
+  docker build --build-arg "TARGETARCH=${ARCH}" -f "${DOCKER_DIR}/docker/Dockerfile" -t mam-gateway:latest "${DOCKER_DIR}"
+
+  echo "[Docker 4/4] 启动 Docker Compose 服务 (端口 :${MAM_PORT})..."
+  sed -i "s/MAM_PORT=80/MAM_PORT=${MAM_PORT}/g" "${DOCKER_DIR}/docker/docker-compose.yml"
+  (cd "${DOCKER_DIR}/docker" && docker compose up -d)
+  echo "=============================================================="
+  echo "  ✅ m@m Gateway ${MAM_VERSION} Docker 版部署完成！"
+  echo "  📂 数据目录: ${DOCKER_DIR}/data/"
+  echo "  🔑 首次开箱引导码: docker exec mam-gateway cat /etc/mam/.bootstrap-token"
+  echo "=============================================================="
+  exit 0
+fi
+
+# ======================== 原生宿主机模式 (LXC / KVM / 物理机) ========================
 echo "[1/7] 检查并安装基础系统依赖..."
 if command -v apt-get >/dev/null 2>&1; then
   MISSING=()
@@ -106,7 +233,7 @@ fi
 
 echo "[3/7] 从 GitHub Release 获取最新 m@m Panel 并校验 SHA-256..."
 if [[ "$MAM_VERSION" == "latest" ]]; then
-  MAM_VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  MAM_VERSION="$(get_latest_tag "$REPO")"
   if [[ -z "$MAM_VERSION" ]]; then
     echo "❌ 无法获取最新 Release 版本号，请检查网络或通过 GH_PROXY / HTTPS_PROXY 重试" >&2
     exit 1
@@ -128,7 +255,7 @@ echo "  -> 已安装: $(/usr/local/bin/mam-panel --version)"
 echo "[4/7] 按需安装核心引擎（MosDNS v5 / Mihomo / sing-box，已安装则无损保留）..."
 if [[ ! -x /usr/local/bin/mosdns ]]; then
   echo "  -> 下载 MosDNS v5..."
-  MOS_TAG="$(curl -fsSL "https://api.github.com/repos/IrineSistiana/mosdns/releases/latest" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  MOS_TAG="$(get_latest_tag "IrineSistiana/mosdns")"
   MOS_URL="https://github.com/IrineSistiana/mosdns/releases/download/${MOS_TAG}/mosdns-linux-${ARCH}.zip"
   curl -fsSL -o "${TMP_DIR}/mosdns.zip" "$(gh_url "$MOS_URL")"
   unzip -qo "${TMP_DIR}/mosdns.zip" mosdns -d "$TMP_DIR"
@@ -137,7 +264,7 @@ fi
 
 if [[ ! -x /usr/local/bin/mihomo ]]; then
   echo "  -> 下载 Mihomo (Meta)..."
-  MIH_TAG="$(curl -fsSL "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  MIH_TAG="$(get_latest_tag "MetaCubeX/mihomo")"
   if [[ "$ARCH" == "amd64" ]]; then
     MIH_FILE="mihomo-linux-amd64-compatible-${MIH_TAG}.gz"
   else
@@ -151,7 +278,7 @@ fi
 
 if [[ "$SKIP_SINGBOX" != "1" && ! -x /usr/local/bin/sing-box ]]; then
   echo "  -> 下载 sing-box..."
-  SB_TAG="$(curl -fsSL "https://api.github.com/repos/SagerNet/sing-box/releases/latest" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  SB_TAG="$(get_latest_tag "SagerNet/sing-box")"
   SB_VER="${SB_TAG#v}"
   SB_NAME="sing-box-${SB_VER}-linux-${ARCH}"
   SB_URL="https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/${SB_NAME}.tar.gz"
@@ -294,6 +421,7 @@ YAML
 fi
 
 echo "[6/7] 写入内核转发参数与 systemd 服务单元..."
+mkdir -p /etc/sysctl.d /etc/systemd/system
 cat > /etc/sysctl.d/99-mam-gateway.conf <<'SYSCTL'
 net.ipv4.ip_forward = 1
 net.ipv6.conf.all.forwarding = 1
@@ -306,7 +434,9 @@ net.ipv4.conf.default.rp_filter = 0
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 SYSCTL
-sysctl --system >/dev/null 2>&1 || true
+if [[ "$PLATFORM" != "docker-container" ]]; then
+  sysctl --system >/dev/null 2>&1 || true
+fi
 
 cat > /etc/systemd/system/mosdns.service <<'UNIT'
 [Unit]
@@ -408,7 +538,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   HEALTH="$(curl -fsS "http://127.0.0.1:${MAM_PORT}/api/mam/healthz" 2>/dev/null || true)"
   LOCAL_IP="$(ip -4 route get 223.5.5.5 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || echo '127.0.0.1')"
   echo "=============================================================="
-  echo "  ✅ m@m Gateway ${MAM_VERSION} 安装 / 升级完成！"
+  echo "  ✅ m@m Gateway ${MAM_VERSION} 安装 / 升级完成！（${PLAT_LABEL}）"
   echo "  🌐 面板地址: http://${LOCAL_IP}$([[ "$MAM_PORT" != "80" ]] && echo ":${MAM_PORT}")/"
   echo "  🩺 健康探活: ${HEALTH:-pending}"
   if [[ -f /etc/mam/.bootstrap-token ]]; then
@@ -416,5 +546,9 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   fi
   echo "=============================================================="
 else
-  echo "⚠️ 当前环境未运行 systemd（如纯容器环境），二进制与配置已就绪，请按容器方式启动。"
+  echo "=============================================================="
+  echo "  ✅ 二进制与配置已全部就绪（探测环境: ${PLAT_LABEL}，未运行 systemd）"
+  echo "  💡 如需在宿主机使用 Docker 一键部署，请运行:"
+  echo "     curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sudo bash -s -- --docker"
+  echo "=============================================================="
 fi
