@@ -33,6 +33,8 @@ const (
 	dnsHostsOptStateFile = "/etc/mam/dns-hosts-opt.json"
 	mosdnsHostsOptBegin  = "# BEGIN MAM-HOSTS-OPT"
 	mosdnsHostsOptEnd    = "# END MAM-HOSTS-OPT"
+	mosdnsCFDirectBegin  = "# BEGIN MAM-CF-AUTO-DIRECT"
+	mosdnsCFDirectEnd    = "# END MAM-CF-AUTO-DIRECT"
 )
 
 var (
@@ -73,14 +75,27 @@ type HostOptEntry struct {
 	LastProbeAt string   `json:"last_probe_at,omitempty"`
 }
 
+type CFDiscoveredDomain struct {
+	Domain    string `json:"domain"`
+	OrigIP    string `json:"orig_ip,omitempty"`
+	BoundIP   string `json:"bound_ip,omitempty"`
+	FirstSeen string `json:"first_seen,omitempty"`
+	LastSeen  string `json:"last_seen,omitempty"`
+}
+
 type DNSHostsOptState struct {
-	CFEnabled       bool            `json:"cf_enabled"`
-	CFFamily        string          `json:"cf_family"` // "ipv4" | "ipv6" | "dual"
-	CFIntervalHours int             `json:"cf_interval_hours"`
-	CFCandidateCIDR []string        `json:"cf_candidate_cidrs"`
-	CFRanked        []CFOptRankedIP `json:"cf_ranked"`
-	CFLastRunAt     string          `json:"cf_last_run_at,omitempty"`
-	Hosts           []HostOptEntry  `json:"hosts"`
+	CFEnabled       bool                 `json:"cf_enabled"`
+	CFAutoBind      bool                 `json:"cf_auto_bind"`    // 自动识别访问过的 CF CDN 网站并绑定优选边缘 IP
+	CFBypassProxy   bool                 `json:"cf_bypass_proxy"` // CF 优选域名是否绕过代理直连（默认关闭，防误伤被墙站）
+	CFFamily        string               `json:"cf_family"`       // "ipv4" | "ipv6" | "dual"
+	CFIntervalHours int                  `json:"cf_interval_hours"`
+	CFCandidateCIDR []string             `json:"cf_candidate_cidrs"`
+	CFRanked        []CFOptRankedIP      `json:"cf_ranked"`
+	CFLastRunAt     string               `json:"cf_last_run_at,omitempty"`
+	CFScanLastAt    string               `json:"cf_scan_last_at,omitempty"`
+	CFDiscovered    []CFDiscoveredDomain `json:"cf_discovered"`
+	CFExcluded      []string             `json:"cf_excluded"`
+	Hosts           []HostOptEntry       `json:"hosts"`
 }
 
 func defaultDNSHostsOptState() DNSHostsOptState {
@@ -88,10 +103,14 @@ func defaultDNSHostsOptState() DNSHostsOptState {
 	cidrs = append(cidrs, defaultCloudflareIPv6CIDRs...)
 	return DNSHostsOptState{
 		CFEnabled:       false,
+		CFAutoBind:      false,
+		CFBypassProxy:   false,
 		CFFamily:        "ipv4",
 		CFIntervalHours: 24,
 		CFCandidateCIDR: cidrs,
 		CFRanked:        []CFOptRankedIP{},
+		CFDiscovered:    []CFDiscoveredDomain{},
+		CFExcluded:      []string{},
 		Hosts:           []HostOptEntry{},
 	}
 }
@@ -114,6 +133,12 @@ func loadDNSHostsOptState() DNSHostsOptState {
 	}
 	if st.CFRanked == nil {
 		st.CFRanked = []CFOptRankedIP{}
+	}
+	if st.CFDiscovered == nil {
+		st.CFDiscovered = []CFDiscoveredDomain{}
+	}
+	if st.CFExcluded == nil {
+		st.CFExcluded = []string{}
 	}
 	if st.Hosts == nil {
 		st.Hosts = []HostOptEntry{}
@@ -461,6 +486,28 @@ func syncOptimizedHostsToMosDNS(st DNSHostsOptState) error {
 		fmt.Fprintf(&block, "%s %s\n", dom, strings.Join(ips, " "))
 		activeCount++
 	}
+	// Also append auto-discovered CF CDN domains when cf_auto_bind is enabled
+	if st.CFAutoBind && len(st.CFRanked) > 0 {
+		bestCF := strings.TrimSpace(st.CFRanked[0].IP)
+		if net.ParseIP(bestCF) != nil {
+			excl := buildLowerSet(st.CFExcluded)
+			proxyForced := loadMosDNSRuleDomainSet(filepath.Join(mosdnsRulesDir, "proxy_domains.txt"))
+			manualSeen := map[string]bool{}
+			for _, h := range st.Hosts {
+				if h.Enabled {
+					manualSeen[strings.ToLower(strings.TrimSpace(h.Domain))] = true
+				}
+			}
+			for _, cd := range st.CFDiscovered {
+				dom := strings.ToLower(strings.TrimSpace(cd.Domain))
+				if dom == "" || !isSafeHostsDomain(dom) || excl[dom] || proxyForced[dom] || manualSeen[dom] {
+					continue
+				}
+				fmt.Fprintf(&block, "%s %s\n", dom, bestCF)
+				activeCount++
+			}
+		}
+	}
 	block.WriteString(mosdnsHostsOptEnd + "\n")
 
 	next := content
@@ -473,28 +520,293 @@ func syncOptimizedHostsToMosDNS(st DNSHostsOptState) error {
 		next += "\n"
 	}
 
-	if next == string(rawBytes) {
+	hostsChanged := next != string(rawBytes)
+	directChanged, directErr := syncCFDirectDomainsFile(st)
+	if directErr != nil {
+		return directErr
+	}
+	if !hostsChanged && !directChanged {
 		return nil
 	}
-	if err := atomicWriteFile(hostsFile, []byte(next), 0o644); err != nil {
-		return err
+	if hostsChanged {
+		if err := atomicWriteFile(hostsFile, []byte(next), 0o644); err != nil {
+			return err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	if out, err := exec.CommandContext(ctx, "systemctl", "restart", "mosdns.service").CombinedOutput(); err != nil || !waitMosDNSActive(4*time.Second) {
-		if rawBytes != nil {
-			_ = atomicWriteFile(hostsFile, rawBytes, 0o644)
-		} else {
-			_ = os.Remove(hostsFile)
+		if hostsChanged {
+			if rawBytes != nil {
+				_ = atomicWriteFile(hostsFile, rawBytes, 0o644)
+			} else {
+				_ = os.Remove(hostsFile)
+			}
 		}
 		rbErr := exec.Command("systemctl", "restart", "mosdns.service").Run()
 		rbNote := "已回滚"
 		if rbErr != nil || !waitMosDNSActive(3*time.Second) {
 			rbNote = "回滚重启异常"
 		}
-		return fmt.Errorf("写入 Hosts 后重启 mosdns 失败（%s）: %v (%s)", rbNote, err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("写入 Hosts/CF直连规则后重启 mosdns 失败（%s）: %v (%s)", rbNote, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// --- Cloudflare CDN Auto-Discovery & Optional Proxy Bypass ---
+
+var parsedCloudflareNets = func() []*net.IPNet {
+	var nets []*net.IPNet
+	all := append(append([]string{}, defaultCloudflareIPv4CIDRs...), defaultCloudflareIPv6CIDRs...)
+	for _, c := range all {
+		if _, ipn, err := net.ParseCIDR(c); err == nil && ipn != nil {
+			nets = append(nets, ipn)
+		}
+	}
+	return nets
+}()
+
+func isCloudflareIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	for _, n := range parsedCloudflareNets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildLowerSet(items []string) map[string]bool {
+	m := make(map[string]bool, len(items))
+	for _, s := range items {
+		k := strings.ToLower(strings.TrimSpace(s))
+		if k != "" {
+			m[k] = true
+		}
+	}
+	return m
+}
+
+func loadMosDNSRuleDomainSet(path string) map[string]bool {
+	m := map[string]bool{}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return m
+	}
+	for _, ln := range strings.Split(string(raw), "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || strings.HasPrefix(ln, "#") {
+			continue
+		}
+		ln = strings.TrimPrefix(ln, "full:")
+		ln = strings.TrimPrefix(ln, "domain:")
+		m[strings.ToLower(strings.TrimSpace(ln))] = true
+	}
+	return m
+}
+
+func replaceManagedTextBlock(raw, beginMarker, endMarker string, lines []string) string {
+	content := raw
+	if bIdx := strings.Index(content, beginMarker); bIdx >= 0 {
+		if eIdx := strings.Index(content[bIdx:], endMarker); eIdx >= 0 {
+			after := bIdx + eIdx + len(endMarker)
+			if after < len(content) && content[after] == '\n' {
+				after++
+			}
+			content = content[:bIdx] + content[after:]
+		}
+	}
+	content = strings.TrimRight(content, "\r\n")
+	if len(lines) == 0 {
+		if content != "" {
+			return content + "\n"
+		}
+		return ""
+	}
+	var sb strings.Builder
+	if content != "" {
+		sb.WriteString(content)
+		sb.WriteString("\n\n")
+	}
+	sb.WriteString(beginMarker + "\n")
+	for _, l := range lines {
+		sb.WriteString(l + "\n")
+	}
+	sb.WriteString(endMarker + "\n")
+	return sb.String()
+}
+
+func syncCFDirectDomainsFile(st DNSHostsOptState) (bool, error) {
+	directFile := filepath.Join(mosdnsRulesDir, "direct_domains.txt")
+	rawBytes, _ := os.ReadFile(directFile)
+	var lines []string
+	if st.CFAutoBind && st.CFBypassProxy && len(st.CFRanked) > 0 {
+		excl := buildLowerSet(st.CFExcluded)
+		proxyForced := loadMosDNSRuleDomainSet(filepath.Join(mosdnsRulesDir, "proxy_domains.txt"))
+		for _, cd := range st.CFDiscovered {
+			dom := strings.ToLower(strings.TrimSpace(cd.Domain))
+			if dom == "" || !isSafeHostsDomain(dom) || excl[dom] || proxyForced[dom] {
+				continue
+			}
+			lines = append(lines, "full:"+dom)
+		}
+	}
+	next := replaceManagedTextBlock(string(rawBytes), mosdnsCFDirectBegin, mosdnsCFDirectEnd, lines)
+	if next == string(rawBytes) {
+		return false, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(directFile), 0o755); err != nil {
+		return false, err
+	}
+	if err := atomicWriteFile(directFile, []byte(next), 0o644); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func collectRecentActiveHosts() []string {
+	raw, code, err := mihomoReq("GET", "/connections", nil)
+	if err != nil || code != 200 || len(raw) == 0 {
+		return nil
+	}
+	var parsed struct {
+		Connections []struct {
+			Metadata struct {
+				Host      string `json:"host"`
+				SniffHost string `json:"sniffHost"`
+			} `json:"metadata"`
+		} `json:"connections"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, c := range parsed.Connections {
+		h := strings.ToLower(strings.TrimSpace(c.Metadata.Host))
+		if h == "" {
+			h = strings.ToLower(strings.TrimSpace(c.Metadata.SniffHost))
+		}
+		if h == "" || net.ParseIP(h) != nil || !strings.Contains(h, ".") || !isSafeHostsDomain(h) {
+			continue
+		}
+		if strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".lan") || strings.HasSuffix(h, ".arpa") || h == "cloudflare.com" || strings.HasSuffix(h, ".cloudflare.com") {
+			continue
+		}
+		if !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func lookupRealIPv4Direct(ctx context.Context, domain string) net.IP {
+	physIface := detectPhysicalIface()
+	physIP := net.ParseIP(detectPhysicalIPv4())
+	r := &net.Resolver{
+		PreferGo: true,
+		Dial: func(dctx context.Context, network, address string) (net.Conn, error) {
+			d := &net.Dialer{Timeout: 2 * time.Second, Control: bindSocketToIface(physIface)}
+			if physIP != nil {
+				d.LocalAddr = &net.UDPAddr{IP: physIP}
+			}
+			return d.DialContext(dctx, "udp4", "223.5.5.5:53")
+		},
+	}
+	ips, err := r.LookupIP(ctx, "ip4", domain)
+	if err != nil {
+		return nil
+	}
+	for _, ip := range ips {
+		if v4 := ip.To4(); v4 != nil && !isFakeIPAddr(v4.String()) {
+			return v4
+		}
+	}
+	return nil
+}
+
+func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
+	candidates := collectRecentActiveHosts()
+	excl := buildLowerSet(st.CFExcluded)
+	proxyForced := loadMosDNSRuleDomainSet(filepath.Join(mosdnsRulesDir, "proxy_domains.txt"))
+	existing := map[string]int{}
+	for i, cd := range st.CFDiscovered {
+		existing[strings.ToLower(strings.TrimSpace(cd.Domain))] = i
+	}
+	bestCF := ""
+	if len(st.CFRanked) > 0 {
+		bestCF = strings.TrimSpace(st.CFRanked[0].IP)
+	}
+	now := time.Now().Format("2006-01-02 15:04:05")
+	added := 0
+
+	// Probe up to 30 new candidates concurrently (bounded semaphore = 6)
+	var toProbe []string
+	for _, h := range candidates {
+		if excl[h] || proxyForced[h] {
+			continue
+		}
+		if idx, ok := existing[h]; ok {
+			st.CFDiscovered[idx].LastSeen = now
+			if bestCF != "" {
+				st.CFDiscovered[idx].BoundIP = bestCF
+			}
+			continue
+		}
+		toProbe = append(toProbe, h)
+		if len(toProbe) >= 30 {
+			break
+		}
+	}
+	type hit struct {
+		dom string
+		ip  string
+	}
+	var mu sync.Mutex
+	var hits []hit
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for _, dom := range toProbe {
+		wg.Add(1)
+		go func(d string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ctx, cancel := context.WithTimeout(context.Background(), 2200*time.Millisecond)
+			defer cancel()
+			if ip := lookupRealIPv4Direct(ctx, d); ip != nil && isCloudflareIP(ip) {
+				mu.Lock()
+				hits = append(hits, hit{dom: d, ip: ip.String()})
+				mu.Unlock()
+			}
+		}(dom)
+	}
+	wg.Wait()
+
+	for _, h := range hits {
+		st.CFDiscovered = append(st.CFDiscovered, CFDiscoveredDomain{
+			Domain:    h.dom,
+			OrigIP:    h.ip,
+			BoundIP:   bestCF,
+			FirstSeen: now,
+			LastSeen:  now,
+		})
+		added++
+	}
+	// Refresh bound IP for all discovered entries & cap at 200
+	if bestCF != "" {
+		for i := range st.CFDiscovered {
+			st.CFDiscovered[i].BoundIP = bestCF
+		}
+	}
+	if len(st.CFDiscovered) > 200 {
+		st.CFDiscovered = st.CFDiscovered[len(st.CFDiscovered)-200:]
+	}
+	st.CFScanLastAt = now
+	return added, len(st.CFDiscovered)
 }
 
 func isSafeHostsDomain(dom string) bool {
@@ -565,6 +877,31 @@ func startDNSHostsOptScheduler() {
 			dnsHostsOptMu.Unlock()
 		}
 	}()
+	// Lightweight 5-minute CF CDN discovery loop when cf_auto_bind is enabled
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			st := loadDNSHostsOptState()
+			if !st.CFAutoBind {
+				continue
+			}
+			if len(st.CFRanked) == 0 {
+				ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR)
+				if len(ranked) > 0 {
+					st.CFRanked = ranked
+					st.CFLastRunAt = time.Now().Format("2006-01-02 15:04:05")
+				}
+			}
+			added, _ := scanAndBindCFDomains(&st)
+			if added > 0 {
+				dnsHostsOptMu.Lock()
+				_ = saveDNSHostsOptState(st)
+				_ = syncOptimizedHostsToMosDNS(st)
+				dnsHostsOptMu.Unlock()
+			}
+		}
+	}()
 }
 
 func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
@@ -621,6 +958,22 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 		// Always preserve server-computed CFRanked and CFLastRunAt; ignore client-supplied values
 		incoming.CFRanked = prev.CFRanked
 		incoming.CFLastRunAt = prev.CFLastRunAt
+		incoming.CFScanLastAt = prev.CFScanLastAt
+		if incoming.CFDiscovered == nil {
+			incoming.CFDiscovered = prev.CFDiscovered
+		}
+		if incoming.CFExcluded == nil {
+			incoming.CFExcluded = prev.CFExcluded
+		}
+		// Sanitize excluded & discovered domain lists
+		var cleanExcl []string
+		for _, d := range incoming.CFExcluded {
+			d = strings.ToLower(strings.TrimSpace(d))
+			if d != "" && isSafeHostsDomain(d) {
+				cleanExcl = append(cleanExcl, d)
+			}
+		}
+		incoming.CFExcluded = cleanExcl
 		if len(incoming.CFCandidateCIDR) == 0 {
 			incoming.CFCandidateCIDR = prev.CFCandidateCIDR
 		}
@@ -667,6 +1020,26 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 		_ = syncOptimizedHostsToMosDNS(st)
 		dnsHostsOptMu.Unlock()
 		writeJSON(w, 200, map[string]any{"ok": true, "ranked": ranked, "state": st})
+
+	case p == "/api/mam/dns/cfopt/scan" && r.Method == http.MethodPost:
+		st := loadDNSHostsOptState()
+		if len(st.CFRanked) == 0 {
+			ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR)
+			if len(ranked) > 0 {
+				st.CFRanked = ranked
+				st.CFLastRunAt = time.Now().Format("2006-01-02 15:04:05")
+			}
+		}
+		added, total := scanAndBindCFDomains(&st)
+		dnsHostsOptMu.Lock()
+		_ = saveDNSHostsOptState(st)
+		err := syncOptimizedHostsToMosDNS(st)
+		dnsHostsOptMu.Unlock()
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "added": added, "total": total, "state": st})
 
 	default:
 		writeJSON(w, 404, map[string]any{"ok": false, "error": "unknown hosts-opt endpoint"})

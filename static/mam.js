@@ -8872,6 +8872,11 @@
       var st = (r && r.state) || {};
       var ranked = st.cf_ranked || [];
       var hosts = st.hosts || [];
+      var cfDisc = st.cf_discovered || [];
+      var cfExcl = st.cf_excluded || [];
+      var cfExclSet = {};
+      cfExcl.forEach(function (d) { cfExclSet[String(d || '').toLowerCase()] = true; });
+      var bestCFIP = ranked.length ? ranked[0].ip : '';
 
       root.innerHTML =
         '<div style="display:flex;flex-direction:column;gap:14px">' +
@@ -8897,6 +8902,53 @@
                 '</div>';
               }).join('') : '<div class="wis-muted" style="grid-column:1/-1;font-size:12px">尚未运行优选测速，点击右上角「⚡ 立即并发测速优选」即可在 4 秒内测出你家宽带直连最快的 Cloudflare 边缘 IP。</div>') +
             '</div>' +
+          '</div>' +
+          '<div class="wis-card">' +
+            '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
+              '<div><div class="wis-card-t">🤖 CF CDN 网站自动识别与优选绑定</div><div class="wis-muted" style="font-size:12px">每 5 分钟自动扫描活跃访问域名，命中 Cloudflare 官方网段即绑定最优边缘 IP 写入 MosDNS 托管区；可选绕过代理直连（默认关闭，自动避开强制代理名单）</div></div>' +
+              '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+                '<button type="button" class="wis-btn sm" id="cfopt-scan-btn">🔍 立即扫描 CF 网站</button>' +
+                '<button type="button" class="wis-btn sm pri" id="cfopt-auto-save-btn">💾 保存策略</button>' +
+              '</div>' +
+            '</div>' +
+            '<div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,.16);background:rgba(15,23,42,.35);margin-bottom:10px">' +
+              '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;font-weight:600"><input type="checkbox" id="cfopt-autobind" ' + (st.cf_auto_bind ? 'checked' : '') + '> 启用自动识别并绑定优选 IP</label>' +
+              '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;font-weight:600"><input type="checkbox" id="cfopt-bypass" ' + (st.cf_bypass_proxy ? 'checked' : '') + '> 绕过代理直连出站（写入直连托管块）</label>' +
+              '<span class="wis-muted" style="font-size:11.5px">' + (st.cf_scan_last_at ? ('上次扫描：' + esc(st.cf_scan_last_at) + ' · ') : '') + '已识别 ' + cfDisc.length + ' 个' + (cfExcl.length ? (' · 已排除 ' + cfExcl.length + ' 个') : '') + '</span>' +
+            '</div>' +
+            '<div class="wis-muted" style="font-size:11.5px;margin-bottom:10px">提示：若某 CF 站点因 SNI 阻断无法直连，点击右侧「排除 / 走代理」即可永久移出优选与直连，不干扰手动规则。</div>' +
+            '<div style="overflow-x:auto"><table class="wis-tbl" style="width:100%">' +
+              '<thead><tr><th>已识别 CF 域名</th><th>原解析 IP</th><th>当前绑定优选 IP</th><th>生效状态</th><th>最近访问</th><th style="text-align:right">操作</th></tr></thead>' +
+              '<tbody>' + (cfDisc.length ? cfDisc.map(function (cd) {
+                var dom = String(cd.domain || '').toLowerCase();
+                var isEx = !!cfExclSet[dom];
+                var stBadge = isEx
+                  ? '<span class="wis-pill">已排除 (走代理)</span>'
+                  : (!st.cf_auto_bind
+                    ? '<span class="wis-pill">未启用绑定</span>'
+                    : (st.cf_bypass_proxy
+                      ? '<span class="wis-pill ok">直连优选</span>'
+                      : '<span class="wis-pill warn">仅绑定 Hosts</span>'));
+                return '<tr>' +
+                  '<td class="wis-mono"><b>' + esc(cd.domain) + '</b></td>' +
+                  '<td class="wis-mono wis-muted" style="font-size:11.5px">' + esc(cd.orig_ip || '-') + '</td>' +
+                  '<td class="wis-mono" style="color:#34d399;font-weight:700">' + esc(isEx ? '-' : (cd.bound_ip || bestCFIP || '待先跑优选')) + '</td>' +
+                  '<td>' + stBadge + '</td>' +
+                  '<td class="wis-mono wis-muted" style="font-size:11.5px">' + esc(cd.last_seen || '-') + '</td>' +
+                  '<td style="text-align:right">' + (isEx
+                    ? '<button type="button" class="wis-btn sm" data-cf-unexcl="' + esc(dom) + '">恢复优选</button>'
+                    : '<button type="button" class="wis-btn sm" data-cf-excl="' + esc(dom) + '" style="color:#fbbf24">排除 / 走代理</button>') + '</td>' +
+                '</tr>';
+              }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:16px">暂未识别到 CF CDN 网站，开启上方开关或点击「🔍 立即扫描 CF 网站」即可自动整理。</td></tr>') + '</tbody>' +
+            '</table></div>' +
+            (cfExcl.length ? (
+              '<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">' +
+                '<span class="wis-muted" style="font-size:11.5px">已排除（强制走原分流/代理）：</span>' +
+                cfExcl.map(function (ex) {
+                  return '<span class="wis-pill wis-mono" style="gap:5px">' + esc(ex) + ' <button type="button" data-cf-unexcl="' + esc(ex) + '" style="background:none;border:none;color:#f87171;cursor:pointer;padding:0;font-size:12px" title="移出排除名单">×</button></span>';
+                }).join('') +
+              '</div>'
+            ) : '') +
           '</div>' +
           '<div class="wis-card">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
@@ -8933,6 +8985,10 @@
       async function saveState() {
         st.cf_family = document.getElementById('cfopt-fam').value;
         st.cf_enabled = document.getElementById('cfopt-auto').checked;
+        st.cf_auto_bind = document.getElementById('cfopt-autobind').checked;
+        st.cf_bypass_proxy = document.getElementById('cfopt-bypass').checked;
+        st.cf_discovered = cfDisc;
+        st.cf_excluded = cfExcl;
         hosts.forEach(function (h, idx) {
           var cb = root.querySelector('[data-ho-en="' + idx + '"]');
           if (cb) h.enabled = cb.checked;
@@ -8940,6 +8996,33 @@
         st.hosts = hosts;
         await api('/dns/hosts-opt', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(st) });
       }
+
+      document.getElementById('cfopt-auto-save-btn').onclick = async function () {
+        try { await saveState(); toast('CF 自动识别与直连策略已保存并同步 MosDNS'); loadDNSHostsOptPage(); } catch (e) { toast(e.message, true); }
+      };
+      document.getElementById('cfopt-scan-btn').onclick = async function () {
+        var btn = document.getElementById('cfopt-scan-btn');
+        btn.disabled = true; btn.textContent = '⏳ 正在识别 CF 域名…';
+        try {
+          var res = await api('/dns/cfopt/scan', { method: 'POST' });
+          toast('扫描完成：新增 ' + (res.added || 0) + ' 个，累计识别 ' + (res.total || 0) + ' 个 CF CDN 网站');
+          loadDNSHostsOptPage();
+        } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '🔍 立即扫描 CF 网站'; }
+      };
+      root.querySelectorAll('[data-cf-excl]').forEach(function (b) {
+        b.onclick = async function () {
+          var d = String(b.getAttribute('data-cf-excl') || '').toLowerCase();
+          if (d && cfExcl.indexOf(d) === -1) cfExcl.push(d);
+          try { await saveState(); toast('已排除 ' + d + '，已移出托管 Hosts 与直连（走原分流/代理）'); loadDNSHostsOptPage(); } catch (e) { toast(e.message, true); }
+        };
+      });
+      root.querySelectorAll('[data-cf-unexcl]').forEach(function (b) {
+        b.onclick = async function () {
+          var d = String(b.getAttribute('data-cf-unexcl') || '').toLowerCase();
+          cfExcl = cfExcl.filter(function (x) { return String(x || '').toLowerCase() !== d; });
+          try { await saveState(); toast('已恢复 ' + d + ' 参与 CF 优选'); loadDNSHostsOptPage(); } catch (e) { toast(e.message, true); }
+        };
+      });
 
       document.getElementById('cfopt-run-btn').onclick = async function () {
         var btn = document.getElementById('cfopt-run-btn');

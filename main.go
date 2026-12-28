@@ -1433,6 +1433,7 @@ func main() {
 	mux.HandleFunc("/api/mam/dns/hosts-opt", handleDNSHostsOptAPI)
 	mux.HandleFunc("/api/mam/dns/hosts-opt/probe", handleDNSHostsOptAPI)
 	mux.HandleFunc("/api/mam/dns/cfopt/run", handleDNSHostsOptAPI)
+	mux.HandleFunc("/api/mam/dns/cfopt/scan", handleDNSHostsOptAPI)
 	mux.HandleFunc("/api/mam/external/", handleExternalAccessAPI)
 	mux.HandleFunc("/api/mam/analytics/", handleAnalyticsAPI)
 	mux.HandleFunc("/api/mam/onboarding/status", handleOnboardingStatus)
