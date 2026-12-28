@@ -1197,6 +1197,13 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, 400, map[string]any{"ok": false, "error": "STUN 转发目标格式必须为 IP:端口（如 127.0.0.1:55556）"})
 				return
 			}
+			stunHost, herr := normalizeSTUNPublicHost(incoming.STUNTunnels[i].PublicHost)
+			if herr != nil {
+				externalAccessMu.Unlock()
+				writeJSON(w, 400, map[string]any{"ok": false, "error": herr.Error()})
+				return
+			}
+			incoming.STUNTunnels[i].PublicHost = stunHost
 			if err := validateSTUNWebhookURL(incoming.STUNTunnels[i].WebhookURL); err != nil {
 				externalAccessMu.Unlock()
 				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})

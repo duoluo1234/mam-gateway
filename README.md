@@ -90,7 +90,7 @@
 - **零重载 QUIC 快速降级开关（Fast Fallback）**：通过动态增删内核 `iptables` 规则对代理域名 `UDP/443` 返回 `ICMP Port Unreachable`（`<1ms` 触发浏览器回退 HTTP/2 over TCP），切换过程不重载代理内核、零断流。
 
 ### 3. 回家入站、ECMP 竞速与全平台硬件自愈
-- **多协议回家入站**：内核态 `WireGuard`（独立于代理内核，附带 2.5s 实时下行/上行速率监控）+ `VLESS-Vision + REALITY` / `Trojan` / `Shadowsocks`，支持扫码与客户端分流模板导出。
+- **多协议回家入站**：内核态 `WireGuard`（独立于代理内核，附带 2.5s 实时下行/上行速率监控）+ `VLESS-Vision + REALITY` / `Trojan` / `Shadowsocks`，支持扫码与客户端分流模板导出，并可在导出时联动面板 STUN 规则的对外域名与当前公网端口。
 - **ECMP 多路径轻错峰竞速（Staggered Racing）**：自动识别本机真实出口 IPv4，多路轻错峰建连避开运营商高延迟慢路。
 - **全平台硬件/网络自愈引擎**：自动画像 LXC / KVM / Docker / 物理机，一键落地 BBRv1 + fq、网卡 GRO 调优、单臂旁路由 v4/v6 `MASQUERADE`、`rp_filter=0`、`accept_ra=2`、systemd `Nice` / `GOMEMLIMIT` 防 OOM 配额与 5 分钟周期自愈守护。
 - **RFC 9636 Slim TZif 时区引擎**：零外部依赖解析 Slim TZif v1–v4 与 POSIX TZ Footer，精准推算夏令时区冬夏偏移。
@@ -276,7 +276,7 @@ ARCH=amd64 VER=v1.8.2 bash package.sh
   - **TLS 证书中心**：支持 Let's Encrypt DNS-01 自动签发与续期（EC-384）、自有 PEM 导入与一键生成 10 年自签 ECC 证书；
   - **多域名 SNI 反向代理**：支持路径分流、WebSocket 透传、强制 HTTPS 与 CIDR 白名单；
   - **端口映射管理**：支持跟随内网设备 MAC 换 IP 自动追踪转发，内置**主路由现役端口映射只读总表**（默认折叠，自动防端口冲突）及**一键同步外网入口端口到主路由**；
-  - **⚡ STUN 内网穿透（原生平替 Lucky）**：纯 Go RFC 5389/3489 引擎，支持一键精准 NAT1~NAT4 体检、TCP 长连接保活与 UDP 打洞、内置转发器、端口变动 Webhook 回调及**一键联动主路由放行（RouterOS / OpenWrt / 爱快）**；
+  - **⚡ STUN 内网穿透（原生平替 Lucky）**：纯 Go RFC 5389/3489 引擎，支持一键精准 NAT1~NAT4 体检、TCP 长连接保活与 UDP 打洞、内置转发器、端口变动 Webhook 回调及**一键联动主路由放行（RouterOS / OpenWrt / 爱快）**；规则可填写对外域名（可选用已有 DDNS 域名），在入站「导出回家配置」时自动关联目标端口匹配的 STUN 规则，带出对外域名与当前公网端口，映射变化后可在弹窗内刷新；
   - **☁️ Cloudflare Tunnel (`cloudflared`)**：零公网 IP / 零端口映射内网穿透，面板一键下载安装官方 `cloudflared` 并托管 `mam-cloudflared.service`（Token `0600` 隔离不入进程命令行、Fake-IP 旁路由自动规避、支持脱敏日志查看）。
 
 ### 5. DNS

@@ -6225,6 +6225,14 @@
     var body =
       '<div style="display:flex;flex-direction:column;gap:12px">' +
         '<div class="wis-tile" id="ex-nat-tip" style="border-color:color-mix(in srgb,var(--w-accent) 45%,var(--w-line));font-size:12.5px;line-height:1.6"></div>' +
+        '<div class="wis-tile" id="ex-stun-tile" style="display:flex;flex-direction:column;gap:8px">' +
+          '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+            '<b style="font-size:12.5px">⚡ 面板 STUN 联动</b>' +
+            '<select class="wis-sel" id="ex-stun" style="flex:1;min-width:220px"><option value="">手动填写（不使用 STUN 联动）</option></select>' +
+            '<button type="button" class="wis-btn sm" id="ex-stun-refresh">🔄 刷新 STUN 地址</button>' +
+          '</div>' +
+          '<div class="wis-muted" id="ex-stun-meta" style="font-size:11.5px;line-height:1.55">可选择面板 STUN 规则，自动使用该规则的对外域名和当前公网端口；映射变化后点「刷新 STUN 地址」重新生成。</div>' +
+        '</div>' +
         '<div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">' +
           '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">公网 DDNS 域名或公网 IP</div><div style="display:flex;gap:6px;align-items:center"><input class="wis-inp wis-mono" id="ex-host" style="flex:1;min-width:0;box-sizing:border-box" value="' + esc(memHost) + '" placeholder="例如：home.example.com 或公网 IP" /><select class="wis-sel" id="ex-host-ddns" style="display:none;width:130px;flex:0 0 auto"></select></div></div>' +
           '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">外网映射端口</div><input class="wis-inp wis-mono" id="ex-port" type="number" style="width:100%;box-sizing:border-box" value="' + esc(item.port) + '" /></div>' +
@@ -6277,11 +6285,166 @@
     document.getElementById('ex-done').onclick = closeModal;
     attachDDNSPicker('ex-host', 'ex-host-ddns');
 
+    var exStunEl = document.getElementById('ex-stun');
+    var exStunMeta = document.getElementById('ex-stun-meta');
+    var exHostEl = document.getElementById('ex-host');
+    var exPortEl = document.getElementById('ex-port');
+    var manualHost = exHostEl ? exHostEl.value : '';
+    var manualPort = exPortEl ? exPortEl.value : '';
+    var stunRules = [];
+    var stunStats = {};
+    var stunDDNS = [];
+    var stunFirstLoad = true;
+
+    function stunPortFromAddr(addr) {
+      var s = String(addr || '').trim();
+      var i = s.lastIndexOf(':');
+      if (i < 0) return 0;
+      var p = parseInt(s.slice(i + 1), 10);
+      return (p > 0 && p <= 65535) ? p : 0;
+    }
+    function stunMatchingRules() {
+      return stunRules.filter(function (r) {
+        return String(r.protocol || 'tcp').toLowerCase() === 'tcp' && stunPortFromAddr(r.target_addr) === item.port;
+      });
+    }
+    function findStunRule(id) {
+      for (var i = 0; i < stunRules.length; i++) if (stunRules[i].id === id) return stunRules[i];
+      return null;
+    }
+    function stunDdnsForIP(ip) {
+      if (!ip) return '';
+      for (var i = 0; i < stunDDNS.length; i++) {
+        var d = stunDDNS[i] || {};
+        if (d.enabled && String(d.last_ip || '').toLowerCase() === String(ip).toLowerCase() && String(d.domain || '').trim()) return String(d.domain).trim();
+      }
+      return '';
+    }
+    function stunExportHost(rule, ss) {
+      if (!rule) return '';
+      var ph = String(rule.public_host || '').trim();
+      if (ph) return ph;
+      if (ss && ss.public_ip) {
+        var dom = stunDdnsForIP(ss.public_ip);
+        if (dom) return dom;
+        return String(ss.public_ip).trim();
+      }
+      return '';
+    }
+    function stunRuleReady(rule, ss) {
+      return !!(rule && rule.enabled && ss && ss.running && ss.public_ip && Number(ss.public_port) > 0);
+    }
+    function currentStunValue() {
+      var id = exStunEl ? exStunEl.value : '';
+      return id ? { rule: findStunRule(id), ss: stunStats[id] || {} } : null;
+    }
+    function syncLinkedInputs() {
+      var linked = !!(exStunEl && exStunEl.value);
+      if (exHostEl) { exHostEl.readOnly = linked; exHostEl.style.opacity = linked ? '.78' : ''; }
+      if (exPortEl) { exPortEl.readOnly = linked; exPortEl.style.opacity = linked ? '.78' : ''; }
+      var ddnsSel = document.getElementById('ex-host-ddns');
+      if (ddnsSel) ddnsSel.disabled = linked;
+    }
+    function refreshStunMeta() {
+      if (!exStunMeta) return;
+      var cur = currentStunValue();
+      if (!cur) {
+        var matches = stunMatchingRules();
+        exStunMeta.textContent = matches.length
+          ? '检测到 ' + matches.length + ' 条目标端口与本入站一致的 TCP STUN 规则；选择后会自动联动域名与公网端口。'
+          : '未找到目标端口为 :' + item.port + ' 的 TCP STUN 规则；可到「外网入口与反代 → STUN 穿透」添加，指向 127.0.0.1:' + item.port + '。';
+        return;
+      }
+      var r = cur.rule, ss = cur.ss;
+      if (!r) { exStunMeta.textContent = '所选 STUN 规则已不存在，请点「刷新 STUN 地址」重新选择。'; return; }
+      if (!r.enabled) { exStunMeta.textContent = '已选择「' + (r.name || r.id) + '」，但该 STUN 规则未启用；请先在 STUN 穿透页启用。'; return; }
+      if (!stunRuleReady(r, ss)) { exStunMeta.textContent = '已选择「' + (r.name || r.id) + '」，等待公网映射地址… 请确认 STUN 已打洞成功并点「刷新 STUN 地址」。'; return; }
+      var h = stunExportHost(r, ss);
+      var src = String(r.public_host || '').trim() ? '规则对外域名' : (stunDdnsForIP(ss.public_ip) ? '自动匹配的 DDNS 域名' : '公网 IP（未配置对外域名/匹配 DDNS）');
+      exStunMeta.textContent = '已联动「' + (r.name || r.id) + '」：' + (h || ss.public_ip) + ':' + ss.public_port + '（' + src + '）。STUN 映射变化后点「刷新 STUN 地址」重新生成。';
+    }
+    function fillFromStun(regenerate) {
+      var cur = currentStunValue();
+      if (!cur) {
+        if (exHostEl) exHostEl.value = manualHost;
+        if (exPortEl) exPortEl.value = manualPort;
+        syncLinkedInputs();
+        refreshStunMeta();
+        refreshNatTip();
+        return false;
+      }
+      var r = cur.rule, ss = cur.ss;
+      var ready = stunRuleReady(r, ss);
+      if (ready) {
+        var h = stunExportHost(r, ss);
+        if (exHostEl && h) exHostEl.value = h;
+        if (exPortEl && ss.public_port) exPortEl.value = String(ss.public_port);
+      } else if (r && r.public_host && exHostEl) {
+        exHostEl.value = String(r.public_host).trim();
+      }
+      syncLinkedInputs();
+      refreshStunMeta();
+      refreshNatTip();
+      if (regenerate && ready) doExport();
+      return ready;
+    }
+    function renderStunOptions() {
+      if (!exStunEl) return;
+      var prev = exStunEl.value;
+      var matches = stunMatchingRules().slice().sort(function (a, b) {
+        var ra = stunRuleReady(a, stunStats[a.id] || {}) ? 1 : 0;
+        var rb = stunRuleReady(b, stunStats[b.id] || {}) ? 1 : 0;
+        return rb - ra;
+      });
+      var opts = '<option value="">手动填写（不使用 STUN 联动）</option>';
+      matches.forEach(function (r) {
+        var ss = stunStats[r.id] || {};
+        var state = !r.enabled ? '未启用' : (stunRuleReady(r, ss) ? (ss.public_addr || (ss.public_ip + ':' + ss.public_port)) : '打洞中/等待映射');
+        opts += '<option value="' + esc(r.id) + '">' + esc((r.name || 'STUN') + ' · ' + String(r.protocol || 'tcp').toUpperCase() + ' :' + r.listen_port + ' → ' + (r.target_addr || '') + ' · ' + state) + '</option>';
+      });
+      exStunEl.innerHTML = opts;
+      var hasPrev = matches.some(function (r) { return r.id === prev; });
+      if (hasPrev) {
+        exStunEl.value = prev;
+      } else if (stunFirstLoad && matches.length === 1 && stunRuleReady(matches[0], stunStats[matches[0].id] || {})) {
+        exStunEl.value = matches[0].id;
+      } else {
+        exStunEl.value = '';
+      }
+      stunFirstLoad = false;
+      if (!prev && exStunEl.value) {
+        if (exHostEl) manualHost = exHostEl.value;
+        if (exPortEl) manualPort = exPortEl.value;
+      }
+      syncLinkedInputs();
+    }
+    async function loadStunState(regenerate) {
+      try {
+        var resp = await api('/external/state');
+        if (!exStunEl || !exStunEl.isConnected) return;
+        var state = (resp && resp.state) || {};
+        stunRules = Array.isArray(state.stun_tunnels) ? state.stun_tunnels : [];
+        stunStats = (resp && resp.stun_stats) || {};
+        stunDDNS = Array.isArray(state.ddns) ? state.ddns : [];
+        renderStunOptions();
+        fillFromStun(regenerate);
+      } catch (e) {
+        if (exStunMeta) exStunMeta.textContent = '读取面板 STUN 状态失败：' + (e && e.message ? e.message : e);
+      }
+    }
+
     async function doExport() {
+      if (!exHostEl || !exHostEl.isConnected) return;
       var host = (document.getElementById('ex-host').value || '').trim();
       var extPort = parseInt(document.getElementById('ex-port').value, 10) || item.port;
       var cidr = (document.getElementById('ex-cidr').value || '').trim() || '192.168.0.0/24';
       var mode = document.getElementById('ex-mode').value;
+      var stunId = (exStunEl && exStunEl.value) ? exStunEl.value : '';
+      if (stunId) {
+        var curStun = currentStunValue();
+        if (!curStun || !curStun.rule) { toast('STUN 联动规则不存在，请点刷新后重试', true); return; }
+        if (!stunRuleReady(curStun.rule, curStun.ss)) { refreshStunMeta(); refreshNatTip(); toast('STUN 尚未获得公网映射地址，请稍后点「刷新 STUN 地址」', true); return; }
+      }
       try {
         if (host) localStorage.setItem('ldm.home.host', host);
         localStorage.setItem('ldm.home.cidr', cidr);
@@ -6292,7 +6455,7 @@
         var r = await api('/inbounds/' + encodeURIComponent(item.id) + '/export', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ host: host, ext_port: extPort, home_cidr: cidr, mode: mode })
+          body: JSON.stringify({ host: host, ext_port: extPort, home_cidr: cidr, mode: mode, stun_id: stunId })
         });
         document.getElementById('ex-uri').value = r.share_uri || '';
         var qrEl = document.getElementById('ex-qr');
@@ -6318,16 +6481,36 @@
         }
         document.getElementById('ex-yaml').textContent = r.clash_yaml || '';
         document.getElementById('ex-sb').textContent = r.sing_json || '';
+        if (stunId && r.stun) {
+          var ssNow = stunStats[stunId] || (stunStats[stunId] = {});
+          ssNow.public_ip = r.stun.public_ip || ssNow.public_ip;
+          ssNow.public_port = r.stun.public_port || ssNow.public_port;
+          ssNow.running = true;
+          if (ssNow.public_ip && ssNow.public_port) ssNow.public_addr = ssNow.public_ip + ':' + ssNow.public_port;
+          if (r.host && exHostEl) exHostEl.value = r.host;
+          if (r.ext_port && exPortEl) exPortEl.value = String(r.ext_port);
+          refreshStunMeta();
+          refreshNatTip();
+        }
         document.getElementById('ex-out').style.display = 'flex';
       } catch (e) { toast('生成失败: ' + e.message, true); }
       finally { btn.disabled = false; btn.textContent = '生成回家配置'; }
     }
     function refreshNatTip() {
-      var ep = parseInt(document.getElementById('ex-port').value, 10) || item.port;
       var tipEl = document.getElementById('ex-nat-tip');
-      if (tipEl) {
-        tipEl.innerHTML = '<b>主路由放行提示：</b>请在主路由将外网端口 <span class="wis-pill acc">TCP + UDP :' + ep + '</span> 转发至本机 <span class="wis-mono"><b>' + esc(gwIP) + ':' + item.port + '</b></span>（若走 IPv6 直连则放行目标端口 :' + item.port + ' 入站防火墙；切勿暴露面板 80 或 DNS 53 端口）。';
+      if (!tipEl) return;
+      var cur = currentStunValue();
+      if (cur && cur.rule) {
+        var ss = cur.ss || {};
+        if (stunRuleReady(cur.rule, ss)) {
+          tipEl.innerHTML = '<b>STUN 联动：</b>使用面板 STUN 规则的公网入口 <span class="wis-pill acc wis-mono">' + esc(stunExportHost(cur.rule, ss) || ss.public_ip) + ':' + esc(ss.public_port) + '</span>。该端口由打洞映射自动获得，无需再为它添加常规端口映射；若主路由拦截，请在 STUN 穿透页「联动主路由放行」。映射变化后点「刷新 STUN 地址」并重新生成配置。';
+        } else {
+          tipEl.innerHTML = '<b>STUN 联动：</b>已选择「' + esc(cur.rule.name || cur.rule.id) + '」，正在等待公网映射地址；打洞成功后点「刷新 STUN 地址」。';
+        }
+        return;
       }
+      var ep = parseInt(exPortEl.value, 10) || item.port;
+      tipEl.innerHTML = '<b>主路由放行提示：</b>请在主路由将外网端口 <span class="wis-pill acc">TCP + UDP :' + ep + '</span> 转发至本机 <span class="wis-mono"><b>' + esc(gwIP) + ':' + item.port + '</b></span>（若走 IPv6 直连则放行目标端口 :' + item.port + ' 入站防火墙；切勿暴露面板 80 或 DNS 53 端口）。';
     }
     refreshNatTip();
     document.getElementById('ex-port').oninput = refreshNatTip;
@@ -6343,7 +6526,21 @@
     document.getElementById('ex-cp-v2r').onclick = function () { copyText(document.getElementById('ex-v2r').textContent); };
     document.getElementById('ex-cp-yaml').onclick = function () { copyText(document.getElementById('ex-yaml').textContent); };
     document.getElementById('ex-cp-sb').onclick = function () { copyText(document.getElementById('ex-sb').textContent); };
-    doExport();
+    if (exHostEl) exHostEl.addEventListener('input', function () { if (!(exStunEl && exStunEl.value)) manualHost = exHostEl.value; });
+    if (exPortEl) exPortEl.addEventListener('input', function () { if (!(exStunEl && exStunEl.value)) manualPort = exPortEl.value; });
+    if (exStunEl) exStunEl.onchange = function () {
+      var linked = !!exStunEl.value;
+      if (linked && exHostEl && !exHostEl.readOnly) manualHost = exHostEl.value;
+      if (linked && exPortEl && !exPortEl.readOnly) manualPort = exPortEl.value;
+      fillFromStun(true);
+      if (!linked) doExport();
+    };
+    var exStunRefresh = document.getElementById('ex-stun-refresh');
+    if (exStunRefresh) exStunRefresh.onclick = function () {
+      exStunRefresh.disabled = true;
+      loadStunState(true).finally(function () { exStunRefresh.disabled = false; });
+    };
+    loadStunState(false).then(function () { return doExport(); }).catch(function () { return doExport(); });
   }
 
   /* ==========================================================================
@@ -9655,11 +9852,16 @@
               '<select id="stun-proto" class="wis-sel" style="width:92px"><option value="tcp">TCP</option><option value="udp">UDP</option></select>' +
               '<input id="stun-lport" type="number" class="wis-inp wis-mono" placeholder="本机源端口" value="15556" style="width:105px">' +
               '<input id="stun-target" class="wis-inp wis-mono" placeholder="内网目标 (如 127.0.0.1:55556)" style="width:205px">' +
+              '<input id="stun-host" class="wis-inp wis-mono" list="stun-ddns-list" placeholder="对外域名（可选，导出联动）" style="width:220px">' +
               '<input id="stun-webhook" class="wis-inp wis-mono" placeholder="可选：端口变动 Webhook URL" style="flex:1;min-width:200px">' +
               '<button type="button" class="wis-btn sm pri" id="stun-add">+ 添加穿透</button>' +
             '</div>' +
+            '<datalist id="stun-ddns-list">' + (ddns || []).map(function (d) {
+              var dom = String((d && d.domain) || '').trim();
+              return dom ? '<option value="' + esc(dom) + '"></option>' : '';
+            }).join('') + '</datalist>' +
             '<div style="overflow-x:auto"><table class="wis-tbl" style="width:100%">' +
-              '<thead><tr><th>启用</th><th>名称</th><th>协议 / 源端口 → 目标</th><th>实时公网映射地址</th><th>保活 / Webhook / 流量</th><th style="text-align:right">操作</th></tr></thead>' +
+              '<thead><tr><th>启用</th><th>名称</th><th>协议 / 源端口 → 目标</th><th>对外域名（导出用）</th><th>实时公网映射地址</th><th>保活 / Webhook / 流量</th><th style="text-align:right">操作</th></tr></thead>' +
               '<tbody>' + (stunList.length ? stunList.map(function (sr, si) {
                 var ss = stunStats[sr.id] || {};
                 var pubHtml = ss.public_addr
@@ -9673,6 +9875,7 @@
                   '<td><input type="checkbox" data-stun-en="' + si + '" ' + (sr.enabled ? 'checked' : '') + '></td>' +
                   '<td><b>' + esc(sr.name || 'STUN穿透') + '</b></td>' +
                   '<td class="wis-mono" style="font-size:11.5px"><span class="wis-pill acc">' + esc((sr.protocol || 'tcp').toUpperCase()) + '</span> :' + sr.listen_port + ' → ' + esc(sr.target_addr) + '</td>' +
+                  '<td><input class="wis-inp wis-mono" data-stun-host="' + si + '" list="stun-ddns-list" value="' + esc(sr.public_host || '') + '" placeholder="留空自动匹配 DDNS" style="font-size:11.5px;min-width:160px;width:100%;box-sizing:border-box" /></td>' +
                   '<td>' + pubHtml + '</td>' +
                   '<td class="wis-muted wis-mono" style="font-size:11px">' + esc(meta.join(' · ')) + '</td>' +
                   '<td style="text-align:right;white-space:nowrap">' +
@@ -9680,14 +9883,15 @@
                     '<button type="button" class="wis-btn sm" data-stun-del="' + si + '" style="color:#f87171">删除</button>' +
                   '</td>' +
                 '</tr>';
-              }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:14px">暂无 STUN 内网穿透规则（可先点击右上角「检测当前 NAT 类型」）</td></tr>') + '</tbody>' +
+              }).join('') : '<tr><td colspan="7" class="wis-muted" style="text-align:center;padding:14px">暂无 STUN 内网穿透规则（可先点击右上角「检测当前 NAT 类型」）</td></tr>') + '</tbody>' +
             '</table></div>' +
           '</div>' +
           extGuideBox('使用说明与 NAT1 前置条件（STUN 内网穿透）', [
             '<b>1. 先测 NAT 类型：</b>点击右上角「🔍 检测当前 NAT 类型」。只有 <b>Full Cone (NAT1 / 全锥型)</b> 宽带支持任意外网客户端直连打洞；若为 <b>NAT3 / NAT4</b>（或主路由未开 Full Cone），建议直接使用「☁️ CF Tunnel」。',
             '<b>2. 协议与保活原理：</b><b>TCP</b> 适合 VLESS+REALITY / Trojan / Web 反代（内置 <code>SO_KEEPALIVE</code> 长连接保活防运营商 CGNAT 回收端口）；<b>UDP</b> 适合 WireGuard / Hysteria2。',
             '<b>3. 旁路由必须联动主路由放行：</b>添加规则后点击「🔗 联动主路由放行」，将本机源端口（如 <code>15556</code>）在主路由做好 <code>DNAT + 防火墙 Forward 放行</code>，否则外网穿透包会被主路由拦截。',
-            '<b>4. Webhook 端口变动通知：</b>支持自定义 URL 推送 JSON，模板可用变量 <code>#{ip}</code>、<code>#{port}</code>、<code>#{addr}</code>、<code>#{name}</code>、<code>#{proto}</code>，可对接通知机器人、Sub-Store 或 Cloudflare Worker 302 跳转。'
+            '<b>4. Webhook 端口变动通知：</b>支持自定义 URL 推送 JSON，模板可用变量 <code>#{ip}</code>、<code>#{port}</code>、<code>#{addr}</code>、<code>#{name}</code>、<code>#{proto}</code>，可对接通知机器人、Sub-Store 或 Cloudflare Worker 302 跳转。',
+            '<b>5. 导出联动：</b>可在规则上填写「对外域名」（支持选择已有 DDNS 域名），回家入站的「导出回家配置」会自动列出目标端口匹配的 TCP STUN 规则，并使用该域名和当前公网端口；没填对外域名时，会优先匹配解析到当前 STUN 公网 IP 的 DDNS 域名，否则回退为公网 IP。STUN 公网端口变化后，在导出弹窗点「刷新 STUN 地址」重新生成客户端配置。'
           ]) +
           '</div>' +
 
@@ -10105,6 +10309,7 @@
         stunAdd.onclick = function () {
           var lp = Number(document.getElementById('stun-lport').value);
           var tgt = document.getElementById('stun-target').value.trim();
+          var host = document.getElementById('stun-host').value.trim();
           var wh = document.getElementById('stun-webhook').value.trim();
           if (!lp || !tgt) { toast('请填写本机源端口与内网目标地址 (IP:端口)', true); return; }
           stunList.push({
@@ -10114,6 +10319,7 @@
             protocol: document.getElementById('stun-proto').value,
             listen_port: lp,
             target_addr: tgt,
+            public_host: host,
             keepalive_sec: 25,
             webhook_url: wh
           });
@@ -10125,6 +10331,14 @@
       });
       root.querySelectorAll('[data-stun-en]').forEach(function (b) {
         b.onchange = function () { stunList[Number(b.getAttribute('data-stun-en'))].enabled = b.checked; saveExtState(); };
+      });
+      root.querySelectorAll('[data-stun-host]').forEach(function (inp) {
+        inp.onchange = function () {
+          var idx = Number(inp.getAttribute('data-stun-host'));
+          if (!stunList[idx]) return;
+          stunList[idx].public_host = inp.value.trim();
+          saveExtState('STUN 对外域名已保存');
+        };
       });
       root.querySelectorAll('[data-stun-del]').forEach(function (b) {
         b.onclick = function () { stunList.splice(Number(b.getAttribute('data-stun-del')), 1); saveExtState('STUN 穿透规则已删除'); };

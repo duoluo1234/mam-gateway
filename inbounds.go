@@ -647,6 +647,7 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 			ExtPort  int    `json:"ext_port"`
 			HomeCIDR string `json:"home_cidr"`
 			Mode     string `json:"mode"` // "home_only" | "home_proxy"
+			STUNID   string `json:"stun_id"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		st := loadInboundsState()
@@ -677,9 +678,51 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 		if mode != "home_proxy" {
 			mode = "home_only"
 		}
+		stunLinked := false
+		var stunInfo map[string]any
+		if stunID := strings.TrimSpace(req.STUNID); stunID != "" {
+			externalAccessMu.RLock()
+			extState := loadExternalAccessState()
+			externalAccessMu.RUnlock()
+			var stunRule *STUNTunnelRule
+			for i := range extState.STUNTunnels {
+				if extState.STUNTunnels[i].ID == stunID {
+					stunRule = &extState.STUNTunnels[i]
+					break
+				}
+			}
+			if stunRule == nil {
+				writeJSON(w, 404, map[string]any{"ok": false, "error": "STUN 规则不存在"})
+				return
+			}
+			if !stunRuleMatchesInbound(*stunRule, *target) {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "STUN 规则未转发到当前入站端口（需要 TCP 且内网目标端口一致）"})
+				return
+			}
+			stunStatus, ok := collectSTUNStats()[stunID]
+			if !ok {
+				writeJSON(w, 409, map[string]any{"ok": false, "code": "stun_not_ready", "error": "STUN 尚未获得公网映射地址，请确认穿透规则已启用并打洞成功"})
+				return
+			}
+			stunHost, stunPort, serr := resolveSTUNExportEndpoint(*stunRule, stunStatus, extState.DDNS)
+			if serr != nil {
+				writeJSON(w, 409, map[string]any{"ok": false, "code": "stun_not_ready", "error": serr.Error()})
+				return
+			}
+			host = stunHost
+			port = stunPort
+			stunLinked = true
+			stunInfo = map[string]any{
+				"id":          stunRule.ID,
+				"name":        stunRule.Name,
+				"public_ip":   stunStatus.PublicIP,
+				"public_port": stunStatus.PublicPort,
+				"host":        host,
+			}
+		}
 		shareURI, clashYAML, singJSON := buildHomeExportConfigs(*target, host, port, cidr, mode)
 		v2RulesCompact, v2RulesPretty := buildV2RayNGRoutingRuleset(cidr, mode)
-		writeJSON(w, 200, map[string]any{
+		resp := map[string]any{
 			"ok":                   true,
 			"name":                 target.Name,
 			"protocol":             target.Protocol,
@@ -689,7 +732,14 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 			"v2rayng_rules_qr_svg": renderLocalQRSVG(v2RulesCompact),
 			"clash_yaml":           clashYAML,
 			"sing_json":            singJSON,
-		})
+			"host":                 host,
+			"ext_port":             port,
+			"stun_linked":          stunLinked,
+		}
+		if stunInfo != nil {
+			resp["stun"] = stunInfo
+		}
+		writeJSON(w, 200, resp)
 		return
 	}
 
