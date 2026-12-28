@@ -218,16 +218,69 @@ func installCloudflaredBinary() (string, error) {
 	return strings.TrimSpace(strings.Split(string(verOut), "\n")[0]), nil
 }
 
-func readCFTunnelRecentLogs(tok string) string {
-	out, err := exec.Command("journalctl", "-u", cfTunnelServiceName, "-n", "20", "--no-pager", "-o", "short-iso").CombinedOutput()
+type CFTunnelRoute struct {
+	Hostname string `json:"hostname"`
+	Service  string `json:"service"`
+}
+
+func parseCFTunnelRoutesFromLogs(raw string) []CFTunnelRoute {
+	var routes []CFTunnelRoute
+	lines := strings.Split(raw, "\n")
+	// Scan from newest to oldest for the latest "Updated to new configuration"
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lines[i]
+		idx := strings.Index(line, "config=\"")
+		if idx < 0 {
+			continue
+		}
+		rest := line[idx+len("config=\""):]
+		// Find closing quote before " version=" or end of line
+		endIdx := strings.LastIndex(rest, "\"")
+		if endIdx <= 0 {
+			continue
+		}
+		cfgStr := strings.ReplaceAll(rest[:endIdx], `\"`, `"`)
+		cfgStr = strings.ReplaceAll(cfgStr, `\\`, `\`)
+		var parsed struct {
+			Ingress []struct {
+				Hostname string `json:"hostname"`
+				Service  string `json:"service"`
+			} `json:"ingress"`
+		}
+		if err := json.Unmarshal([]byte(cfgStr), &parsed); err != nil {
+			continue
+		}
+		for _, ing := range parsed.Ingress {
+			h := strings.TrimSpace(ing.Hostname)
+			if h == "" {
+				continue
+			}
+			routes = append(routes, CFTunnelRoute{
+				Hostname: h,
+				Service:  strings.TrimSpace(ing.Service),
+			})
+		}
+		return routes
+	}
+	return routes
+}
+
+func readCFTunnelRecentLogs(tok string) (string, []CFTunnelRoute) {
+	out, err := exec.Command("journalctl", "-u", cfTunnelServiceName, "-n", "120", "--no-pager", "-o", "short-iso").CombinedOutput()
 	if err != nil {
-		return ""
+		return "", nil
 	}
-	s := strings.TrimSpace(string(out))
+	full := strings.TrimSpace(string(out))
 	if tok != "" && len(tok) > 12 {
-		s = strings.ReplaceAll(s, tok, "********")
+		full = strings.ReplaceAll(full, tok, "********")
 	}
-	return s
+	routes := parseCFTunnelRoutesFromLogs(full)
+	// Return last 25 lines for UI log viewer
+	lines := strings.Split(full, "\n")
+	if len(lines) > 25 {
+		lines = lines[len(lines)-25:]
+	}
+	return strings.Join(lines, "\n"), routes
 }
 
 func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string) {
@@ -241,8 +294,12 @@ func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string)
 		active := strings.TrimSpace(string(actOut)) == "active"
 		hasTok := strings.TrimSpace(cfg.Token) != ""
 		logs := ""
+		var routes []CFTunnelRoute
 		if installed {
-			logs = readCFTunnelRecentLogs(cfg.Token)
+			logs, routes = readCFTunnelRecentLogs(cfg.Token)
+		}
+		if routes == nil {
+			routes = []CFTunnelRoute{}
 		}
 		cfg.Token = ""
 		if hasTok {
@@ -255,6 +312,7 @@ func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string)
 			"active":    active,
 			"has_token": hasTok,
 			"config":    cfg,
+			"routes":    routes,
 			"logs":      logs,
 		})
 

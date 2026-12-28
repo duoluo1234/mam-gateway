@@ -32,3 +32,18 @@ func TestBuildCFTunnelUnit(t *testing.T) {
 		t.Fatalf("missing protocol/edge-ip flags in unit:\n%s", u)
 	}
 }
+
+func TestParseCFTunnelRoutesFromLogs(t *testing.T) {
+	sample := `2026-12-28T06:22:34Z INF Registered tunnel connection connIndex=0 location=sjc11 protocol=http2
+2026-12-28T06:22:37Z INF Updated to new configuration config="{\"ingress\":[{\"hostname\":\"app.example.com\", \"service\":\"http://192.168.1.10:8080\"}, {\"hostname\":\"nas.example.com\", \"service\":\"https://192.168.1.20:5001\"}, {\"service\":\"http_status:404\"}], \"warp-routing\":{\"enabled\":false}}" version=1`
+	routes := parseCFTunnelRoutesFromLogs(sample)
+	if len(routes) != 2 {
+		t.Fatalf("expected 2 routes, got %d: %+v", len(routes), routes)
+	}
+	if routes[0].Hostname != "app.example.com" || routes[0].Service != "http://192.168.1.10:8080" {
+		t.Fatalf("unexpected route[0]: %+v", routes[0])
+	}
+	if routes[1].Hostname != "nas.example.com" || routes[1].Service != "https://192.168.1.20:5001" {
+		t.Fatalf("unexpected route[1]: %+v", routes[1])
+	}
+}

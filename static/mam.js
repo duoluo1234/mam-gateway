@@ -8973,9 +8973,32 @@
         loadExternalAccessPage();
       }
 
+      var curExtTab = window._extSubTab || 'ddns';
+      var cfRoutes = (cfTun && Array.isArray(cfTun.routes)) ? cfTun.routes : [];
+      var extTabsDef = [
+        { id: 'ddns',     label: '🌍 双栈 DDNS',   badge: ddns.length ? String(ddns.length) : '' },
+        { id: 'certs',    label: '🔐 TLS 证书',    badge: certs.length ? String(certs.length) : '' },
+        { id: 'proxy',    label: '🔀 反向代理',     badge: rRules.length ? String(rRules.length) : '' },
+        { id: 'stun',     label: '⚡ STUN 穿透',    badge: stunList.length ? String(stunList.length) : '' },
+        { id: 'cftunnel', label: '☁️ CF Tunnel',   badge: cfTun.active ? (cfRoutes.length ? (cfRoutes.length + ' 域名') : '运行中') : '' },
+        { id: 'portfwd',  label: '🎯 端口映射',     badge: pFwds.length ? String(pFwds.length) : '' }
+      ];
+      if (!extTabsDef.some(function (t) { return t.id === curExtTab; })) curExtTab = 'ddns';
+      var extPaneSty = function (id) { return 'display:' + (curExtTab === id ? 'flex' : 'none') + ';flex-direction:column;gap:14px'; };
+
       root.innerHTML =
-        '<div style="display:flex;flex-direction:column;gap:14px">' +
+        '<div style="display:flex;flex-direction:column;gap:12px">' +
+          '<div id="ext-subtabs" style="display:flex;flex-wrap:wrap;gap:6px;padding:6px;border-radius:12px;background:rgba(15,23,42,.38);border:1px solid rgba(148,163,184,.16)">' +
+            extTabsDef.map(function (t) {
+              var on = t.id === curExtTab;
+              return '<button type="button" class="wis-btn sm ' + (on ? 'pri' : '') + '" data-ext-tab="' + t.id + '" style="display:inline-flex;align-items:center;gap:6px">' +
+                t.label + (t.badge ? (' <span class="wis-pill ' + (on ? '' : 'acc') + '" style="font-size:10px;padding:1px 6px">' + esc(t.badge) + '</span>') : '') +
+              '</button>';
+            }).join('') +
+          '</div>' +
+
           /* 1. DDNS */
+          '<div data-ext-pane="ddns" style="' + extPaneSty('ddns') + '">' +
           '<div class="wis-card">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
               '<div><div class="wis-card-t">🌍 DDNS 动态域名自动解析（IPv4 / IPv6 双栈物理口直探）</div><div class="wis-muted" style="font-size:12px">支持 Cloudflare API v4 · DNSPod · 自定义 Webhook；每 5 分钟后台自动巡检公网 IP 变更并同步</div></div>' +
@@ -9003,8 +9026,10 @@
               }).join('') : '<tr><td colspan="7" class="wis-muted" style="text-align:center;padding:14px">暂无 DDNS 任务</td></tr>') + '</tbody>' +
             '</table></div>' +
           '</div>' +
+          '</div>' +
 
           /* 2. TLS Certificates */
+          '<div data-ext-pane="certs" style="' + extPaneSty('certs') + '">' +
           '<div class="wis-card">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
               '<div><div class="wis-card-t">🔐 TLS 证书管理中心（Let\'s Encrypt 自动签发 · 自有导入 · ECC 自签泛域名）</div><div class="wis-muted" style="font-size:12px">证书供下方 SNI 多域名反向代理零重启热加载匹配</div></div>' +
@@ -9028,8 +9053,10 @@
               }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:14px">暂无托管证书（开启 HTTPS 反代时若未导入证书将自动启用内置临时 ECC 证书）</td></tr>') + '</tbody>' +
             '</table></div>' +
           '</div>' +
+          '</div>' +
 
           /* 3. SNI Reverse Proxy */
+          '<div data-ext-pane="proxy" style="' + extPaneSty('proxy') + '">' +
           '<div class="wis-card">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
               '<div><div class="wis-card-t">🔀 多域名 SNI &amp; 路径反向代理（内置轻量 Lucky / WebSocket 透传）</div><div class="wis-muted" style="font-size:12px">双栈监听，支持 *.example.com 泛域名、子路径分流与客户端 CIDR 白名单访问控制</div></div>' +
@@ -9066,44 +9093,10 @@
               }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:14px">暂无反向代理规则</td></tr>') + '</tbody>' +
             '</table></div>' +
           '</div>' +
-
-          /* 4. MAC-Following Port Forwards */
-          '<div class="wis-card">' +
-            '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
-              '<div><div class="wis-card-t">🎯 端口映射管理（自动跟随局域网设备 MAC 换 IP + 实时流量统计）</div><div class="wis-muted" style="font-size:12px">本机统一监听并按 MAC 追踪内网设备换 IP；点击右侧按钮可将外部入口端口一键同步到主路由（RouterOS / OpenWrt / 爱快通用）</div></div>' +
-              '<button type="button" class="wis-btn sm pri" id="ext-sync-router-pf">⚡ 一键同步端口到主路由</button>' +
-            '</div>' +
-            '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;align-items:center">' +
-              '<input id="pf-name" class="wis-inp" placeholder="备注（如 NAS 远程）" style="width:140px;height:32px;box-sizing:border-box">' +
-              '<select id="pf-proto" class="wis-sel" style="width:105px;height:32px;box-sizing:border-box"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="both">TCP+UDP</option></select>' +
-              '<input id="pf-lport" type="number" class="wis-inp wis-mono" placeholder="外部监听端口" style="width:118px;height:32px;box-sizing:border-box">' +
-              '<select id="pf-dev" class="wis-sel" style="width:190px;height:32px;box-sizing:border-box"><option value="">— 选设备自动绑 MAC —</option>' +
-                clients.filter(function (c) { return c.ip; }).map(function (c) {
-                  return '<option value="' + esc((c.mac || '') + '|' + c.ip + '|' + (c.alias || c.ros_name || '')) + '">' + esc([c.alias || c.ros_name || '设备', c.ip, c.mac].filter(Boolean).join(' · ')) + '</option>';
-                }).join('') +
-              '</select>' +
-              '<input id="pf-mac" class="wis-inp wis-mono" placeholder="目标 MAC (可选)" style="width:155px;height:32px;box-sizing:border-box">' +
-              '<input id="pf-tip" class="wis-inp wis-mono" placeholder="目标 IP" style="width:128px;height:32px;box-sizing:border-box">' +
-              '<input id="pf-tport" type="number" class="wis-inp wis-mono" placeholder="内部端口" style="width:96px;height:32px;box-sizing:border-box">' +
-              '<button type="button" class="wis-btn sm pri" id="pf-add">+ 添加映射</button>' +
-            '</div>' +
-            '<div style="overflow-x:auto"><table class="wis-tbl" style="width:100%">' +
-              '<thead><tr><th>启用</th><th>名称</th><th>协议 / 外部端口</th><th>跟随目标 (MAC → 实时 IP:端口)</th><th>实时连接 / 累计流量</th><th style="text-align:right">操作</th></tr></thead>' +
-              '<tbody>' + (pFwds.length ? pFwds.map(function (pf, pi) {
-                var stObj = pfStats[pf.id] || { rx_bytes: 0, tx_bytes: 0, active_conns: 0 };
-                return '<tr>' +
-                  '<td><input type="checkbox" data-pf-en="' + pi + '" ' + (pf.enabled ? 'checked' : '') + '></td>' +
-                  '<td><b>' + esc(pf.name || '端口映射') + '</b></td>' +
-                  '<td class="wis-mono"><span class="wis-pill acc">' + esc((pf.protocol || 'tcp').toUpperCase()) + '</span> :' + pf.listen_port + '</td>' +
-                  '<td class="wis-mono" style="font-size:11.5px">' + (pf.target_mac ? ('<span class="wis-muted">' + esc(pf.target_mac) + ' → </span>') : '') + '<b>' + esc(pf.target_ip || '?') + ':' + pf.target_port + '</b>' + (pf.last_follow ? (' <span class="wis-pill ok" style="font-size:10px">已自动换址 ' + esc(pf.last_follow) + '</span>') : '') + '</td>' +
-                  '<td class="wis-mono" style="font-size:11.5px">' + stObj.active_conns + ' 连接 · ↓' + fmtBytes(stObj.rx_bytes) + ' / ↑' + fmtBytes(stObj.tx_bytes) + '</td>' +
-                  '<td style="text-align:right"><button type="button" class="wis-btn sm" data-pf-del="' + pi + '" style="color:#f87171">删除</button></td>' +
-                '</tr>';
-              }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:14px">暂无本机托管端口映射规则</td></tr>') + '</tbody>' +
-            '</table></div>' +
           '</div>' +
 
-          /* 4.5 Native STUN NAT Traversal (Lucky STUN Equivalent) */
+          /* 4. Native STUN NAT Traversal (Lucky STUN Equivalent) */
+          '<div data-ext-pane="stun" style="' + extPaneSty('stun') + '">' +
           '<div class="wis-card" style="border-color:rgba(56,189,248,.3)">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
               '<div><div class="wis-card-t">⚡ STUN 内网穿透（无公网 IPv4 打洞 · 原生平替 Lucky）</div><div class="wis-muted" style="font-size:12px">适用于无公网 IPv4 的 NAT1 宽带：TCP 长连接保活打洞并转发至内网服务，端口变动自动推送 Webhook（支持 <code>#{ip}</code> <code>#{port}</code> <code>#{addr}</code>）。旁路由部署时请点击右侧「联动主路由放行」自动下发 DNAT 与防火墙放行。</div></div>' +
@@ -9147,8 +9140,10 @@
               }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:14px">暂无 STUN 内网穿透规则（可先点击右上角「检测当前 NAT 类型」）</td></tr>') + '</tbody>' +
             '</table></div>' +
           '</div>' +
+          '</div>' +
 
-          /* 4.6 Cloudflare Tunnel (cloudflared) */
+          /* 5. Cloudflare Tunnel (cloudflared) */
+          '<div data-ext-pane="cftunnel" style="' + extPaneSty('cftunnel') + '">' +
           '<div class="wis-card" style="border-color:rgba(249,115,22,.32)">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
               '<div>' +
@@ -9160,6 +9155,7 @@
                 '<div class="wis-muted" style="font-size:12px">零公网 IP、免端口转发、穿透 NAT4：粘贴 Cloudflare Zero Trust Tunnel Token，自动托管运行（凭据隔离写入 0600 文件，不暴露命令行）</div>' +
               '</div>' +
               '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+                '<button type="button" class="wis-btn sm" id="cft-refresh">🔄 刷新域名</button>' +
                 '<button type="button" class="wis-btn sm ' + (cfTun.installed ? '' : 'pri') + '" id="cft-install">' + (cfTun.installed ? '🔄 更新 cloudflared' : '⬇️ 一键安装 cloudflared') + '</button>' +
                 (cfTun.installed && cfCfg.enabled ? '<button type="button" class="wis-btn sm" id="cft-restart">↻ 重启隧道</button>' : '') +
               '</div>' +
@@ -9179,10 +9175,60 @@
               '</select>' +
               '<button type="button" class="wis-btn sm pri" id="cft-save">保存并应用</button>' +
             '</div>' +
+            (cfRoutes.length ? (
+              '<div style="overflow-x:auto;margin-bottom:10px"><table class="wis-tbl" style="width:100%">' +
+                '<thead><tr><th>已发布公网域名</th><th>映射内网目标服务</th><th style="text-align:right">快捷操作</th></tr></thead>' +
+                '<tbody>' + cfRoutes.map(function (rt) {
+                  var fullUrl = 'https://' + rt.hostname;
+                  return '<tr>' +
+                    '<td class="wis-mono"><a href="' + esc(fullUrl) + '" target="_blank" rel="noopener noreferrer" style="color:var(--w-acc);font-weight:700;text-decoration:none">' + esc(fullUrl) + ' ↗</a></td>' +
+                    '<td class="wis-mono" style="font-size:12px">' + esc(rt.service || '-') + '</td>' +
+                    '<td style="text-align:right"><button type="button" class="wis-btn sm" data-cft-cp="' + esc(fullUrl) + '">📋 复制地址</button></td>' +
+                  '</tr>';
+                }).join('') + '</tbody>' +
+              '</table></div>'
+            ) : (cfTun.active ? '<div class="wis-muted" style="font-size:12px;margin-bottom:10px;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,.35);border:1px solid rgba(148,163,184,.16)">隧道已运行，尚未检测到已发布的公网域名。请在 Cloudflare Zero Trust → Tunnels → <b>已发布的应用程序路由</b> 中添加域名后点击右上角「🔄 刷新域名」。</div>' : '')) +
             (cfTun.logs ? ('<details><summary class="wis-muted" style="cursor:pointer;font-size:11.5px">查看近期隧道连接日志（已自动脱敏）</summary><pre class="wis-mono" style="margin-top:6px;padding:10px;border-radius:8px;background:#0b1220;color:#cbd5e1;font-size:11px;max-height:180px;overflow:auto;white-space:pre-wrap">' + esc(cfTun.logs) + '</pre></details>') : '') +
           '</div>' +
+          '</div>' +
 
-          /* 5. Main Router Active Port Mappings (Read-only Universal Sync, Collapsed by Default) */
+          /* 6. Port Forwards & Main Router Active Port Mappings (Last Tab) */
+          '<div data-ext-pane="portfwd" style="' + extPaneSty('portfwd') + '">' +
+          '<div class="wis-card">' +
+            '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
+              '<div><div class="wis-card-t">🎯 端口映射管理（自动跟随局域网设备 MAC 换 IP + 实时流量统计）</div><div class="wis-muted" style="font-size:12px">本机统一监听并按 MAC 追踪内网设备换 IP；点击右侧按钮可将外部入口端口一键同步到主路由（RouterOS / OpenWrt / 爱快通用）</div></div>' +
+              '<button type="button" class="wis-btn sm pri" id="ext-sync-router-pf">⚡ 一键同步端口到主路由</button>' +
+            '</div>' +
+            '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;align-items:center">' +
+              '<input id="pf-name" class="wis-inp" placeholder="备注（如 NAS 远程）" style="width:140px;height:32px;box-sizing:border-box">' +
+              '<select id="pf-proto" class="wis-sel" style="width:105px;height:32px;box-sizing:border-box"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="both">TCP+UDP</option></select>' +
+              '<input id="pf-lport" type="number" class="wis-inp wis-mono" placeholder="外部监听端口" style="width:118px;height:32px;box-sizing:border-box">' +
+              '<select id="pf-dev" class="wis-sel" style="width:190px;height:32px;box-sizing:border-box"><option value="">— 选设备自动绑 MAC —</option>' +
+                clients.filter(function (c) { return c.ip; }).map(function (c) {
+                  return '<option value="' + esc((c.mac || '') + '|' + c.ip + '|' + (c.alias || c.ros_name || '')) + '">' + esc([c.alias || c.ros_name || '设备', c.ip, c.mac].filter(Boolean).join(' · ')) + '</option>';
+                }).join('') +
+              '</select>' +
+              '<input id="pf-mac" class="wis-inp wis-mono" placeholder="目标 MAC (可选)" style="width:155px;height:32px;box-sizing:border-box">' +
+              '<input id="pf-tip" class="wis-inp wis-mono" placeholder="目标 IP" style="width:128px;height:32px;box-sizing:border-box">' +
+              '<input id="pf-tport" type="number" class="wis-inp wis-mono" placeholder="内部端口" style="width:96px;height:32px;box-sizing:border-box">' +
+              '<button type="button" class="wis-btn sm pri" id="pf-add">+ 添加映射</button>' +
+            '</div>' +
+            '<div style="overflow-x:auto"><table class="wis-tbl" style="width:100%">' +
+              '<thead><tr><th>启用</th><th>名称</th><th>协议 / 外部端口</th><th>跟随目标 (MAC → 实时 IP:端口)</th><th>实时连接 / 累计流量</th><th style="text-align:right">操作</th></tr></thead>' +
+              '<tbody>' + (pFwds.length ? pFwds.map(function (pf, pi) {
+                var stObj = pfStats[pf.id] || { rx_bytes: 0, tx_bytes: 0, active_conns: 0 };
+                return '<tr>' +
+                  '<td><input type="checkbox" data-pf-en="' + pi + '" ' + (pf.enabled ? 'checked' : '') + '></td>' +
+                  '<td><b>' + esc(pf.name || '端口映射') + '</b></td>' +
+                  '<td class="wis-mono"><span class="wis-pill acc">' + esc((pf.protocol || 'tcp').toUpperCase()) + '</span> :' + pf.listen_port + '</td>' +
+                  '<td class="wis-mono" style="font-size:11.5px">' + (pf.target_mac ? ('<span class="wis-muted">' + esc(pf.target_mac) + ' → </span>') : '') + '<b>' + esc(pf.target_ip || '?') + ':' + pf.target_port + '</b>' + (pf.last_follow ? (' <span class="wis-pill ok" style="font-size:10px">已自动换址 ' + esc(pf.last_follow) + '</span>') : '') + '</td>' +
+                  '<td class="wis-mono" style="font-size:11.5px">' + stObj.active_conns + ' 连接 · ↓' + fmtBytes(stObj.rx_bytes) + ' / ↑' + fmtBytes(stObj.tx_bytes) + '</td>' +
+                  '<td style="text-align:right"><button type="button" class="wis-btn sm" data-pf-del="' + pi + '" style="color:#f87171">删除</button></td>' +
+                '</tr>';
+              }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:14px">暂无本机托管端口映射规则</td></tr>') + '</tbody>' +
+            '</table></div>' +
+          '</div>' +
+
           '<div class="wis-card">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px;cursor:pointer" id="ext-rmap-hd">' +
               '<div><div class="wis-card-t">📡 主路由现役端口映射总表 <span class="wis-pill acc" id="ext-rmap-badge">同步中…</span></div><div class="wis-muted" style="font-size:12px">从已对接主路由（RouterOS / OpenWrt / 爱快）自动拉取全部 WAN 端口映射，默认折叠不占屏；新建本机映射时自动防端口冲突</div></div>' +
@@ -9193,7 +9239,22 @@
             '</div>' +
             '<div id="ext-rmap-body" style="display:none;margin-top:8px"><div class="wis-muted" style="font-size:12px">正在从主路由读取现役端口映射…</div></div>' +
           '</div>' +
+          '</div>' +
         '</div>';
+
+      root.querySelectorAll('[data-ext-tab]').forEach(function (btn) {
+        btn.onclick = function () {
+          var tid = btn.getAttribute('data-ext-tab');
+          window._extSubTab = tid;
+          root.querySelectorAll('[data-ext-tab]').forEach(function (b) {
+            var active = b.getAttribute('data-ext-tab') === tid;
+            b.classList.toggle('pri', active);
+          });
+          root.querySelectorAll('[data-ext-pane]').forEach(function (p) {
+            p.style.display = (p.getAttribute('data-ext-pane') === tid) ? 'flex' : 'none';
+          });
+        };
+      });
 
       var routerUsedPorts = {};
       var rmapExpanded = false;
@@ -9480,6 +9541,11 @@
       });
 
       // --- Cloudflare Tunnel Handlers ---
+      var cftRef = document.getElementById('cft-refresh');
+      if (cftRef) cftRef.onclick = function () { loadExternalAccessPage(); };
+      root.querySelectorAll('[data-cft-cp]').forEach(function (el) {
+        el.onclick = function () { copyText(el.getAttribute('data-cft-cp')); };
+      });
       var cftInst = document.getElementById('cft-install');
       if (cftInst) {
         cftInst.onclick = async function () {
