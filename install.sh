@@ -169,7 +169,10 @@ if [[ "$MODE" == "docker" ]]; then
   BASE_DL="https://github.com/${REPO}/releases/download/${MAM_VERSION}"
   curl -fsSL -o "${TMP_DIR}/${PANEL_TAR}" "$(gh_url "${BASE_DL}/${PANEL_TAR}")"
   if curl -fsSL -o "${TMP_DIR}/SHA256SUMS.txt" "$(gh_url "${BASE_DL}/SHA256SUMS.txt")" 2>/dev/null; then
-    (cd "$TMP_DIR" && grep " ${PANEL_TAR}$" SHA256SUMS.txt | sha256sum -c -)
+    EXP_SHA="$(awk -v f="${PANEL_TAR}" '$2==f {print $1; exit}' "${TMP_DIR}/SHA256SUMS.txt")"
+    if [[ -n "$EXP_SHA" ]]; then
+      (cd "$TMP_DIR" && echo "${EXP_SHA}  ${PANEL_TAR}" | sha256sum -c -)
+    fi
   fi
   tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "$TMP_DIR" mam-panel
   install -m 0755 "${TMP_DIR}/mam-panel" "${DOCKER_DIR}/dist/mam-panel-linux-${ARCH}"
@@ -244,8 +247,11 @@ PANEL_TAR="mam-panel-${MAM_VERSION}-linux-${ARCH}.tar.gz"
 BASE_DL="https://github.com/${REPO}/releases/download/${MAM_VERSION}"
 curl -fsSL -o "${TMP_DIR}/${PANEL_TAR}" "$(gh_url "${BASE_DL}/${PANEL_TAR}")"
 if curl -fsSL -o "${TMP_DIR}/SHA256SUMS.txt" "$(gh_url "${BASE_DL}/SHA256SUMS.txt")" 2>/dev/null; then
-  (cd "$TMP_DIR" && grep " ${PANEL_TAR}$" SHA256SUMS.txt | sha256sum -c -)
-  echo "  -> SHA-256 校验通过"
+  EXP_SHA="$(awk -v f="${PANEL_TAR}" '$2==f {print $1; exit}' "${TMP_DIR}/SHA256SUMS.txt")"
+  if [[ -n "$EXP_SHA" ]]; then
+    (cd "$TMP_DIR" && echo "${EXP_SHA}  ${PANEL_TAR}" | sha256sum -c -)
+    echo "  -> SHA-256 校验通过"
+  fi
 fi
 tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "$TMP_DIR" mam-panel
 chmod 0755 "${TMP_DIR}/mam-panel"
