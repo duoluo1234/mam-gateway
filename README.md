@@ -108,21 +108,28 @@
 
 ## 快速部署
 
-### 方式一：全平台离线一体化发行包（推荐 · LXC / VM / 物理机）
+### 方式一：GitHub 一键在线安装 / 无损升级（推荐 · LXC / VM / 物理机）
 
-从 [Releases](https://github.com/duoluo1234/mam-gateway/releases) 下载对应架构的离线包（已集成 `mosdns`、`mihomo`、`sing-box`、`mam-panel`、7 套离线规则集及 `geoip.metadb`，国内环境开箱 2 秒秒起）：
+自动识别 `amd64 / arm64`，从 GitHub Releases 拉取最新版 `mam-panel` 并强制做 **`SHA256SUMS.txt` 校验**，按需自动安装 `MosDNS v5` / `Mihomo` / `sing-box`、离线规则集与全部 `systemd` 服务（重复执行为无损升级，绝不覆盖已有订阅与配置）：
 
 ```bash
-# 以 linux-amd64 为例（ARM64 将 amd64 替换为 arm64）
-curl -fsSLO https://github.com/duoluo1234/mam-gateway/releases/download/v1.3.4/mam-gateway-v1.3.4-linux-amd64.tar.gz
-tar -xzf mam-gateway-v1.3.4-linux-amd64.tar.gz
-cd mam-gateway-v1.3.4-linux-amd64
-
-# 一键安装或无损升级（保留已有订阅、规则与持久化配置）
-sudo bash install.sh
+curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo bash
 ```
 
-部署完成后访问 **`http://<网关IP>/`** 进入控制面（自定义端口：`MAM_PORT=8080 sudo -E bash install.sh`）。
+常用自定义参数：
+
+```bash
+# 自定义端口（默认 80）
+curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo MAM_PORT=8080 bash
+
+# 国内网络使用 GitHub 加速前缀或代理
+curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo GH_PROXY=https://gh-proxy.com/ bash
+
+# 仅卸载服务（保留配置目录）
+curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo bash -s -- --uninstall
+```
+
+部署完成后访问 **`http://<网关IP>/`**，首次初始化请通过 `sudo cat /etc/mam/.bootstrap-token` 获取 `0600` 引导码设置面板管理员密码。
 
 ### 方式二：Docker Compose 容器化部署
 
