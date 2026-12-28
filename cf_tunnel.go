@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,11 +38,15 @@ const (
 type CFTunnelConfig struct {
 	Enabled  bool   `json:"enabled"`
 	Token    string `json:"token"`
+	APIToken string `json:"api_token,omitempty"`
 	Protocol string `json:"protocol"` // "http2" | "auto" | "quic"
 	EdgeIP   string `json:"edge_ip"`  // "auto" | "4" | "6"
 }
 
-var cfTunnelMu sync.Mutex
+var (
+	cfTunnelMu      sync.Mutex
+	cfTunnelRouteMu sync.Mutex
+)
 
 func loadCFTunnelConfig() CFTunnelConfig {
 	cfg := CFTunnelConfig{
@@ -252,8 +258,240 @@ func installCloudflaredBinary() (string, error) {
 }
 
 type CFTunnelRoute struct {
-	Hostname string `json:"hostname"`
-	Service  string `json:"service"`
+	Hostname    string `json:"hostname"`
+	Service     string `json:"service"`
+	NoTLSVerify bool   `json:"no_tls_verify,omitempty"`
+}
+
+func parseCFTunnelTokenMeta(tok string) (accountID, tunnelID string, err error) {
+	tok = strings.TrimSpace(tok)
+	if tok == "" {
+		return "", "", fmt.Errorf("尚未配置 Tunnel Token")
+	}
+	raw, err := base64.StdEncoding.DecodeString(tok)
+	if err != nil {
+		raw, err = base64.RawStdEncoding.DecodeString(tok)
+		if err != nil {
+			return "", "", fmt.Errorf("无法解码 Tunnel Token: %w", err)
+		}
+	}
+	var payload struct {
+		A string `json:"a"`
+		T string `json:"t"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return "", "", fmt.Errorf("解析 Tunnel Token JSON 失败: %w", err)
+	}
+	if strings.TrimSpace(payload.A) == "" || strings.TrimSpace(payload.T) == "" {
+		return "", "", fmt.Errorf("Tunnel Token 缺少 account_id 或 tunnel_id")
+	}
+	return strings.TrimSpace(payload.A), strings.TrimSpace(payload.T), nil
+}
+
+func validateCFTunnelRouteInput(hostname, service string) (string, string, error) {
+	h := strings.ToLower(strings.TrimSpace(hostname))
+	h = strings.TrimPrefix(h, "https://")
+	h = strings.TrimPrefix(h, "http://")
+	h = strings.TrimSuffix(h, "/")
+	if h == "" || !strings.Contains(h, ".") || strings.ContainsAny(h, " \t\r\n/\\:@") {
+		return "", "", fmt.Errorf("公网域名格式无效（例如 app.example.com）")
+	}
+	svc := strings.TrimSpace(service)
+	if svc == "" {
+		return "", "", fmt.Errorf("请填写内网目标服务地址（例如 http://192.168.1.10:80）")
+	}
+	if !strings.Contains(svc, "://") {
+		svc = "http://" + svc
+	}
+	u, err := url.Parse(svc)
+	if err != nil || u.Host == "" {
+		return "", "", fmt.Errorf("内网目标服务格式无效: %s", svc)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "tcp", "ssh", "rdp", "smb", "unix":
+	default:
+		return "", "", fmt.Errorf("不支持的服务协议 %q（支持 http/https/tcp/ssh/rdp）", u.Scheme)
+	}
+	return h, svc, nil
+}
+
+func cfTunnelAPIRequest(apiToken, method, apiPath string, body any) ([]byte, error) {
+	apiToken = strings.TrimSpace(apiToken)
+	if apiToken == "" {
+		return nil, fmt.Errorf("尚未配置 Cloudflare API Token")
+	}
+	var bodyReader io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		bodyReader = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, "https://api.cloudflare.com/client/v4"+apiPath, bodyReader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+apiToken)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "mam-gateway/1.5")
+
+	cli := &http.Client{Timeout: 12 * time.Second}
+	if proxyURL, perr := url.Parse("http://127.0.0.1:7890"); perr == nil {
+		if c, derr := net.DialTimeout("tcp", "127.0.0.1:7890", 300*time.Millisecond); derr == nil {
+			_ = c.Close()
+			cli.Transport = &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+		}
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	var env struct {
+		Success bool `json:"success"`
+		Errors  []struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	_ = json.Unmarshal(raw, &env)
+	if resp.StatusCode >= 400 || !env.Success {
+		msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
+		if len(env.Errors) > 0 {
+			msg = fmt.Sprintf("[%d] %s", env.Errors[0].Code, env.Errors[0].Message)
+		}
+		return raw, fmt.Errorf("Cloudflare API 错误: %s", msg)
+	}
+	return raw, nil
+}
+
+func cfFetchTunnelRoutesViaAPI(apiToken, accountID, tunnelID string) ([]CFTunnelRoute, map[string]any, error) {
+	raw, err := cfTunnelAPIRequest(apiToken, http.MethodGet, fmt.Sprintf("/accounts/%s/cfd_tunnel/%s/configurations", accountID, tunnelID), nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	var resp struct {
+		Result struct {
+			Config map[string]any `json:"config"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, nil, err
+	}
+	cfgMap := resp.Result.Config
+	if cfgMap == nil {
+		cfgMap = map[string]any{}
+	}
+	var routes []CFTunnelRoute
+	if ingRaw, ok := cfgMap["ingress"].([]any); ok {
+		for _, item := range ingRaw {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			h, _ := m["hostname"].(string)
+			h = strings.TrimSpace(h)
+			if h == "" {
+				continue
+			}
+			svc, _ := m["service"].(string)
+			noTLS := false
+			if or, ok := m["originRequest"].(map[string]any); ok {
+				noTLS, _ = or["noTLSVerify"].(bool)
+			}
+			routes = append(routes, CFTunnelRoute{
+				Hostname:    h,
+				Service:     strings.TrimSpace(svc),
+				NoTLSVerify: noTLS,
+			})
+		}
+	}
+	return routes, cfgMap, nil
+}
+
+func cfFindZoneForHostname(apiToken, hostname string) (string, error) {
+	parts := strings.Split(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	for i := 0; i <= len(parts)-2; i++ {
+		cand := strings.Join(parts[i:], ".")
+		raw, err := cfTunnelAPIRequest(apiToken, http.MethodGet, "/zones?name="+url.QueryEscape(cand), nil)
+		if err != nil {
+			return "", err
+		}
+		var zr struct {
+			Result []struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(raw, &zr) == nil && len(zr.Result) > 0 {
+			return zr.Result[0].ID, nil
+		}
+	}
+	return "", fmt.Errorf("未在 Cloudflare 账号中找到 %s 所属的根域名 Zone", hostname)
+}
+
+func cfUpsertTunnelCNAME(apiToken, hostname, tunnelID string) error {
+	zoneID, err := cfFindZoneForHostname(apiToken, hostname)
+	if err != nil {
+		return err
+	}
+	target := tunnelID + ".cfargotunnel.com"
+	raw, err := cfTunnelAPIRequest(apiToken, http.MethodGet, fmt.Sprintf("/zones/%s/dns_records?name=%s", zoneID, url.QueryEscape(hostname)), nil)
+	if err != nil {
+		return err
+	}
+	var lr struct {
+		Result []struct {
+			ID      string `json:"id"`
+			Type    string `json:"type"`
+			Content string `json:"content"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(raw, &lr)
+	recBody := map[string]any{
+		"type":    "CNAME",
+		"name":    hostname,
+		"content": target,
+		"proxied": true,
+		"ttl":     1,
+	}
+	if len(lr.Result) > 0 {
+		for _, rec := range lr.Result {
+			if strings.EqualFold(rec.Type, "CNAME") {
+				_, err = cfTunnelAPIRequest(apiToken, http.MethodPut, fmt.Sprintf("/zones/%s/dns_records/%s", zoneID, rec.ID), recBody)
+				return err
+			}
+		}
+		return fmt.Errorf("域名 %s 已存在非 CNAME 记录（%s），请先在 Cloudflare DNS 清理后再添加", hostname, lr.Result[0].Type)
+	}
+	_, err = cfTunnelAPIRequest(apiToken, http.MethodPost, fmt.Sprintf("/zones/%s/dns_records", zoneID), recBody)
+	return err
+}
+
+func cfDeleteTunnelCNAME(apiToken, hostname, tunnelID string) {
+	zoneID, err := cfFindZoneForHostname(apiToken, hostname)
+	if err != nil {
+		return
+	}
+	target := strings.ToLower(tunnelID + ".cfargotunnel.com")
+	raw, err := cfTunnelAPIRequest(apiToken, http.MethodGet, fmt.Sprintf("/zones/%s/dns_records?type=CNAME&name=%s", zoneID, url.QueryEscape(hostname)), nil)
+	if err != nil {
+		return
+	}
+	var lr struct {
+		Result []struct {
+			ID      string `json:"id"`
+			Content string `json:"content"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(raw, &lr)
+	for _, rec := range lr.Result {
+		if strings.ToLower(strings.TrimSuffix(rec.Content, ".")) == target {
+			_, _ = cfTunnelAPIRequest(apiToken, http.MethodDelete, fmt.Sprintf("/zones/%s/dns_records/%s", zoneID, rec.ID), nil)
+		}
+	}
 }
 
 func parseCFTunnelRoutesFromLogs(raw string) []CFTunnelRoute {
@@ -306,7 +544,7 @@ type cfTunnelLogSummary struct {
 	LastError string
 }
 
-func readCFTunnelRecentLogs(tok string) cfTunnelLogSummary {
+func readCFTunnelRecentLogs(tok, apiTok string) cfTunnelLogSummary {
 	var sum cfTunnelLogSummary
 	out, err := exec.Command("journalctl", "-u", cfTunnelServiceName, "-n", "120", "--no-pager", "-o", "short-iso").CombinedOutput()
 	if err != nil {
@@ -315,6 +553,9 @@ func readCFTunnelRecentLogs(tok string) cfTunnelLogSummary {
 	full := strings.TrimSpace(string(out))
 	if tok != "" && len(tok) > 12 {
 		full = strings.ReplaceAll(full, tok, "********")
+	}
+	if apiTok != "" && len(apiTok) > 12 {
+		full = strings.ReplaceAll(full, apiTok, "********")
 	}
 	// Only inspect lines after the most recent "Starting tunnel" so old restarts don't pollute live status
 	lines := strings.Split(full, "\n")
@@ -373,30 +614,44 @@ func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string)
 		actOut, _ := exec.Command("systemctl", "is-active", cfTunnelServiceName).Output()
 		active := strings.TrimSpace(string(actOut)) == "active"
 		hasTok := strings.TrimSpace(cfg.Token) != ""
+		hasAPITok := strings.TrimSpace(cfg.APIToken) != ""
 		var sum cfTunnelLogSummary
 		if installed {
-			sum = readCFTunnelRecentLogs(cfg.Token)
+			sum = readCFTunnelRecentLogs(cfg.Token, cfg.APIToken)
 		}
-		if sum.Routes == nil {
-			sum.Routes = []CFTunnelRoute{}
+		routes := sum.Routes
+		if hasAPITok && hasTok {
+			if accID, tunID, perr := parseCFTunnelTokenMeta(cfg.Token); perr == nil {
+				if apiRoutes, _, aerr := cfFetchTunnelRoutesViaAPI(cfg.APIToken, accID, tunID); aerr == nil {
+					routes = apiRoutes
+				}
+			}
+		}
+		if routes == nil {
+			routes = []CFTunnelRoute{}
 		}
 		connected := active && sum.Connected
 		cfg.Token = ""
 		if hasTok {
 			cfg.Token = "********"
 		}
+		cfg.APIToken = ""
+		if hasAPITok {
+			cfg.APIToken = "********"
+		}
 		writeJSON(w, 200, map[string]any{
-			"ok":         true,
-			"installed":  installed,
-			"version":    ver,
-			"active":     active,
-			"connected":  connected,
-			"edge_count": sum.EdgeCount,
-			"last_error": sum.LastError,
-			"has_token":  hasTok,
-			"config":     cfg,
-			"routes":     sum.Routes,
-			"logs":       sum.Logs,
+			"ok":            true,
+			"installed":     installed,
+			"version":       ver,
+			"active":        active,
+			"connected":     connected,
+			"edge_count":    sum.EdgeCount,
+			"last_error":    sum.LastError,
+			"has_token":     hasTok,
+			"has_api_token": hasAPITok,
+			"config":        cfg,
+			"routes":        routes,
+			"logs":          sum.Logs,
 		})
 
 	case action == "config" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
@@ -423,6 +678,18 @@ func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string)
 				return
 			}
 			req.Token = tok
+		}
+		apiTok := strings.TrimSpace(req.APIToken)
+		if apiTok == "" || apiTok == "********" {
+			req.APIToken = prev.APIToken
+		} else if apiTok == "__CLEAR__" {
+			req.APIToken = ""
+		} else {
+			if strings.ContainsAny(apiTok, "\r\n \t") || len(apiTok) < 16 {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "Cloudflare API Token 格式无效"})
+				return
+			}
+			req.APIToken = apiTok
 		}
 		if req.Enabled && strings.TrimSpace(req.Token) == "" {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "启用 Cloudflare Tunnel 必须填写 Tunnel Token"})
@@ -458,6 +725,146 @@ func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string)
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
+
+	case action == "routes" && r.Method == http.MethodPost:
+		var req CFTunnelRoute
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "JSON 格式错误"})
+			return
+		}
+		h, svc, verr := validateCFTunnelRouteInput(req.Hostname, req.Service)
+		if verr != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": verr.Error()})
+			return
+		}
+		cfTunnelRouteMu.Lock()
+		defer cfTunnelRouteMu.Unlock()
+		cfTunnelMu.Lock()
+		cfg := loadCFTunnelConfig()
+		cfTunnelMu.Unlock()
+		if strings.TrimSpace(cfg.APIToken) == "" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "请先填写并保存 Cloudflare API Token（需 Tunnel:Edit + DNS:Edit 权限）"})
+			return
+		}
+		accID, tunID, perr := parseCFTunnelTokenMeta(cfg.Token)
+		if perr != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": perr.Error()})
+			return
+		}
+		_, cfgMap, ferr := cfFetchTunnelRoutesViaAPI(cfg.APIToken, accID, tunID)
+		if ferr != nil {
+			writeJSON(w, 502, map[string]any{"ok": false, "error": ferr.Error()})
+			return
+		}
+		newEntry := map[string]any{
+			"hostname": h,
+			"service":  svc,
+		}
+		if req.NoTLSVerify {
+			newEntry["originRequest"] = map[string]any{"noTLSVerify": true}
+		}
+		var newIngress []any
+		var catchAll any
+		replaced := false
+		if ingRaw, ok := cfgMap["ingress"].([]any); ok {
+			for _, item := range ingRaw {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				ih, _ := m["hostname"].(string)
+				if strings.TrimSpace(ih) == "" {
+					catchAll = item
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(ih), h) {
+					newIngress = append(newIngress, newEntry)
+					replaced = true
+				} else {
+					newIngress = append(newIngress, item)
+				}
+			}
+		}
+		if !replaced {
+			newIngress = append(newIngress, newEntry)
+		}
+		if catchAll == nil {
+			catchAll = map[string]any{"service": "http_status:404"}
+		}
+		newIngress = append(newIngress, catchAll)
+		cfgMap["ingress"] = newIngress
+		if _, uerr := cfTunnelAPIRequest(cfg.APIToken, http.MethodPut, fmt.Sprintf("/accounts/%s/cfd_tunnel/%s/configurations", accID, tunID), map[string]any{"config": cfgMap}); uerr != nil {
+			writeJSON(w, 502, map[string]any{"ok": false, "error": uerr.Error()})
+			return
+		}
+		dnsMsg := "已同步 Cloudflare DNS CNAME"
+		if derr := cfUpsertTunnelCNAME(cfg.APIToken, h, tunID); derr != nil {
+			dnsMsg = "Tunnel 路由已更新，但 DNS CNAME 同步提示: " + derr.Error()
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "hostname": h, "service": svc, "message": dnsMsg})
+
+	case action == "routes" && r.Method == http.MethodDelete:
+		var req struct {
+			Hostname string `json:"hostname"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "JSON 格式错误"})
+			return
+		}
+		h := strings.ToLower(strings.TrimSpace(req.Hostname))
+		if h == "" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "缺少待删除的域名"})
+			return
+		}
+		cfTunnelRouteMu.Lock()
+		defer cfTunnelRouteMu.Unlock()
+		cfTunnelMu.Lock()
+		cfg := loadCFTunnelConfig()
+		cfTunnelMu.Unlock()
+		if strings.TrimSpace(cfg.APIToken) == "" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "请先配置 Cloudflare API Token"})
+			return
+		}
+		accID, tunID, perr := parseCFTunnelTokenMeta(cfg.Token)
+		if perr != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": perr.Error()})
+			return
+		}
+		_, cfgMap, ferr := cfFetchTunnelRoutesViaAPI(cfg.APIToken, accID, tunID)
+		if ferr != nil {
+			writeJSON(w, 502, map[string]any{"ok": false, "error": ferr.Error()})
+			return
+		}
+		var newIngress []any
+		var catchAll any
+		if ingRaw, ok := cfgMap["ingress"].([]any); ok {
+			for _, item := range ingRaw {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				ih, _ := m["hostname"].(string)
+				if strings.TrimSpace(ih) == "" {
+					catchAll = item
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(ih), h) {
+					continue
+				}
+				newIngress = append(newIngress, item)
+			}
+		}
+		if catchAll == nil {
+			catchAll = map[string]any{"service": "http_status:404"}
+		}
+		newIngress = append(newIngress, catchAll)
+		cfgMap["ingress"] = newIngress
+		if _, uerr := cfTunnelAPIRequest(cfg.APIToken, http.MethodPut, fmt.Sprintf("/accounts/%s/cfd_tunnel/%s/configurations", accID, tunID), map[string]any{"config": cfgMap}); uerr != nil {
+			writeJSON(w, 502, map[string]any{"ok": false, "error": uerr.Error()})
+			return
+		}
+		cfDeleteTunnelCNAME(cfg.APIToken, h, tunID)
+		writeJSON(w, 200, map[string]any{"ok": true, "hostname": h})
 
 	default:
 		writeJSON(w, 404, map[string]any{"ok": false, "error": "unknown cftunnel endpoint"})

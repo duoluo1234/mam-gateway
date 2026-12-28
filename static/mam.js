@@ -8985,6 +8985,14 @@
       ];
       if (!extTabsDef.some(function (t) { return t.id === curExtTab; })) curExtTab = 'ddns';
       var extPaneSty = function (id) { return 'display:' + (curExtTab === id ? 'flex' : 'none') + ';flex-direction:column;gap:14px'; };
+      var extGuideBox = function (title, items) {
+        return '<details style="margin-top:2px;padding:10px 14px;border-radius:12px;background:rgba(15,23,42,.32);border:1px solid rgba(148,163,184,.16)">' +
+          '<summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--w-tx);user-select:none">📖 ' + title + '</summary>' +
+          '<div style="margin-top:10px;display:flex;flex-direction:column;gap:7px;font-size:12px;line-height:1.65;color:var(--w-mut)">' +
+            items.map(function (it) { return '<div>' + it + '</div>'; }).join('') +
+          '</div>' +
+        '</details>';
+      };
 
       root.innerHTML =
         '<div style="display:flex;flex-direction:column;gap:12px">' +
@@ -9026,6 +9034,12 @@
               }).join('') : '<tr><td colspan="7" class="wis-muted" style="text-align:center;padding:14px">暂无 DDNS 任务</td></tr>') + '</tbody>' +
             '</table></div>' +
           '</div>' +
+          extGuideBox('使用说明与各域名商 Token 获取指南（双栈 DDNS）', [
+            '<b>1. Cloudflare API Token 获取：</b>登录 <code>dash.cloudflare.com</code> → 右上角头像 → <b>My Profile（我的个人资料）→ API Tokens → Create Token</b> → 选择模板 <b>Edit zone DNS（编辑区域 DNS）</b>（权限包含 <code>Zone · DNS · Edit</code> 与 <code>Zone · Zone · Read</code>），Zone Resources 选中你的根域名 → 创建后复制 Token 填入。',
+            '<b>2. DNSPod（腾讯云）Token 获取：</b>登录 <code>console.dnspod.cn</code> → 右上角头像 → <b>API 密钥 → DNSPod Token → 创建密钥</b>，拿到 <code>ID</code> 和 <code>Token</code> 后按 <code>ID,Token</code>（英文逗号连接，无空格）格式填入。',
+            '<b>3. 自定义 Webhook：</b>服务商选 <b>Webhook URL</b> 并填入完整回调地址，公网 IP 变动时将自动发送 POST 请求通知。',
+            '<b>4. 双栈探测说明：</b>引擎直接绑定物理出口网卡探测真实公网 IPv4 / IPv6（绕过代理内核），每 5 分钟自动巡检；需先在域名商处手动建好对应 A / AAAA 记录或由权限允许时自动创建。'
+          ]) +
           '</div>' +
 
           /* 2. TLS Certificates */
@@ -9053,6 +9067,11 @@
               }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:14px">暂无托管证书（开启 HTTPS 反代时若未导入证书将自动启用内置临时 ECC 证书）</td></tr>') + '</tbody>' +
             '</table></div>' +
           '</div>' +
+          extGuideBox('使用说明与 Let\'s Encrypt DNS-01 权限说明（TLS 证书）', [
+            '<b>1. Let\'s Encrypt 自动签发（推荐）：</b>点击「🌐 Let\'s Encrypt 自动签发」，支持单域名与 <code>*.example.com</code> 泛域名，无需开放 80 端口（走 Cloudflare DNS-01 验证），签发 ECC (EC-384) 证书并在到期前自动续期。',
+            '<b>2. 所需 Cloudflare API Token 权限：</b>与双栈 DDNS 完全一致 —— <code>dash.cloudflare.com</code> → <b>API Tokens → Edit zone DNS</b>（需 <code>Zone · DNS · Edit</code> + <code>Zone · Zone · Read</code>），可直接使用同一 Token。',
+            '<b>3. 自有 PEM 导入 / 自签 ECC：</b>支持粘贴已有完整链（<code>fullchain.pem</code>）与私钥（<code>privkey.pem</code>），或一键生成 10 年 ECC 自签泛域名证书供内网测试；所有证书由「🔀 反向代理」按 SNI 零重启热加载。'
+          ]) +
           '</div>' +
 
           /* 3. SNI Reverse Proxy */
@@ -9093,6 +9112,11 @@
               }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:14px">暂无反向代理规则</td></tr>') + '</tbody>' +
             '</table></div>' +
           '</div>' +
+          extGuideBox('使用说明与主路由放行指南（SNI 反向代理）', [
+            '<b>1. 监听端口设置：</b>家宽通常封锁 80 / 443 端口，建议将 HTTPS 端口设为高位端口（如 <code>8443</code> / <code>11111</code>），勾选「启用反向代理监听」并点击「💾 保存反向代理设置」。',
+            '<b>2. 规则与后端 HTTPS：</b>支持 <code>*.example.com</code> 泛域名与子路径前缀分流，原生透传 WebSocket；后端为 HTTPS 自签服务（如 PVE <code>https://192.168.x.x:8006</code>）时请保持勾选「忽略后端自签」。',
+            '<b>3. 联动主路由放行：</b>配置完成后点击右上角「⚡ 同步端口到主路由」，即可自动向 RouterOS（含 <code>dstnat</code> + <code>forward accept</code>）、爱快 iKuai 下发端口映射或生成 OpenWrt UCI 脚本。'
+          ]) +
           '</div>' +
 
           /* 4. Native STUN NAT Traversal (Lucky STUN Equivalent) */
@@ -9140,6 +9164,12 @@
               }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:14px">暂无 STUN 内网穿透规则（可先点击右上角「检测当前 NAT 类型」）</td></tr>') + '</tbody>' +
             '</table></div>' +
           '</div>' +
+          extGuideBox('使用说明与 NAT1 前置条件（STUN 内网穿透）', [
+            '<b>1. 先测 NAT 类型：</b>点击右上角「🔍 检测当前 NAT 类型」。只有 <b>Full Cone (NAT1 / 全锥型)</b> 宽带支持任意外网客户端直连打洞；若为 <b>NAT3 / NAT4</b>（或主路由未开 Full Cone），建议直接使用「☁️ CF Tunnel」。',
+            '<b>2. 协议与保活原理：</b><b>TCP</b> 适合 VLESS+REALITY / Trojan / Web 反代（内置 <code>SO_KEEPALIVE</code> 长连接保活防运营商 CGNAT 回收端口）；<b>UDP</b> 适合 WireGuard / Hysteria2。',
+            '<b>3. 旁路由必须联动主路由放行：</b>添加规则后点击「🔗 联动主路由放行」，将本机源端口（如 <code>15556</code>）在主路由做好 <code>DNAT + 防火墙 Forward 放行</code>，否则外网穿透包会被主路由拦截。',
+            '<b>4. Webhook 端口变动通知：</b>支持自定义 URL 推送 JSON，模板可用变量 <code>#{ip}</code>、<code>#{port}</code>、<code>#{addr}</code>、<code>#{name}</code>、<code>#{proto}</code>，可对接通知机器人、Sub-Store 或 Cloudflare Worker 302 跳转。'
+          ]) +
           '</div>' +
 
           /* 5. Cloudflare Tunnel (cloudflared) */
@@ -9180,6 +9210,19 @@
               '</select>' +
               '<button type="button" class="wis-btn sm pri" id="cft-save">保存并应用</button>' +
             '</div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">' +
+              '<span class="wis-muted" style="font-size:12px;white-space:nowrap">🔑 CF API Token</span>' +
+              '<input id="cft-apitok" type="password" class="wis-inp wis-mono" placeholder="' + (cfTun.has_api_token ? '已保存 Cloudflare API Token（留空保持不变）' : '可选：填入含 Tunnel:Edit + DNS:Edit 权限的 CF API Token，即可直接在下方增删公网域名') + '" style="flex:1;min-width:260px">' +
+              (cfTun.has_api_token ? '<span class="wis-pill ok" style="font-size:10.5px">已启用面板直管域名</span>' : '<span class="wis-pill" style="font-size:10.5px">未配置（仅只读展示）</span>') +
+            '</div>' +
+            (cfTun.has_api_token ? (
+              '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;padding:8px 10px;border-radius:10px;background:rgba(15,23,42,.35);border:1px solid rgba(249,115,22,.22)">' +
+                '<input id="cft-r-host" class="wis-inp wis-mono" placeholder="公网域名 (如 nas.example.com)" style="width:220px">' +
+                '<input id="cft-r-svc" class="wis-inp wis-mono" placeholder="内网服务 (如 http://192.168.0.211:80)" style="flex:1;min-width:220px">' +
+                '<label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer"><input type="checkbox" id="cft-r-notls"> 忽略后端自签</label>' +
+                '<button type="button" class="wis-btn sm pri" id="cft-r-add">+ 添加域名路由</button>' +
+              '</div>'
+            ) : '') +
             (cfRoutes.length ? (
               '<div style="overflow-x:auto;margin-bottom:10px"><table class="wis-tbl" style="width:100%">' +
                 '<thead><tr><th>已发布公网域名</th><th>映射内网目标服务</th><th style="text-align:right">快捷操作</th></tr></thead>' +
@@ -9187,8 +9230,11 @@
                   var fullUrl = 'https://' + rt.hostname;
                   return '<tr>' +
                     '<td class="wis-mono"><a href="' + esc(fullUrl) + '" target="_blank" rel="noopener noreferrer" style="color:var(--w-acc);font-weight:700;text-decoration:none">' + esc(fullUrl) + ' ↗</a></td>' +
-                    '<td class="wis-mono" style="font-size:12px">' + esc(rt.service || '-') + '</td>' +
-                    '<td style="text-align:right"><button type="button" class="wis-btn sm" data-cft-cp="' + esc(fullUrl) + '">📋 复制地址</button></td>' +
+                    '<td class="wis-mono" style="font-size:12px">' + esc(rt.service || '-') + (rt.no_tls_verify ? ' <span class="wis-pill" style="font-size:10px">忽略自签</span>' : '') + '</td>' +
+                    '<td style="text-align:right;white-space:nowrap">' +
+                      '<button type="button" class="wis-btn sm" data-cft-cp="' + esc(fullUrl) + '">📋 复制地址</button>' +
+                      (cfTun.has_api_token ? (' <button type="button" class="wis-btn sm" data-cft-rdel="' + esc(rt.hostname) + '" style="color:#f87171">删除</button>') : '') +
+                    '</td>' +
                   '</tr>';
                 }).join('') + '</tbody>' +
               '</table></div>'
@@ -9199,6 +9245,12 @@
                     : ''))) +
             (cfTun.logs ? ('<details><summary class="wis-muted" style="cursor:pointer;font-size:11.5px">查看近期隧道连接日志（已自动脱敏）</summary><pre class="wis-mono" style="margin-top:6px;padding:10px;border-radius:8px;background:#0b1220;color:#cbd5e1;font-size:11px;max-height:180px;overflow:auto;white-space:pre-wrap">' + esc(cfTun.logs) + '</pre></details>') : '') +
           '</div>' +
+          extGuideBox('使用说明与 Token / 权限获取指南（Cloudflare Tunnel）', [
+            '<b>1. 获取 Tunnel Token（必填 · 用于连线）：</b>登录 <b>Cloudflare Zero Trust</b>（<code>one.dash.cloudflare.com</code>）→ 左侧 <b>Networks（网络）→ Connectors（连接器）/ Tunnels（隧道）→ Create a tunnel → 选择 Cloudflared</b> → 命名创建后，在页面安装命令 <code>cloudflared tunnel run --token eyJ...</code> 中仅复制 <code>eyJ...</code> 整段粘贴到上方输入框，勾选启用并「保存并应用」。',
+            '<b>2. 获取 Cloudflare API Token（可选 · 开启面板内直接增删公网域名）：</b>登录 <code>dash.cloudflare.com</code> → 右上角头像 → <b>My Profile → API Tokens → Create Token → Create Custom Token（创建自定义令牌）</b>，添加以下最小权限：<br>• <code>Account</code> → <b>Cloudflare Tunnel</b> → <b>Edit</b>（读写隧道路由）<br>• <code>Zone</code> → <b>DNS</b> → <b>Edit</b>（自动创建/清理代理 CNAME）<br>• <code>Zone</code> → <b>Zone</b> → <b>Read</b>（自动匹配根域名 Zone）<br>Account Resources 选当前账号、Zone Resources 选目标域名 → 创建后粘贴到 <b>🔑 CF API Token</b> 并保存，即可直接在面板增删公网域名。',
+            '<b>3. 网页端配置路由（不填 API Token 时）：</b>在 Zero Trust 隧道详情页进入 <b>已发布的应用程序路由（Published application routes）</b>（旧版称 Public Hostname，注意不是「私有主机名」）→ 添加子域与内网 URL（如 <code>http://192.168.0.211:80</code>），保存后回本页点「🔄 刷新域名」即可显示。',
+            '<b>4. 旁路由直连机制：</b>本机自动探测物理网卡 IPv4 并传入 <code>--edge-bind-address</code> 绕过 Mihomo / sing-box 透明代理直连 Cloudflare 边缘，无需改主路由防火墙或开放任何公网端口。'
+          ]) +
           '</div>' +
 
           /* 6. Port Forwards & Main Router Active Port Mappings (Last Tab) */
@@ -9248,6 +9300,11 @@
             '</div>' +
             '<div id="ext-rmap-body" style="display:none;margin-top:8px"><div class="wis-muted" style="font-size:12px">正在从主路由读取现役端口映射…</div></div>' +
           '</div>' +
+          extGuideBox('使用说明与主路由协同指南（端口映射）', [
+            '<b>1. MAC 跟随换 IP：</b>新建映射时从「选设备自动绑 MAC」下拉框选中内网主机，后台每 30 秒同步主路由 DHCP / ARP 表，目标设备换 IP 后自动热切换转发目标。',
+            '<b>2. 一键同步到主路由：</b>点击「⚡ 一键同步端口到主路由」可将回家入站、反代、本机端口映射与 STUN 穿透端口统一同步至 RouterOS（自动补 <code>dstnat</code> + 置于兜底丢弃前的 <code>forward accept</code>）、爱快 iKuai 或生成 OpenWrt UCI 脚本。',
+            '<b>3. 端口冲突防护：</b>上方「📡 主路由现役端口映射总表」会自动读取主路由已有映射，新建本机映射时自动检测是否与主路由现有端口冲突。'
+          ]) +
           '</div>' +
         '</div>';
 
@@ -9262,6 +9319,9 @@
           root.querySelectorAll('[data-ext-pane]').forEach(function (p) {
             p.style.display = (p.getAttribute('data-ext-pane') === tid) ? 'flex' : 'none';
           });
+          if (typeof applyPrivacyMode === 'function' && document.body.classList.contains('wis-privacy')) {
+            try { applyPrivacyMode(true, true); } catch (_) {}
+          }
         };
       });
 
@@ -9582,6 +9642,7 @@
               body: JSON.stringify({
                 enabled: document.getElementById('cft-en').checked,
                 token: document.getElementById('cft-tok').value.trim(),
+                api_token: (document.getElementById('cft-apitok') ? document.getElementById('cft-apitok').value.trim() : ''),
                 protocol: document.getElementById('cft-proto').value,
                 edge_ip: document.getElementById('cft-ip').value
               })
@@ -9594,6 +9655,49 @@
           }
         };
       }
+      var cftAddBtn = document.getElementById('cft-r-add');
+      if (cftAddBtn) {
+        cftAddBtn.onclick = async function () {
+          var host = (document.getElementById('cft-r-host').value || '').trim();
+          var svc = (document.getElementById('cft-r-svc').value || '').trim();
+          var noTls = !!(document.getElementById('cft-r-notls') && document.getElementById('cft-r-notls').checked);
+          if (!host || !svc) { toast('请填写公网域名与内网目标服务', true); return; }
+          cftAddBtn.disabled = true;
+          cftAddBtn.textContent = '⏳ 同步中…';
+          try {
+            var rr = await api('/external/cftunnel/routes', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ hostname: host, service: svc, no_tls_verify: noTls })
+            });
+            toast('已添加 ' + (rr.hostname || host) + '（' + (rr.message || '已同步') + '）');
+            loadExternalAccessPage();
+          } catch (e) {
+            toast('添加路由失败：' + e.message, true);
+            cftAddBtn.disabled = false;
+            cftAddBtn.textContent = '+ 添加域名路由';
+          }
+        };
+      }
+      root.querySelectorAll('[data-cft-rdel]').forEach(function (btn) {
+        btn.onclick = async function () {
+          var host = btn.getAttribute('data-cft-rdel');
+          if (!confirm('确认从 Cloudflare Tunnel 删除域名 ' + host + ' 并清理对应 CNAME 记录？')) return;
+          btn.disabled = true;
+          try {
+            await api('/external/cftunnel/routes', {
+              method: 'DELETE',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ hostname: host })
+            });
+            toast('已删除隧道域名：' + host);
+            loadExternalAccessPage();
+          } catch (e) {
+            toast('删除失败：' + e.message, true);
+            btn.disabled = false;
+          }
+        };
+      });
       var cftRest = document.getElementById('cft-restart');
       if (cftRest) {
         cftRest.onclick = async function () {

@@ -47,3 +47,33 @@ func TestParseCFTunnelRoutesFromLogs(t *testing.T) {
 		t.Fatalf("unexpected route[1]: %+v", routes[1])
 	}
 }
+
+func TestParseCFTunnelTokenMeta(t *testing.T) {
+	// {"a":"1234567890","t":"abcdefg"}
+	acc, tun, err := parseCFTunnelTokenMeta("eyJhIjoiMTIzNDU2Nzg5MCIsInQiOiJhYmNkZWZnIn0=")
+	if err != nil {
+		t.Fatalf("parseCFTunnelTokenMeta failed: %v", err)
+	}
+	if acc != "1234567890" || tun != "abcdefg" {
+		t.Fatalf("unexpected meta: acc=%s tun=%s", acc, tun)
+	}
+	if _, _, err := parseCFTunnelTokenMeta("not-valid-base64!!!"); err == nil {
+		t.Fatal("invalid token must fail")
+	}
+}
+
+func TestValidateCFTunnelRouteInput(t *testing.T) {
+	h, svc, err := validateCFTunnelRouteInput("https://App.Example.com/", "192.168.1.10:8080")
+	if err != nil {
+		t.Fatalf("valid route failed: %v", err)
+	}
+	if h != "app.example.com" || svc != "http://192.168.1.10:8080" {
+		t.Fatalf("unexpected normalized route: h=%s svc=%s", h, svc)
+	}
+	if _, _, err := validateCFTunnelRouteInput("badhost", "http://127.0.0.1:80"); err == nil {
+		t.Fatal("invalid hostname must fail")
+	}
+	if _, _, err := validateCFTunnelRouteInput("a.example.com", "ftp://127.0.0.1:21"); err == nil {
+		t.Fatal("unsupported protocol must fail")
+	}
+}

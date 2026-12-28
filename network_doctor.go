@@ -519,7 +519,7 @@ func doctorCheckSecurityAndBackup() DoctorCheckItem {
 	if !authCfg.Enabled {
 		warns = append(warns, "面板未启用登录密码")
 	}
-	for _, p := range []string{getAuthConfigPath(), *mihomoCfgPath} {
+	for _, p := range []string{getAuthConfigPath(), *mihomoCfgPath, cfTunnelStateFile, cfTunnelEnvFile} {
 		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm()&0o077 != 0 {
 			warns = append(warns, fmt.Sprintf("%s 权限偏宽(%o)", p, fi.Mode().Perm()))
 		}
