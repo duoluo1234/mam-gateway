@@ -1362,6 +1362,7 @@ func handleLogs(w http.ResponseWriter, r *http.Request) {
 func main() {
 	showVer := flag.Bool("version", false, "print panel version and exit")
 	ecmpDaemon := flag.Bool("ecmp-daemon", false, "run standalone ECMP relay daemon")
+	hardenForward := flag.Bool("harden-forward", false, "apply FORWARD allow-list rules and set default policy DROP, then exit")
 	flag.Parse()
 	if *showVer {
 		fmt.Printf("m@m panel %s\n", panelVersion)
@@ -1369,6 +1370,32 @@ func main() {
 	}
 	if *ecmpDaemon {
 		runECMPDaemonMode()
+		return
+	}
+	if *hardenForward {
+		iface := detectPrimaryIface()
+		applied, err := applyForwardPolicy(iface)
+		for _, line := range applied {
+			fmt.Println(line)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "FORWARD 加固失败: "+err.Error())
+			os.Exit(1)
+		}
+		if err := saveForwardPolicyState(iface, len(forwardAllowRules(iface))); err != nil {
+			fmt.Fprintln(os.Stderr, "FORWARD 策略已生效，但保存启用状态失败: "+err.Error())
+			os.Exit(1)
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "FORWARD 策略已生效，但无法确定当前可执行文件: "+err.Error())
+			os.Exit(1)
+		}
+		if err := ensureForwardPolicyUnit(exe); err != nil {
+			fmt.Fprintln(os.Stderr, "FORWARD 策略已生效，但持久化服务配置失败: "+err.Error())
+			os.Exit(1)
+		}
+		fmt.Printf("FORWARD 默认策略已设为 DROP（主网卡 %s，%d 条定向放行规则）\n", iface, len(forwardAllowRules(iface)))
 		return
 	}
 	if secret, changed, err := ensureMihomoControllerSecret(*mihomoCfgPath); err != nil {

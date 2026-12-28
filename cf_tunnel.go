@@ -218,7 +218,34 @@ func installCloudflaredBinary() (string, error) {
 	if arch != "amd64" && arch != "arm64" {
 		return "", fmt.Errorf("暂不支持当前 CPU 架构 (%s)", arch)
 	}
-	dlURL := fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-%s", arch)
+	wantName := fmt.Sprintf("cloudflared-linux-%s", arch)
+	relRaw, err := ghGetJSON("https://api.github.com/repos/cloudflare/cloudflared/releases/latest")
+	if err != nil {
+		return "", fmt.Errorf("查询 cloudflared 官方 Release 失败: %w", err)
+	}
+	var rel struct {
+		TagName string `json:"tag_name"`
+		Assets  []struct {
+			Name               string `json:"name"`
+			BrowserDownloadURL string `json:"browser_download_url"`
+			Digest             string `json:"digest"`
+		} `json:"assets"`
+	}
+	if err := json.Unmarshal(relRaw, &rel); err != nil || rel.TagName == "" {
+		return "", fmt.Errorf("解析 cloudflared Release 响应失败")
+	}
+	dlURL := ""
+	expectedSHA := ""
+	for _, a := range rel.Assets {
+		if a.Name == wantName {
+			dlURL = a.BrowserDownloadURL
+			expectedSHA = githubAssetDigestSHA256(a.Digest)
+			break
+		}
+	}
+	if dlURL == "" {
+		return "", fmt.Errorf("cloudflared 官方 Release 未提供本机架构资产: %s", wantName)
+	}
 	resp, err := downloadViaProxy(dlURL)
 	if err != nil {
 		return "", fmt.Errorf("下载 cloudflared 失败: %w", err)
@@ -230,6 +257,9 @@ func installCloudflaredBinary() (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 120*1024*1024))
 	if err != nil {
 		return "", fmt.Errorf("读取 cloudflared 二进制失败: %w", err)
+	}
+	if err := verifyArtifactSHA256(raw, expectedSHA); err != nil {
+		return "", fmt.Errorf("cloudflared 指纹校验失败: %w", err)
 	}
 	if len(raw) < 5*1024*1024 || !bytes.HasPrefix(raw, []byte{0x7f, 'E', 'L', 'F'}) {
 		return "", fmt.Errorf("下载内容不是有效的 Linux ELF 二进制（%d 字节）", len(raw))

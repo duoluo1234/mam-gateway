@@ -388,6 +388,7 @@ func handleDeviceGroupsAPI(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case sub == "" && r.Method == http.MethodGet:
 		st := loadDeviceGroupsState()
+		rev := stateRevision(st)
 		macIPs := collectLiveMACToIPMap()
 		aliases := loadClientAliases()
 		now := time.Now()
@@ -424,14 +425,19 @@ func handleDeviceGroupsAPI(w http.ResponseWriter, r *http.Request) {
 			"members":       st.Members,
 			"live_arp":      macIPs,
 			"router_status": getRouterBlockSyncStatus(),
+			"revision":      rev,
 		})
 
 	case sub == "" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
-		var incoming DeviceGroupsState
-		if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&incoming); err != nil {
+		var payload struct {
+			DeviceGroupsState
+			BaseRevision string `json:"base_revision"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&payload); err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "请求 JSON 无效"})
 			return
 		}
+		incoming := payload.DeviceGroupsState
 		if len(incoming.Groups) == 0 {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "至少保留一个默认分组"})
 			return
@@ -440,6 +446,11 @@ func handleDeviceGroupsAPI(w http.ResponseWriter, r *http.Request) {
 			incoming.Members[i].MAC = normalizeMAC(incoming.Members[i].MAC)
 		}
 		deviceGroupsMu.Lock()
+		if staleStateRevision(loadDeviceGroupsState(), payload.BaseRevision) {
+			deviceGroupsMu.Unlock()
+			writeJSON(w, 409, map[string]any{"ok": false, "code": "revision_conflict", "error": "设备分组已被其他页面修改，请刷新后重试"})
+			return
+		}
 		err := saveDeviceGroupsState(incoming)
 		deviceGroupsMu.Unlock()
 		if err != nil {
@@ -451,7 +462,7 @@ func handleDeviceGroupsAPI(w http.ResponseWriter, r *http.Request) {
 		lastAppliedGroupInited = false
 		lastAppliedGroupMapMu.Unlock()
 		reconcileDeviceGroupsAndForwards()
-		writeJSON(w, 200, map[string]any{"ok": true})
+		writeJSON(w, 200, map[string]any{"ok": true, "revision": stateRevision(incoming)})
 
 	case sub == "assign" && r.Method == http.MethodPost:
 		var req struct {

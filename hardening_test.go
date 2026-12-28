@@ -96,6 +96,169 @@ func TestTrustedProxyClientIP(t *testing.T) {
 	}
 }
 
+func TestGitHubAssetDigestVerification(t *testing.T) {
+	data := []byte("upstream-binary")
+	sum := sha256.Sum256(data)
+	good := hex.EncodeToString(sum[:])
+	if got := githubAssetDigestSHA256("sha256:" + strings.ToUpper(good)); got != good {
+		t.Fatalf("normalized digest = %q, want %q", got, good)
+	}
+	if got := githubAssetDigestSHA256(""); got != "" {
+		t.Fatalf("empty digest normalized to %q", got)
+	}
+	if err := verifyGitHubAssetDigest("sha256:"+good, data); err != nil {
+		t.Fatalf("valid digest rejected: %v", err)
+	}
+	if err := verifyGitHubAssetDigest("", data); err == nil {
+		t.Fatal("missing upstream digest accepted")
+	}
+	if err := verifyGitHubAssetDigest("sha256:"+strings.Repeat("0", 64), data); err == nil {
+		t.Fatal("mismatched upstream digest accepted")
+	}
+}
+
+func TestAcmeScriptGitBlobDigest(t *testing.T) {
+	if got := gitBlobSHA1(nil); got != "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391" {
+		t.Fatalf("empty blob digest = %q", got)
+	}
+	if got := gitBlobSHA1([]byte("hello\n")); got != "ce013625030ba8dba906f756967f9e9ca394464a" {
+		t.Fatalf("hello blob digest = %q", got)
+	}
+	raw := []byte("#!/bin/sh\necho acme\n")
+	response, err := json.Marshal(map[string]any{
+		"sha":      gitBlobSHA1(raw),
+		"size":     len(raw),
+		"encoding": "base64",
+		"content":  base64.StdEncoding.EncodeToString(raw) + "\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeVerifiedAcmeFile(response)
+	if err != nil {
+		t.Fatalf("valid acme contents response rejected: %v", err)
+	}
+	if string(got) != string(raw) {
+		t.Fatalf("decoded acme file = %q", string(got))
+	}
+	var tampered map[string]any
+	if err := json.Unmarshal(response, &tampered); err != nil {
+		t.Fatal(err)
+	}
+	tampered["sha"] = strings.Repeat("0", 40)
+	badResponse, _ := json.Marshal(tampered)
+	if _, err := decodeVerifiedAcmeFile(badResponse); err == nil {
+		t.Fatal("tampered acme contents response accepted")
+	}
+}
+
+func TestForwardAllowRules(t *testing.T) {
+	rules := forwardAllowRules("eth0")
+	if len(rules) != 6 {
+		t.Fatalf("allow rule count = %d, want 6", len(rules))
+	}
+	seen := map[string]bool{}
+	for _, rule := range rules {
+		seen[strings.Join(rule, " ")] = true
+	}
+	for _, want := range []string{
+		"-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+		"-i eth0 -o eth0 -j ACCEPT",
+		"-i eth0 -o utun -j ACCEPT",
+		"-i utun -o eth0 -j ACCEPT",
+		"-i wg0 -j ACCEPT",
+		"-o wg0 -j ACCEPT",
+	} {
+		if !seen[want] {
+			t.Fatalf("missing expected allow rule %q", want)
+		}
+	}
+	unit := forwardPolicyUnit("/usr/local/bin/mam-panel")
+	for _, want := range []string{
+		"ExecStart=\"/usr/local/bin/mam-panel\" -harden-forward",
+		"After=network-online.target",
+		"WantedBy=multi-user.target",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Fatalf("unit missing %q", want)
+		}
+	}
+}
+
+func TestStateRevision(t *testing.T) {
+	type sample struct {
+		Name string `json:"name"`
+		IDs  []int  `json:"ids"`
+	}
+	a := sample{Name: "gateway", IDs: []int{1, 2, 3}}
+	if stateRevision(a) != stateRevision(a) {
+		t.Fatal("state revision is not deterministic")
+	}
+	b := sample{Name: "gateway", IDs: []int{1, 2, 4}}
+	if stateRevision(a) == stateRevision(b) {
+		t.Fatal("different state produced the same revision")
+	}
+	if staleStateRevision(a, "") {
+		t.Fatal("missing base revision should preserve legacy compatibility")
+	}
+	if staleStateRevision(a, stateRevision(a)) {
+		t.Fatal("matching revision reported stale")
+	}
+	if !staleStateRevision(a, stateRevision(b)) {
+		t.Fatal("mismatched revision not reported stale")
+	}
+	if !staleStateRevision(a, "short") {
+		t.Fatal("malformed revision not reported stale")
+	}
+}
+
+func TestEnvWithHome(t *testing.T) {
+	env := envWithHome([]string{"PATH=/usr/bin", "HOME=/nonexistent"}, "/root")
+	homes := 0
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "HOME=") {
+			homes++
+			if kv != "HOME=/root" {
+				t.Fatalf("HOME entry = %q", kv)
+			}
+		}
+	}
+	if homes != 1 {
+		t.Fatalf("HOME entry count = %d, want 1", homes)
+	}
+	env = envWithHome([]string{"PATH=/usr/bin"}, "/root")
+	found := false
+	for _, kv := range env {
+		if kv == "HOME=/root" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing HOME was not added")
+	}
+}
+
+func TestCustomKernelURLRequiresSHA256(t *testing.T) {
+	for name, handler := range map[string]http.HandlerFunc{
+		"mihomo":  handleKernelUpgrade,
+		"singbox": handleSingBoxKernelUpgrade,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, payload := range []string{
+				`{"url":"https://example.com/kernel.gz"}`,
+				`{"url":"https://example.com/kernel.gz","sha256":"abc"}`,
+			} {
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, "/upgrade", strings.NewReader(payload))
+				handler(rec, req)
+				if rec.Code != http.StatusBadRequest {
+					t.Fatalf("payload %s: status = %d, want 400 (body %s)", payload, rec.Code, rec.Body.String())
+				}
+			}
+		})
+	}
+}
+
 func TestLegacyPasswordMigratesOnLogin(t *testing.T) {
 	tmp := t.TempDir()
 	authPathOverride = filepath.Join(tmp, "auth.json")

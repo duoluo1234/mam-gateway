@@ -203,6 +203,7 @@
   var ovPrevSample = null;
   var inlineDrawer = {};
   var managedRulesDraft = null;
+  var managedRulesRevision = '';
   var presetRulesCache = [];
   var ruleTargets = ['🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点', 'DIRECT', 'REJECT'];
   var latestOverview = null;
@@ -214,6 +215,14 @@
   var connViewPaused = false;
   var connShowIP = false;
   var connRegexMode = false;
+  var connPage = 1;
+  var connPageSize = 100;
+  var viewLoadSeq = 0;
+
+  // Every page loader starts a new generation. Older async responses must not
+  // touch the DOM after navigation or after a newer load of the same page.
+  function beginViewLoad() { viewLoadSeq += 1; return viewLoadSeq; }
+  function isViewLoadCurrent(token) { return token === viewLoadSeq; }
 
   /* ==========================================================================
    * 3. Helpers
@@ -261,7 +270,12 @@
   async function api(path, opt) {
     var r = await fetch('/api/mam' + path, opt || {});
     var j = await r.json();
-    if (!r.ok && j && j.error) throw new Error(j.error);
+    if (!r.ok) {
+      var apiErr = new Error((j && j.error) || ('HTTP ' + r.status));
+      apiErr.status = r.status;
+      apiErr.code = (j && j.code) || '';
+      throw apiErr;
+    }
     return j;
   }
   async function dnsApi(path) {
@@ -314,6 +328,7 @@
   }
 
   function navigate(sectionId, tabId, extra) {
+    viewLoadSeq += 1;
     stopTimers();
     if (typeof sectionId === 'string' && sectionId.indexOf('/') !== -1 && !tabId) {
       var parts = sectionId.split('/');
@@ -1682,6 +1697,7 @@
   async function loadOverviewPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML =
       '<div id="ov-alerts"></div>' +
       '<div class="nebula-card" id="ov-nebula-card" style="display:none">' +
@@ -1868,6 +1884,7 @@
           ensureROSDevMap(false),
           api('/wg').catch(function () { return null; })
         ]);
+        if (!isViewLoadCurrent(loadToken)) return;
         var ov = res[0] || {};
         var conns = res[1] || {};
         var proxies = (res[2] && res[2].proxies) || {};
@@ -2387,7 +2404,8 @@
         // DNS Audit Rank & Upstreams summary (MosDNS native health + live connection fallback)
         var mosHealthItems = [];
         try {
-          var mh = await api('/dns/upstreams-health');
+        var mh = await api('/dns/upstreams-health');
+        if (!isViewLoadCurrent(loadToken)) return;
           mosHealthItems = (mh && Array.isArray(mh.items)) ? mh.items : [];
         } catch (_) {}
 
@@ -2469,6 +2487,7 @@
     }
 
     await refreshOverviewData();
+    if (!isViewLoadCurrent(loadToken)) return;
     if (document.getElementById('ov-kpi')) {
       if (connAutoTimer) { clearInterval(connAutoTimer); connAutoTimer = null; }
       connAutoTimer = setInterval(function () {
@@ -2885,6 +2904,7 @@
   async function loadConnectionsPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     ensureROSDevMap(false);
     stopTimers();
     root.innerHTML =
@@ -2905,14 +2925,30 @@
           '<thead><tr><th>目标主机与客户端</th><th>协议</th><th>规则与出口链</th><th>DNS 溯源</th><th>累计 ↓ / ↑</th><th>操作</th></tr></thead>' +
           '<tbody id="c-tbody"><tr><td colspan="6" class="wis-muted" style="text-align:center">加载活跃连接中…</td></tr></tbody>' +
         '</table></div>' +
+        '<div class="wis-row" id="c-pager" style="justify-content:space-between;margin-top:10px;flex-wrap:wrap">' +
+          '<span class="wis-muted" id="c-page-info"></span>' +
+          '<div class="wis-row">' +
+            '<select class="wis-sel" id="c-psize">' +
+              '<option value="50"' + (connPageSize === 50 ? ' selected' : '') + '>每页 50 条</option>' +
+              '<option value="100"' + (connPageSize === 100 ? ' selected' : '') + '>每页 100 条</option>' +
+              '<option value="200"' + (connPageSize === 200 ? ' selected' : '') + '>每页 200 条</option>' +
+              '<option value="0"' + (connPageSize === 0 ? ' selected' : '') + '>显示全部</option>' +
+            '</select>' +
+            '<button type="button" class="wis-btn sm" id="c-prev">上一页</button>' +
+            '<button type="button" class="wis-btn sm" id="c-next">下一页</button>' +
+          '</div>' +
+        '</div>' +
       '</div>';
 
     var connInFlight = false;
+    var connRenderQueued = false;
     var renderRows = async function () {
-      if (curSection !== 'monitor' || curTab !== 'connections' || connViewPaused || document.hidden || connInFlight) return;
+      if (curSection !== 'monitor' || curTab !== 'connections' || connViewPaused || document.hidden) return;
+      if (connInFlight) { connRenderQueued = true; return; }
       connInFlight = true;
       try {
         var res = await Promise.all([api('/connections'), dnsApi('/querylog/entries?limit=200')]);
+        if (!isViewLoadCurrent(loadToken) || curSection !== 'monitor' || curTab !== 'connections') return;
         var cData = res[0] || {};
         latestConns = cData;
         var dnsLogs = (res[1] && res[1].logs) || [];
@@ -2960,11 +2996,18 @@
           return matchQuery(text, q);
         });
 
+        var pageSize = Number(connPageSize) || 0;
+        var totalPages = pageSize > 0 ? Math.max(1, Math.ceil(list.length / pageSize)) : 1;
+        if (connPage < 1) connPage = 1;
+        if (connPage > totalPages) connPage = totalPages;
+        var startIdx = pageSize > 0 ? (connPage - 1) * pageSize : 0;
+        var pageItems = pageSize > 0 ? list.slice(startIdx, startIdx + pageSize) : list;
+
         var titleEl = document.getElementById('c-title');
-        if (titleEl) titleEl.textContent = '实时连接（' + list.length + ' / ' + conns.length + ' 条）';
+        if (titleEl) titleEl.textContent = '实时连接（匹配 ' + list.length + ' / 全部 ' + conns.length + ' 条）';
         var tbody = document.getElementById('c-tbody');
         if (!tbody) return;
-        tbody.innerHTML = list.slice(0, 80).map(function (c) {
+        tbody.innerHTML = pageItems.map(function (c) {
           var m = c.metadata || {};
           var hostMain = connShowIP ? (m.destinationIP || m.host || '-') : (m.host || m.destinationIP || '-');
           var domKey = String(m.host || '').toLowerCase().replace(/\.$/, '');
@@ -2994,14 +3037,36 @@
             if (item) openConnDetailModal(item);
           };
         });
+        var pageInfo = document.getElementById('c-page-info');
+        if (pageInfo) {
+          pageInfo.textContent = list.length
+            ? ('显示第 ' + (startIdx + 1) + '–' + (startIdx + pageItems.length) + ' 条 / 匹配 ' + list.length + ' 条 / 全部 ' + conns.length + ' 条')
+            : '没有匹配的连接';
+        }
+        var prevBtn = document.getElementById('c-prev');
+        var nextBtn = document.getElementById('c-next');
+        if (prevBtn) prevBtn.disabled = connPage <= 1;
+        if (nextBtn) nextBtn.disabled = connPage >= totalPages;
       } catch (e) {}
-      finally { connInFlight = false; }
+      finally {
+        connInFlight = false;
+        if (connRenderQueued) {
+          connRenderQueued = false;
+          if (isViewLoadCurrent(loadToken) && curSection === 'monitor' && curTab === 'connections' && !connViewPaused && !document.hidden) {
+            setTimeout(renderRows, 0);
+          }
+        }
+      }
     };
 
-    document.getElementById('c-q').oninput = renderRows;
-    document.getElementById('c-proto').onchange = renderRows;
-    document.getElementById('c-cli').onchange = renderRows;
-    document.getElementById('c-re').onclick = function () { connRegexMode = !connRegexMode; this.classList.toggle('pri', connRegexMode); renderRows(); };
+    var resetPageRender = function () { connPage = 1; renderRows(); };
+    document.getElementById('c-q').oninput = resetPageRender;
+    document.getElementById('c-proto').onchange = resetPageRender;
+    document.getElementById('c-cli').onchange = resetPageRender;
+    document.getElementById('c-psize').onchange = function () { connPageSize = Number(this.value) || 0; connPage = 1; renderRows(); };
+    document.getElementById('c-prev').onclick = function () { if (connPage > 1) { connPage -= 1; renderRows(); } };
+    document.getElementById('c-next').onclick = function () { connPage += 1; renderRows(); };
+    document.getElementById('c-re').onclick = function () { connRegexMode = !connRegexMode; this.classList.toggle('pri', connRegexMode); resetPageRender(); };
     document.getElementById('c-hostmode').onclick = function () { connShowIP = !connShowIP; this.textContent = connShowIP ? '显示 IP' : '显示域名'; renderRows(); };
     document.getElementById('c-pause').onclick = function () { connViewPaused = !connViewPaused; this.textContent = connViewPaused ? '继续' : '暂停'; this.classList.toggle('pri', connViewPaused); if (!connViewPaused) renderRows(); };
     document.getElementById('c-closeall').onclick = async function () {
@@ -3011,7 +3076,8 @@
       renderRows();
     };
     await renderRows();
-    connAutoTimer = setInterval(renderRows, 3000);
+    if (!isViewLoadCurrent(loadToken)) return;
+    if (curSection === 'monitor' && curTab === 'connections') connAutoTimer = setInterval(renderRows, 3000);
   }
 
   function openConnDetailModal(c) {
@@ -3138,6 +3204,7 @@
   async function loadServiceLogsPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     var unit = window.__LDM_LOG_UNIT__ || 'mihomo';
     var lines = window.__LDM_LOG_LINES__ || 120;
     root.innerHTML =
@@ -3198,8 +3265,16 @@
       unit = document.getElementById('sl-unit').value;
       lines = Number(document.getElementById('sl-lines').value) || 120;
       window.__LDM_LOG_UNIT__ = unit; window.__LDM_LOG_LINES__ = lines;
-      try { var d = await api('/logs?unit=' + encodeURIComponent(unit) + '&lines=' + lines); raw = d.logs || ''; renderBody(); }
-      catch (e) { var box = document.getElementById('sl-body'); if (box) box.innerHTML = '<div class="wis-pill bad">加载失败：' + esc(e.message) + '</div>'; }
+      try {
+        var d = await api('/logs?unit=' + encodeURIComponent(unit) + '&lines=' + lines);
+        if (!isViewLoadCurrent(loadToken)) return;
+        raw = d.logs || '';
+        renderBody();
+      } catch (e) {
+        if (!isViewLoadCurrent(loadToken)) return;
+        var box = document.getElementById('sl-body');
+        if (box) box.innerHTML = '<div class="wis-pill bad">加载失败：' + esc(e.message) + '</div>';
+      }
     }
     document.getElementById('sl-unit').onchange = fetchLog;
     document.getElementById('sl-lines').onchange = fetchLog;
@@ -3285,9 +3360,11 @@
   async function loadGroups() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     if (!root.innerHTML) root.innerHTML = '<div class="wis-card">加载节点组中…</div>';
     try {
       var res = await Promise.all([api('/proxies'), api('/policy'), api('/rules/managed')]);
+      if (!isViewLoadCurrent(loadToken)) return;
       var proxies = res[0].proxies || {};
       var policy = (res[1].policy && res[1].policy.groups) || {};
       var managedRules = (res[2] && res[2].items) || [];
@@ -3410,16 +3487,21 @@
           catch (e) { toast(e.message, true); tb.disabled = false; tb.textContent = '测速'; }
         };
       });
-    } catch (e) { root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>'; }
+    } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
+      root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>';
+    }
   }
 
 
   async function loadNodesAndSubsPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card">加载订阅与节点中…</div>';
     try {
       var res = await Promise.all([api('/providers'), api('/proxies'), api('/nodes/manual').catch(function () { return { items: [] }; })]);
+      if (!isViewLoadCurrent(loadToken)) return;
       var provs = res[0].providers || {}, urls = res[0].urls || {}, mounted = res[0].mounted || {};
       var proxies = res[1].proxies || {};
       var manualItems = (res[2] && res[2].items) || [];
@@ -3604,7 +3686,10 @@
       root.querySelectorAll('[data-sd]').forEach(function (b) {
         b.onclick = async function () { if (!confirm('确认删除订阅「' + b.dataset.sd + '」？')) return; try { await api('/providers/' + encodeURIComponent(b.dataset.sd), { method: 'DELETE' }); toast('已删除'); loadNodesAndSubsPage(); } catch (e) { toast(e.message, true); } };
       });
-    } catch (e) { root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>'; }
+    } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
+      root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>';
+    }
   }
 
   /* ==========================================================================
@@ -3613,9 +3698,11 @@
   async function loadECMPPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card">加载 ECMP 快路选路引擎…</div>';
     try {
       var d = await api('/ecmp');
+      if (!isViewLoadCurrent(loadToken)) return;
       var items = d.items || [];
       var cands = d.candidates || [];
 
@@ -4009,20 +4096,24 @@
 
       if (window._ldmEcmpTimer) clearInterval(window._ldmEcmpTimer);
       window._ldmEcmpTimer = setInterval(async function () {
-        if (curSection !== 'outbound' || curTab !== 'ecmp' || !document.getElementById('ecmp-summary')) {
+        if (!isViewLoadCurrent(loadToken) || curSection !== 'outbound' || curTab !== 'ecmp' || !document.getElementById('ecmp-summary')) {
           clearInterval(window._ldmEcmpTimer);
           window._ldmEcmpTimer = null;
           return;
         }
         try {
           var fresh = await api('/ecmp');
+          if (!isViewLoadCurrent(loadToken)) return;
           var sEl = document.getElementById('ecmp-summary');
           var wEl = document.getElementById('ecmp-items-wrap');
           if (sEl) sEl.innerHTML = renderSummary(fresh);
           if (wEl) { wEl.innerHTML = renderItemsTable(fresh.items || []); bindItemButtons(fresh.items || []); }
         } catch (e) {}
       }, 5000);
-    } catch (e) { root.innerHTML = '<div class="wis-card">加载 ECMP 页面失败：' + esc(e.message) + '</div>'; }
+    } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
+      root.innerHTML = '<div class="wis-card">加载 ECMP 页面失败：' + esc(e.message) + '</div>';
+    }
   }
 
   /* ==========================================================================
@@ -4059,9 +4150,12 @@
   async function loadRulesPage(keepDraft) {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     if (!keepDraft) root.innerHTML = '<div class="wis-card">加载分流规则中…</div>';
     try {
       var res = await Promise.all([api('/rules/managed'), api('/rules'), api('/proxies')]);
+      if (!isViewLoadCurrent(loadToken)) return;
+      if (!keepDraft) managedRulesRevision = (res[0] && res[0].revision) || '';
       if (!keepDraft || !managedRulesDraft) managedRulesDraft = (res[0].items || []).slice();
       presetRulesCache = res[0].presets || [];
       var d = res[1] || {}, liveProxies = (res[2] && res[2].proxies) || {};
@@ -4488,6 +4582,7 @@
       refreshRuleAuditBanner();
 
       var saveChain = Promise.resolve();
+      var rulesSaveBlocked = false;
       function isCloseConnsOn() { return localStorage.getItem('ldm.rules.closeConns') !== '0'; }
       function setSyncState(state, text) {
         var el = document.getElementById('r-sync-st');
@@ -4496,21 +4591,32 @@
         el.textContent = text;
       }
       function autoSaveManagedRules(reason, reloadAfter) {
+        if (rulesSaveBlocked) {
+          toast('规则配置已在其他页面更新，请刷新页面后再保存', true);
+          return saveChain;
+        }
         var snapshot = managedRulesDraft.slice();
         var closeConns = isCloseConnsOn();
         setSyncState('saving', '↻ 同步生效中…');
         saveChain = saveChain.then(async function () {
           try {
-            await api('/rules/managed', {
+            var saved = await api('/rules/managed', {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ items: snapshot, close_conns: closeConns })
+              body: JSON.stringify({ items: snapshot, close_conns: closeConns, base_revision: managedRulesRevision })
             });
+            if (saved && saved.revision) managedRulesRevision = saved.revision;
             setSyncState('ok', closeConns ? '● 已自动生效并切新连接' : '● 已自动保存');
             if (reason) toast(reason + (closeConns ? '（已无感切至新连接）' : ''));
             if (reloadAfter) { managedRulesDraft = null; loadRulesPage(false); }
             else { refreshRuleAuditBanner(); }
           } catch (e) {
+            if (e.code === 'revision_conflict') {
+              rulesSaveBlocked = true;
+              setSyncState('err', '✕ 配置已过期，请刷新');
+              toast('规则已被其他页面修改，已停止自动保存；请刷新页面后重试', true);
+              return;
+            }
             setSyncState('err', '✕ 同步失败');
             toast('保存失败：' + e.message, true);
           }
@@ -4629,7 +4735,10 @@
         var prx = document.getElementById('ta-prx').value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
         try { await api('/rules/custom', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ direct: dir, proxy: prx }) }); toast('自定义域名已保存并无感切至新连接'); } catch (e) { toast(e.message, true); }
       };
-    } catch (e) { root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>'; }
+    } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
+      root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>';
+    }
   }
 
 
@@ -4684,6 +4793,7 @@
   async function loadSettingsProxyPage(forceRefresh) {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card">正在读取双内核与服务状态…</div>';
     try {
       var qStr = '?check=1' + (forceRefresh ? '&refresh=1' : '');
@@ -4693,6 +4803,7 @@
         api('/singbox/status' + qStr),
         api('/updates/check', forceRefresh ? { method: 'POST' } : undefined).catch(function () { return {}; })
       ]);
+      if (!isViewLoadCurrent(loadToken)) return;
       var ov = res[0] || {}, mk = (res[1] && res[1].kernel) || {}, sk = (res[2] && res[2].kernel) || {};
       var updSum = (res[3] && res[3].updates) || window.__MAM_UPDATES__ || {};
       var mosUpInfo = updSum.mosdns || {}, mihUpInfo = updSum.mihomo || {}, sbUpInfo = updSum.singbox || {};
@@ -4733,6 +4844,7 @@
             '<div class="wis-tile wis-s6"><div style="font-weight:700">' + esc(cfg.alphaTitle) + '</div><div class="wis-muted wis-mono" style="margin:4px 0 10px">' + esc(al ? (al.tag + ' · ' + al.asset_name) : '暂未获取') + '</div><button type="button" class="wis-btn sm" data-kup-ch="' + cfg.apiBase + '" data-ch="alpha" ' + (al ? '' : 'disabled') + '>' + esc(cfg.alphaBtn) + '</button></div>' +
           '</div>' + ref1ndHtml +
           '<div class="wis-row" style="margin-top:10px"><input class="wis-inp" id="' + cfg.prefix + '-url" placeholder="' + esc(cfg.urlPh) + '" /><button type="button" class="wis-btn sm" data-kup-url="' + cfg.apiBase + '" data-inp="' + cfg.prefix + '-url">下载更换</button></div>' +
+          '<div class="wis-row" style="margin-top:8px"><input class="wis-inp" id="' + cfg.prefix + '-sha" placeholder="自定义 URL 必填：64 位 SHA-256（官方渠道自动使用 GitHub Release 资产摘要）" /></div>' +
           '<div class="wis-row" style="margin-top:8px"><input type="file" id="' + cfg.prefix + '-file" style="font-size:12.5px" /><button type="button" class="wis-btn sm pri" data-kup-file="' + cfg.apiBase + '" data-inp="' + cfg.prefix + '-file">上传本地内核更换</button></div>' +
         '</div>';
       }
@@ -4793,6 +4905,7 @@
         });
 
       api('/mosdns/status').then(function (r) {
+        if (!isViewLoadCurrent(loadToken)) return;
         var k = (r && r.kernel) || {};
         var ve = document.getElementById('mosk-ver');
         if (ve) ve.textContent = (k.current_version || 'v5') + ' · ' + (k.cpu_isa || '');
@@ -4827,6 +4940,7 @@
       };
 
       api('/proxy/quic-block').then(function (r) {
+        if (!isViewLoadCurrent(loadToken)) return;
         var chk = document.getElementById('sp-quic-chk');
         var pill = document.getElementById('sp-quic-pill');
         var on = !!(r && r.enabled);
@@ -4879,7 +4993,10 @@
         b.onclick = function () {
           var u = (document.getElementById(b.dataset.inp).value || '').trim();
           if (!u) return toast('请填写内核下载直链', true);
-          doUp(b, b.dataset.kupUrl, { url: u }, '从自定义 URL 更换内核');
+          var shaEl = document.getElementById(b.dataset.inp.replace(/-url$/, '-sha'));
+          var sha = shaEl ? (shaEl.value || '').trim() : '';
+          if (!/^[0-9a-fA-F]{64}$/.test(sha)) return toast('自定义 URL 必须填写 64 位 SHA-256 摘要', true);
+          doUp(b, b.dataset.kupUrl, { url: u, sha256: sha }, '从自定义 URL 更换内核');
         };
       });
       root.querySelectorAll('[data-kup-file]').forEach(function (b) {
@@ -4910,16 +5027,21 @@
           } catch (e) { toast(e.message, true); }
         };
       });
-    } catch (e) { root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>'; }
+    } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
+      root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>';
+    }
   }
 
 
   async function loadSettingsUpgradePage(forceRefresh) {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card">加载面板版本与 GitHub 更新状态…</div>';
     try {
       var pk = await api('/panel/status' + (forceRefresh === true ? '?refresh=1' : ''));
+      if (!isViewLoadCurrent(loadToken)) return;
       var hasGhUp = !!(pk.has_update && pk.latest && pk.download_url);
       root.innerHTML =
         '<div class="wis-card" style="margin-bottom:14px">' +
@@ -5022,17 +5144,22 @@
           waitPanelReconnect(r.msg);
         } catch (e) { toast('回滚失败: ' + e.message, true); bPnlRb.disabled = false; }
       };
-    } catch (e) { root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>'; }
+    } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
+      root.innerHTML = '<div class="wis-card">加载失败：' + esc(e.message) + '</div>';
+    }
   }
 
 
   async function loadSettingsNetworkPage(tierSel) {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card">正在检测宿主环境、网卡特性与内核网络栈…</div>';
     try {
       var q = tierSel ? ('?tier=' + encodeURIComponent(tierSel)) : '';
       var d = await api('/netopt/status' + q);
+      if (!isViewLoadCurrent(loadToken)) return;
       var n = d.netopt || {}, env = n.env || {}, items = n.items || [];
       var tierMap = { lite: '轻量 16MB (<1G 内存)', balanced: '均衡 32MB (1~3G 内存)', turbo: '极速 64MB (≥3G 内存)' };
       var curTier = tierSel || env.recommended_tier || 'balanced';
@@ -5110,7 +5237,10 @@
           btn.disabled = false; btn.textContent = '一键针对性优化';
         }
       };
-    } catch (e) { root.innerHTML = '<div class="wis-card">环境体检失败：' + esc(e.message) + '</div>'; }
+    } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
+      root.innerHTML = '<div class="wis-card">环境体检失败：' + esc(e.message) + '</div>';
+    }
   }
 
   function loadSettingsPanelPage() {
@@ -5213,9 +5343,11 @@
   async function loadWireGuardPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card">加载 WireGuard 回家服务状态…</div>';
     try {
       var d = await api('/wg');
+      if (!isViewLoadCurrent(loadToken)) return;
       var cfg = d.config || {};
       var peers = d.peers || [];
       var gwIP = (window.location.hostname && /^\d+\.\d+\.\d+\.\d+$/.test(window.location.hostname)) ? window.location.hostname : '192.168.1.2';
@@ -5316,9 +5448,10 @@
         peers.forEach(function (p) { wgPrevSample.map[p.public_key || p.id] = { tx: Number(p.tx_bytes || 0), rx: Number(p.rx_bytes || 0) }; });
         if (connAutoTimer) clearInterval(connAutoTimer);
         connAutoTimer = setInterval(async function () {
-          if (curSection !== 'inbounds' || curTab !== 'wg') return;
+          if (!isViewLoadCurrent(loadToken) || curSection !== 'inbounds' || curTab !== 'wg') return;
           try {
             var nd = await api('/wg');
+            if (!isViewLoadCurrent(loadToken)) return;
             var np = (nd && nd.peers) || [];
             var now = Date.now();
             var dt = Math.max(0.5, (now - wgPrevSample.ts) / 1000);
@@ -5444,7 +5577,10 @@
           } catch (e) { toast('删除失败: ' + e.message, true); b.disabled = false; }
         };
       });
-    } catch (e) { root.innerHTML = '<div class="wis-card">加载 WireGuard 失败：' + esc(e.message) + '</div>'; }
+    } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
+      root.innerHTML = '<div class="wis-card">加载 WireGuard 失败：' + esc(e.message) + '</div>';
+    }
   }
 
   async function attachDDNSPicker(inputId, selectId) {
@@ -5577,9 +5713,11 @@
   async function loadInboundsPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card">加载入站监听与回家通道…</div>';
     try {
       var d = await api('/inbounds');
+      if (!isViewLoadCurrent(loadToken)) return;
       var nativeList = d.native || [];
       var items = d.items || [];
       var protoLabel = { 'vless-reality': 'VLESS + REALITY', shadowsocks: 'Shadowsocks', trojan: 'Trojan TLS', vless: 'VLESS TLS', 'vless-ws': 'VLESS + WS', mixed: 'Mixed 代理' };
@@ -5764,9 +5902,10 @@
       }
       async function refreshInboundActivity() {
         var bodyEl = document.getElementById('inb-act-body');
-        if (!bodyEl || curSection !== 'inbounds') return;
+        if (!bodyEl || curSection !== 'inbounds' || !isViewLoadCurrent(loadToken)) return;
         try {
           var act = await api('/inbounds/activity');
+          if (!isViewLoadCurrent(loadToken)) return;
           var onlineEl = document.getElementById('inb-act-online');
           var cliEl = document.getElementById('inb-act-clients');
           if (onlineEl) onlineEl.textContent = '在线 ' + (act.active_count || 0);
@@ -5866,7 +6005,7 @@
       refreshInboundActivity();
       if (window._ldmInbActTimer) clearInterval(window._ldmInbActTimer);
       window._ldmInbActTimer = setInterval(function () {
-        if (curSection !== 'inbounds' || !document.getElementById('inb-act-body')) {
+        if (!isViewLoadCurrent(loadToken) || curSection !== 'inbounds' || !document.getElementById('inb-act-body')) {
           clearInterval(window._ldmInbActTimer);
           window._ldmInbActTimer = null;
           return;
@@ -5932,7 +6071,10 @@
           } catch (e) { toast('删除失败: ' + e.message, true); b.disabled = false; }
         };
       });
-    } catch (e) { root.innerHTML = '<div class="wis-card">加载入站配置失败：' + esc(e.message) + '</div>'; }
+    } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
+      root.innerHTML = '<div class="wis-card">加载入站配置失败：' + esc(e.message) + '</div>';
+    }
   }
 
   function openInboundEditModal(item, tplBuilder, isTemplate) {
@@ -6210,6 +6352,7 @@
   async function loadSettingsMCPPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     stopTimers();
     root.innerHTML = '<section class="wis-card"><div class="wis-card-hd"><div class="wis-card-t">🤖 内置 MCP 服务端（AI 接入）</div></div><div id="mcp-body"><div class="wis-muted">读取 MCP 配置中…</div></div></section>';
 
@@ -6217,6 +6360,7 @@
       var body = document.getElementById('mcp-body');
       try {
         var d = await api('/mcp/config?reveal=1');
+        if (!isViewLoadCurrent(loadToken)) return;
         var endpointUrl = location.origin + (d.endpoint || '/mcp');
         var token = d.token || '';
         var ttlDays = Math.max(1, Math.min(365, Math.round(Number(d.token_ttl_hours || 720) / 24)));
@@ -6305,6 +6449,7 @@
         document.getElementById('mcp-cp-tok').onclick = function () { copyText(token); toast('已复制 Token'); };
         document.getElementById('mcp-cp-json').onclick = function () { copyText(mcpJson); toast('已复制 MCP 客户端配置 JSON'); };
       } catch (e) {
+        if (!isViewLoadCurrent(loadToken)) return;
         body.innerHTML = '<div class="wis-alert bad">加载 MCP 配置失败：' + esc(e.message) + '</div>';
       }
     }
@@ -6314,6 +6459,7 @@
   async function loadClientsPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML =
       '<section class="wis-card">' +
         '<div class="wis-card-hd">' +
@@ -6332,6 +6478,7 @@
       if (!body) return;
       try {
         var r = await api('/clients');
+        if (!isViewLoadCurrent(loadToken)) return;
         var list = r.clients || [];
         var rosAvail = !!r.ros_available;
         var rb = document.getElementById('cli-ros-badge');
@@ -6434,7 +6581,10 @@
             }
           };
         });
-      } catch (e) { body.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">加载失败：' + esc(e.message) + '</div>'; }
+      } catch (e) {
+        if (!isViewLoadCurrent(loadToken)) return;
+        body.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">加载失败：' + esc(e.message) + '</div>';
+      }
     }
     document.getElementById('cli-ref').onclick = render;
     var rstBtn = document.getElementById('cli-reset-all');
@@ -6452,6 +6602,7 @@
   async function loadSnapshotsPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML =
       '<section class="wis-card">' +
         '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
@@ -6488,6 +6639,7 @@
     async function loadAutoCfg() {
       try {
         var r = await api('/snapshots/auto');
+        if (!isViewLoadCurrent(loadToken)) return;
         var a = r.auto || {};
         var en = document.getElementById('snap-auto-en');
         var iv = document.getElementById('snap-auto-iv');
@@ -6504,6 +6656,7 @@
       var body = document.getElementById('snap-body');
       try {
         var r = await api('/snapshots');
+        if (!isViewLoadCurrent(loadToken)) return;
         var list = r.snapshots || [];
         if (!list.length) { body.innerHTML = '<div class="wis-muted">暂无本机快照，点击「一键导出全部配置」或「+ 新建本机快照」即可备份。</div>'; return; }
         body.innerHTML = '<div style="overflow-x:auto"><table class="wis-tbl"><thead><tr><th>快照文件名</th><th>创建时间</th><th>大小</th><th>操作</th></tr></thead><tbody>' +
@@ -6541,7 +6694,10 @@
             } catch (e) { toast('删除失败：' + e.message, true); }
           };
         });
-      } catch (e) { body.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">加载失败：' + esc(e.message) + '</div>'; }
+      } catch (e) {
+        if (!isViewLoadCurrent(loadToken)) return;
+        body.innerHTML = '<div class="wis-muted" style="color:var(--w-bad)">加载失败：' + esc(e.message) + '</div>';
+      }
     }
 
     document.getElementById('snap-new').onclick = async function () {
@@ -7104,6 +7260,7 @@
         var liveProxies = (res[0] && res[0].proxies) || {};
         var managedItems = ((res[1] && res[1].items) || []).slice();
         var presets = (res[1] && res[1].presets) || [];
+        var rulesRevision = (res[1] && res[1].revision) || '';
 
         var dynGroups = [];
         ['🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点'].forEach(function (k) { if (liveProxies[k]) dynGroups.push(k); });
@@ -7168,7 +7325,7 @@
               if (insIdx >= 0) managedItems.splice(insIdx, 0, newItem);
               else managedItems.push(newItem);
             }
-            await api('/rules/managed', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: managedItems }) });
+            await api('/rules/managed', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: managedItems, base_revision: rulesRevision }) });
             managedRulesDraft = null;
             toast('已将「' + item.name + '」同步至 ' + newTgt + '，正在重测…');
             close();
@@ -7275,6 +7432,7 @@
         var r = await api('/rules/managed');
         var managedItems = ((r && r.items) || []).slice();
         var presets = (r && r.presets) || [];
+        var rulesRevision = (r && r.revision) || '';
         var changed = 0;
         probeItems.forEach(function (item) {
           var rid = item.rule_id || item.id;
@@ -7306,7 +7464,7 @@
           }
         });
         if (!changed) return;
-        await api('/rules/managed', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: managedItems }) });
+        await api('/rules/managed', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: managedItems, base_revision: rulesRevision }) });
         managedRulesDraft = null;
         toast('已将 ' + changed + ' 项服务分流至「' + targetNode + '」并热重载生效！');
         runUnlock();
@@ -7870,9 +8028,11 @@
   async function loadMosDNSLogsPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card"><div class="wis-sub">正在加载 MosDNS v5 运行指标与日志...</div></div>';
     try {
       var res = await Promise.all([api('/dns/status'), api('/logs?unit=mosdns&lines=120'), api('/dns/debug-capture').catch(function () { return { active: false }; })]);
+      if (!isViewLoadCurrent(loadToken)) return;
       var st = res[0] || {}, lg = res[1] || {}, cap = res[2] || {}, m = st.metrics || {};
       var cfg = st.config || {};
       var rawLines = String(lg.logs || '').split('\n').filter(function (s) { return s.trim(); });
@@ -7959,6 +8119,7 @@
         } catch (e) { out.innerHTML = '<span class="wis-pill bad">' + esc(e.message) + '</span>'; }
       };
     } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
       root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
     }
   }
@@ -7967,9 +8128,11 @@
   async function loadMosDNSRulesPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card"><div class="wis-sub">正在加载 MosDNS 规则与名单...</div></div>';
     try {
       var res = await Promise.all([api('/dns/status'), api('/dns/rules')]);
+      if (!isViewLoadCurrent(loadToken)) return;
       var st = res[0] || {}, rr = res[1] || {}, rs = st.rule_stats || {};
       var cfg = JSON.parse(JSON.stringify(st.config || {}));
       if (!cfg.rule_urls) cfg.rule_urls = {};
@@ -8233,6 +8396,7 @@
         } catch (e) { toast(e.message, true); }
       };
     } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
       root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
     }
   }
@@ -8240,9 +8404,11 @@
   async function loadMosDNSUpstreamsPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card"><div class="wis-sub">正在加载 MosDNS 上游配置...</div></div>';
     try {
       var res = await Promise.all([api('/dns/status'), api('/proxies').catch(function () { return {}; })]);
+      if (!isViewLoadCurrent(loadToken)) return;
       var st = res[0] || {}, pxResp = res[1] || {};
       var cfg = JSON.parse(JSON.stringify(st.config || {}));
       var pxMap = pxResp.proxies || pxResp || {};
@@ -8363,6 +8529,7 @@
       }
       draw();
     } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
       root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
     }
   }
@@ -8370,9 +8537,11 @@
   async function loadMosDNSHealthPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card"><div class="wis-sub">正在测速上游延迟...</div></div>';
     try {
       var r = await api('/dns/upstreams-health?force=1');
+      if (!isViewLoadCurrent(loadToken)) return;
       var items = r.items || [];
       root.innerHTML =
         '<div class="wis-card">' +
@@ -8395,6 +8564,7 @@
         '</div>';
       document.getElementById('mh-ref').onclick = loadMosDNSHealthPage;
     } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
       root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
     }
   }
@@ -8402,9 +8572,11 @@
   async function loadMosDNSCachePage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card"><div class="wis-sub">正在加载缓存与开关状态...</div></div>';
     try {
       var st = await api('/dns/status');
+      if (!isViewLoadCurrent(loadToken)) return;
       var cfg = JSON.parse(JSON.stringify(st.config || {}));
       var m = st.metrics || {};
       var v6Policy = cfg.ipv6_policy || (cfg.drop_foreign_aaaa ? 'drop_foreign' : 'allow_all');
@@ -8517,6 +8689,7 @@
         } catch (e) { toast(e.message, true); }
       };
     } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
       root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
     }
   }
@@ -8533,9 +8706,12 @@
   async function loadRouterAdapterPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card"><div class="wis-muted">正在加载主路由自动对接配置…</div></div>';
     try {
       var r = await api('/router-adapter/config');
+      if (!isViewLoadCurrent(loadToken)) return;
+      var raRevision = (r && r.revision) || '';
       var cfg = (r && r.config) || {};
       var apps = cfg.extra_cidr_apps || ['telegram'];
       var hasApp = function (k) { return apps.indexOf(k) >= 0; };
@@ -8632,12 +8808,22 @@
         };
       }
 
+      async function raSaveConfig() {
+        var res = await api('/router-adapter/config', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(Object.assign({}, readForm(), { base_revision: raRevision }))
+        });
+        if (res && res.revision) raRevision = res.revision;
+        return res;
+      }
+
       document.getElementById('ra-wizard-btn').onclick = function () { openOnboardingWizard(true); };
       document.getElementById('ra-sync-home-btn').onclick = async function () {
         var btn = document.getElementById('ra-sync-home-btn');
         btn.disabled = true; btn.textContent = '同步端口中…';
         try {
-          await api('/router-adapter/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(readForm()) });
+          await raSaveConfig();
           var res = await api('/router-adapter/sync-inbounds', { method: 'POST' });
           if (!res.ok) throw new Error(res.error || '同步失败');
           toast(res.message || '回家端口同步完成');
@@ -8648,7 +8834,7 @@
 
       document.getElementById('ra-save-btn').onclick = async function () {
         try {
-          var res = await api('/router-adapter/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(readForm()) });
+          var res = await raSaveConfig();
           toast('主路由对接配置已保存');
           if (res.preview_title) document.getElementById('ra-prev-title').textContent = res.preview_title;
           if (res.preview) document.getElementById('ra-prev-code').textContent = res.preview;
@@ -8658,7 +8844,7 @@
         var btn = document.getElementById('ra-test-btn');
         btn.disabled = true; btn.textContent = '探测中…';
         try {
-          await api('/router-adapter/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(readForm()) });
+          await raSaveConfig();
           var res = await api('/router-adapter/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(readForm()) });
           if (!res.ok) throw new Error(res.error || '连接失败');
           toast('连通成功：' + res.summary);
@@ -8669,7 +8855,7 @@
         var btn = document.getElementById('ra-sync-btn');
         btn.disabled = true; btn.textContent = '同步中…';
         try {
-          await api('/router-adapter/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(readForm()) });
+          await raSaveConfig();
           var res = await api('/router-adapter/sync-leases', { method: 'POST' });
           if (!res.ok) throw new Error(res.error || '同步失败');
           toast('成功同步 ' + (res.count || 0) + ' 台局域网设备 MAC 与备注名！');
@@ -8682,13 +8868,14 @@
       document.getElementById('ra-apply-btn').onclick = async function () {
         if (!confirm('确认向主路由自动下发所选极简静态路由规则？（仅幂等新增缺失网段，均带中文注释，不删改既有防火墙）')) return;
         try {
-          await api('/router-adapter/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(readForm()) });
+          await raSaveConfig();
           var res = await api('/router-adapter/apply', { method: 'POST' });
           if (!res.ok) throw new Error(res.error || '下发失败');
           toast(res.message || '下发完成');
         } catch (e) { toast(e.message, true); }
       };
     } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
       root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
     }
   }
@@ -8696,10 +8883,13 @@
   async function loadDeviceGroupsPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card"><div class="wis-muted">正在加载设备分组与在线 MAC 列表…</div></div>';
     try {
       var res = await Promise.all([api('/device-groups'), api('/clients'), api('/proxies')]);
+      if (!isViewLoadCurrent(loadToken)) return;
       var dg = res[0] || {};
+      var dgRevision = dg.revision || '';
       var groups = dg.groups || [];
       var members = dg.members || [];
       var rSt = dg.router_status || {};
@@ -8822,8 +9012,11 @@
         var nm = prompt('请输入新设备分组名称（如：游戏主机专线组）：');
         if (!nm || !nm.trim()) return;
         groups.push({ id: 'grp-' + Date.now(), name: nm.trim(), note: '自定义设备分组', builtin: false, target: '🚀 默认代理', schedule_enable: false, schedule_window: '22:30-07:00', schedule_target: 'REJECT' });
-        await api('/device-groups', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groups: groups, members: members }) });
-        toast('已新增设备分组');
+        try {
+          var saved = await api('/device-groups', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groups: groups, members: members, base_revision: dgRevision }) });
+          if (saved && saved.revision) dgRevision = saved.revision;
+          toast('已新增设备分组');
+        } catch (e) { toast('新增分组失败：' + e.message, true); }
         loadDeviceGroupsPage();
       };
       root.querySelectorAll('[data-dg-del]').forEach(function (b) {
@@ -8832,8 +9025,11 @@
           var gid = groups[idx] && groups[idx].id;
           groups.splice(idx, 1);
           members = members.filter(function (m) { return m.group_id !== gid; });
-          await api('/device-groups', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groups: groups, members: members }) });
-          toast('分组已删除');
+          try {
+            var saved = await api('/device-groups', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groups: groups, members: members, base_revision: dgRevision }) });
+            if (saved && saved.revision) dgRevision = saved.revision;
+            toast('分组已删除');
+          } catch (e) { toast('删除分组失败：' + e.message, true); }
           loadDeviceGroupsPage();
         };
       });
@@ -8851,7 +9047,8 @@
           if (stEl) g.schedule_target = stEl.value;
         });
         try {
-          await api('/device-groups', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groups: groups, members: members }) });
+          var saved = await api('/device-groups', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groups: groups, members: members, base_revision: dgRevision }) });
+          if (saved && saved.revision) dgRevision = saved.revision;
           toast('设备分组与定时管控策略已生效');
           loadDeviceGroupsPage();
         } catch (e) { toast(e.message, true); }
@@ -8875,6 +9072,7 @@
         };
       });
     } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
       root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
     }
   }
@@ -8882,10 +9080,13 @@
   async function loadDNSHostsOptPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card"><div class="wis-muted">正在加载 Hosts 优选与 Cloudflare 测速状态…</div></div>';
     try {
       var resAll = await Promise.all([api('/dns/hosts-opt'), api('/clients').catch(function () { return null; })]);
+      if (!isViewLoadCurrent(loadToken)) return;
       var r = resAll[0];
+      var hostsRevision = (r && r.revision) || '';
       var clientsList = (resAll[1] && resAll[1].clients) || [];
       var clientNameByIP = {};
       clientsList.forEach(function (c) {
@@ -9037,7 +9238,13 @@
           if (cb) h.enabled = cb.checked;
         });
         st.hosts = hosts;
-        await api('/dns/hosts-opt', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(st) });
+        try {
+          var saved = await api('/dns/hosts-opt', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({}, st, { base_revision: hostsRevision })) });
+          if (saved && saved.revision) hostsRevision = saved.revision;
+        } catch (e) {
+          if (e.code === 'revision_conflict') loadDNSHostsOptPage();
+          throw e;
+        }
       }
 
       document.getElementById('cfopt-scan-sec').onchange = async function () {
@@ -9216,6 +9423,7 @@
         try { await api('/dns/hosts-opt/probe', { method: 'POST' }); toast('已完成全部候选 IP 重新测速排序'); loadDNSHostsOptPage(); } catch (e) { toast(e.message, true); }
       };
     } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
       root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
     }
   }
@@ -9223,9 +9431,12 @@
   async function loadExternalAccessPage() {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card"><div class="wis-muted">正在加载外网入口套件（DDNS · 证书 · 反向代理 · 跟随 MAC 端口映射）…</div></div>';
     try {
       var res = await Promise.all([api('/external/state'), api('/clients'), api('/external/cftunnel/status').catch(function () { return null; })]);
+      if (!isViewLoadCurrent(loadToken)) return;
+      var extRevision = (res[0] && res[0].revision) || '';
       var st = (res[0] && res[0].state) || {};
       var pfStats = (res[0] && res[0].pf_stats) || {};
       var stunStats = (res[0] && res[0].stun_stats) || {};
@@ -9239,7 +9450,13 @@
       var pFwds = st.port_forwards || [];
       var stunList = st.stun_tunnels || [];
 
-      async function saveExtState(msg) {
+      var extSaveChain = Promise.resolve();
+      var extSaveBlocked = false;
+      function saveExtState(msg) {
+        if (extSaveBlocked) {
+          toast('当前外网入口配置已过期，请刷新页面后再保存', true);
+          return Promise.resolve();
+        }
         st.ddns = ddns;
         st.proxy_listener = {
           enabled: document.getElementById('ext-rp-en').checked,
@@ -9250,9 +9467,29 @@
         st.reverse_rules = rRules;
         st.port_forwards = pFwds;
         st.stun_tunnels = stunList;
-        await api('/external/state', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(st) });
-        toast(msg || '外网入口配置已生效');
-        loadExternalAccessPage();
+        var snapshot = JSON.parse(JSON.stringify(st));
+        extSaveChain = extSaveChain.then(async function () {
+          if (extSaveBlocked) return;
+          try {
+            var saved = await api('/external/state', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(Object.assign({}, snapshot, { base_revision: extRevision }))
+            });
+            if (saved && saved.revision) extRevision = saved.revision;
+            toast(msg || '外网入口配置已生效');
+            if (curSection === 'inbounds' && curTab === 'external') await loadExternalAccessPage();
+          } catch (e) {
+            if (e.code === 'revision_conflict') {
+              extSaveBlocked = true;
+              toast('外网入口配置已在其他页面修改，已停止保存；请刷新页面后重试', true);
+              if (curSection === 'inbounds' && curTab === 'external') loadExternalAccessPage();
+            } else {
+              toast('外网入口保存失败：' + e.message, true);
+            }
+          }
+        });
+        return extSaveChain;
       }
 
       var curExtTab = window._extSubTab || 'ddns';
@@ -10006,6 +10243,7 @@
         };
       }
     } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
       root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
     }
   }
@@ -10014,10 +10252,12 @@
     var mode = viewMode || '90';
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
+    var loadToken = beginViewLoad();
     root.innerHTML = '<div class="wis-card"><div class="wis-muted">正在读取长期流量与 DNS 统计序列…</div></div>';
     try {
       var qDays = mode === '7h' ? '30' : mode;
       var r = await api('/analytics/longterm?days=' + qDays);
+      if (!isViewLoadCurrent(loadToken)) return;
       var cfg = r.config || { budget_kb: 4096, hourly_keep_days: 30, daily_keep_days: 365 };
       var series = mode === '7h'
         ? ((r.hourly_7d || []).map(function (h) {
@@ -10112,6 +10352,7 @@
         };
       });
     } catch (e) {
+      if (!isViewLoadCurrent(loadToken)) return;
       root.innerHTML = '<div class="wis-card"><div class="wis-pill bad">' + esc(e.message) + '</div></div>';
     }
   }
@@ -10126,10 +10367,22 @@
 
     var step = 1;
     var ra = { type: st.router_type || 'routeros', base_url: st.router_url || 'http://192.168.0.1', username: 'admin', password: '', gateway_ip: st.gateway_ip || '', split_mode: 'fasttrack_minimal', set_dhcp_dns: true, sync_home_ports: true, skip_tls_verify: true };
+    var raRevision = '';
     try {
       var rc = await api('/router-adapter/config');
+      if (rc && rc.revision) raRevision = rc.revision;
       if (rc && rc.config) Object.assign(ra, rc.config);
     } catch (e) {}
+
+    async function raSaveFromWizard() {
+      var res = await api('/router-adapter/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({}, ra, { base_revision: raRevision }))
+      });
+      if (res && res.revision) raRevision = res.revision;
+      return res;
+    }
 
     function renderStep() {
       var stepsBar = ['1. 主路由与回家端口', '2. 订阅与核心模式', '3. 面板安全锁', '4. 校验完成'].map(function (lbl, idx) {
@@ -10282,7 +10535,7 @@
           ra.base_url = document.getElementById('ob-rurl').value.trim();
           ra.username = document.getElementById('ob-ruser').value.trim();
           ra.password = document.getElementById('ob-rpass').value;
-          await api('/router-adapter/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ra) }).catch(function () {});
+          await raSaveFromWizard().catch(function () {});
         } else if (step === 2) {
           bNext.disabled = true; bNext.textContent = '应用中…';
           try { await applyStep2CoreAndMode(); } catch (e) {
@@ -10319,7 +10572,7 @@
           ra.base_url = document.getElementById('ob-rurl').value.trim();
           ra.username = document.getElementById('ob-ruser').value.trim();
           ra.password = document.getElementById('ob-rpass').value;
-          await api('/router-adapter/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ra) });
+          await raSaveFromWizard();
           var r = await api('/router-adapter/sync-inbounds', { method: 'POST' });
           if (!r.ok) throw new Error(r.error || '同步失败');
           toast(r.message || '回家端口已同步');

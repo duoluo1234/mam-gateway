@@ -168,6 +168,9 @@ func handleMosDNSKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 	client := &http.Client{Timeout: 45 * time.Second}
 	req, _ := http.NewRequest(http.MethodGet, "https://api.github.com/repos/IrineSistiana/mosdns/releases/latest", nil)
 	req.Header.Set("User-Agent", "mam-gateway")
+	if token := githubAPIToken(); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		writeJSON(w, 502, map[string]any{"ok": false, "error": "查询 MosDNS 官方版本失败: " + err.Error()})
@@ -179,6 +182,7 @@ func handleMosDNSKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 		Assets  []struct {
 			Name               string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
+			Digest             string `json:"digest"`
 		} `json:"assets"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil || rel.TagName == "" {
@@ -187,9 +191,11 @@ func handleMosDNSKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	wantName := fmt.Sprintf("mosdns-linux-%s.zip", runtime.GOARCH)
 	dlURL := ""
+	expectedSHA := ""
 	for _, a := range rel.Assets {
 		if a.Name == wantName {
 			dlURL = a.BrowserDownloadURL
+			expectedSHA = githubAssetDigestSHA256(a.Digest)
 			break
 		}
 	}
@@ -209,6 +215,10 @@ func handleMosDNSKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 502, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	if err := verifyArtifactSHA256(raw, expectedSHA); err != nil {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	ver, err := installMosDNSBinaryBytes(raw)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
@@ -218,6 +228,7 @@ func handleMosDNSKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 		"ok":      true,
 		"version": ver,
 		"tag":     rel.TagName,
+		"sha256":  expectedSHA,
 		"msg":     fmt.Sprintf("MosDNS 已随官方升级至 %s 并重启生效", ver),
 	})
 }

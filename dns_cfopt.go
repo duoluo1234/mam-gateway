@@ -1277,14 +1277,18 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case p == "/api/mam/dns/hosts-opt" && r.Method == http.MethodGet:
 		st := loadDNSHostsOptState()
-		writeJSON(w, 200, map[string]any{"ok": true, "state": st})
+		writeJSON(w, 200, map[string]any{"ok": true, "state": st, "revision": stateRevision(st)})
 
 	case p == "/api/mam/dns/hosts-opt" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
-		var incoming DNSHostsOptState
-		if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&incoming); err != nil {
+		var payload struct {
+			DNSHostsOptState
+			BaseRevision string `json:"base_revision"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&payload); err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "JSON 无效"})
 			return
 		}
+		incoming := payload.DNSHostsOptState
 		for i := range incoming.Hosts {
 			dom := strings.TrimSpace(incoming.Hosts[i].Domain)
 			if dom != "" && !isSafeHostsDomain(dom) {
@@ -1323,6 +1327,11 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		dnsHostsOptMu.Lock()
 		prev := loadDNSHostsOptState()
+		if staleStateRevision(prev, payload.BaseRevision) {
+			dnsHostsOptMu.Unlock()
+			writeJSON(w, 409, map[string]any{"ok": false, "code": "revision_conflict", "error": "Hosts 优选配置已被其他页面修改，请刷新后重试"})
+			return
+		}
 		// Always preserve server-computed CFRanked and CFLastRunAt; ignore client-supplied values
 		incoming.CFRanked = prev.CFRanked
 		incoming.CFLastRunAt = prev.CFLastRunAt
@@ -1355,7 +1364,7 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "state": incoming})
+		writeJSON(w, 200, map[string]any{"ok": true, "state": incoming, "revision": stateRevision(incoming)})
 
 	case p == "/api/mam/dns/hosts-opt/probe" && r.Method == http.MethodPost:
 		dnsHostsOptMu.Lock()

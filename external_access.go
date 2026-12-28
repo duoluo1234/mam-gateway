@@ -1111,6 +1111,7 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 		externalAccessMu.RLock()
 		st := loadExternalAccessState()
 		externalAccessMu.RUnlock()
+		rev := stateRevision(st)
 		for i := range st.DDNS {
 			if st.DDNS[i].Token != "" {
 				st.DDNS[i].Token = "********"
@@ -1136,16 +1137,25 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		pfRunnersMu.Unlock()
-		writeJSON(w, 200, map[string]any{"ok": true, "state": st, "pf_stats": stats, "stun_stats": collectSTUNStats()})
+		writeJSON(w, 200, map[string]any{"ok": true, "state": st, "pf_stats": stats, "stun_stats": collectSTUNStats(), "revision": rev})
 
 	case sub == "state" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
-		var incoming ExternalAccessState
-		if err := json.NewDecoder(io.LimitReader(r.Body, 512*1024)).Decode(&incoming); err != nil {
+		var payload struct {
+			ExternalAccessState
+			BaseRevision string `json:"base_revision"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 512*1024)).Decode(&payload); err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "JSON 格式错误"})
 			return
 		}
+		incoming := payload.ExternalAccessState
 		externalAccessMu.Lock()
 		prev := loadExternalAccessState()
+		if staleStateRevision(prev, payload.BaseRevision) {
+			externalAccessMu.Unlock()
+			writeJSON(w, 409, map[string]any{"ok": false, "code": "revision_conflict", "error": "外网入口配置已被其他页面修改，请刷新后重试"})
+			return
+		}
 		// Preserve masked DDNS tokens & existing certificates list
 		prevTokens := map[string]string{}
 		for _, d := range prev.DDNS {
@@ -1202,7 +1212,7 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 		reconcileReverseProxyServers()
 		reconcilePortForwardRunners()
 		reconcileSTUNRunners()
-		writeJSON(w, 200, map[string]any{"ok": true})
+		writeJSON(w, 200, map[string]any{"ok": true, "revision": stateRevision(incoming)})
 
 	case strings.HasPrefix(sub, "cftunnel/"):
 		handleCFTunnelSubAPI(w, r, strings.TrimPrefix(sub, "cftunnel/"))
@@ -1312,10 +1322,11 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "域名格式不合法"})
 			return
 		}
-		homeDir, _ := os.UserHomeDir()
+		homeDir := panelHomeDir()
 		acmeBin := filepath.Join(homeDir, ".acme.sh", "acme.sh")
 		if _, serr := os.Stat(acmeBin); serr != nil {
-			// Auto-bootstrap official acme.sh if not installed yet
+			// Bootstrap acme.sh from a pinned release tag after verifying its
+			// Git blob digest; never pipe a moving remote script into sh.
 			email := strings.TrimSpace(req.Email)
 			if email == "" {
 				email = "admin@" + strings.TrimPrefix(dom, "*.")
@@ -1325,12 +1336,11 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, 400, map[string]any{"ok": false, "error": "邮箱格式不合法"})
 				return
 			}
-			ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-			cmd := exec.CommandContext(ctx, "sh", "-c", `curl -fsSL https://get.acme.sh | sh -s email="$1"`, "--", email)
-			out, ierr := cmd.CombinedOutput()
-			cancel()
+			instCtx, instCancel := context.WithTimeout(r.Context(), 90*time.Second)
+			ierr := installAcmeShVerified(instCtx, email, acmeBin)
+			instCancel()
 			if ierr != nil {
-				writeJSON(w, 200, map[string]any{"ok": false, "error": "自动安装 acme.sh 失败: " + strings.TrimSpace(string(out))})
+				writeJSON(w, 200, map[string]any{"ok": false, "error": ierr.Error()})
 				return
 			}
 		}

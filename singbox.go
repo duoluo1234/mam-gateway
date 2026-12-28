@@ -1179,6 +1179,7 @@ func fetchSingBoxReleases(force bool) (*KernelRelease, *KernelRelease, *KernelRe
 			Name               string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
 			UpdatedAt          string `json:"updated_at"`
+			Digest             string `json:"digest"`
 		} `json:"assets"`
 	}
 	type plainAsset struct {
@@ -1189,6 +1190,7 @@ func fetchSingBoxReleases(force bool) (*KernelRelease, *KernelRelease, *KernelRe
 		Name               string `json:"name"`
 		BrowserDownloadURL string `json:"browser_download_url"`
 		UpdatedAt          string `json:"updated_at"`
+		Digest             string `json:"digest"`
 	}) []struct {
 		Name               string `json:"name"`
 		BrowserDownloadURL string `json:"browser_download_url"`
@@ -1211,7 +1213,14 @@ func fetchSingBoxReleases(force bool) (*KernelRelease, *KernelRelease, *KernelRe
 		if json.Unmarshal(b, &r) == nil && r.TagName != "" {
 			name, dl := pickSingBoxAMD64Asset(toPlain(r.Assets))
 			if dl != "" {
-				stable = &KernelRelease{Tag: r.TagName, PublishedAt: r.PublishedAt, AssetName: name, DownloadURL: dl}
+				digest := ""
+				for _, a := range r.Assets {
+					if a.Name == name {
+						digest = githubAssetDigestSHA256(a.Digest)
+						break
+					}
+				}
+				stable = &KernelRelease{Tag: r.TagName, PublishedAt: r.PublishedAt, AssetName: name, DownloadURL: dl, SHA256: digest}
 			}
 		}
 	}
@@ -1222,7 +1231,14 @@ func fetchSingBoxReleases(force bool) (*KernelRelease, *KernelRelease, *KernelRe
 				if r.Prerelease {
 					name, dl := pickSingBoxAMD64Asset(toPlain(r.Assets))
 					if dl != "" {
-						alpha = &KernelRelease{Tag: r.TagName, PublishedAt: r.PublishedAt, AssetName: name, DownloadURL: dl}
+						digest := ""
+						for _, a := range r.Assets {
+							if a.Name == name {
+								digest = githubAssetDigestSHA256(a.Digest)
+								break
+							}
+						}
+						alpha = &KernelRelease{Tag: r.TagName, PublishedAt: r.PublishedAt, AssetName: name, DownloadURL: dl, SHA256: digest}
 						break
 					}
 				}
@@ -1244,13 +1260,13 @@ func fetchSingBoxReleases(force bool) (*KernelRelease, *KernelRelease, *KernelRe
 					if len(a.UpdatedAt) >= 10 {
 						tag = "reF1nd Stable (" + a.UpdatedAt[:10] + ")"
 					}
-					ref1ndStable = &KernelRelease{Tag: tag, PublishedAt: a.UpdatedAt, AssetName: a.Name, DownloadURL: a.BrowserDownloadURL}
+					ref1ndStable = &KernelRelease{Tag: tag, PublishedAt: a.UpdatedAt, AssetName: a.Name, DownloadURL: a.BrowserDownloadURL, SHA256: githubAssetDigestSHA256(a.Digest)}
 				} else if a.Name == "sing-box-ref1nd-testing"+wantSuffix {
 					tag := "reF1nd Testing"
 					if len(a.UpdatedAt) >= 10 {
 						tag = "reF1nd Testing (" + a.UpdatedAt[:10] + ")"
 					}
-					ref1ndAlpha = &KernelRelease{Tag: tag, PublishedAt: a.UpdatedAt, AssetName: a.Name, DownloadURL: a.BrowserDownloadURL}
+					ref1ndAlpha = &KernelRelease{Tag: tag, PublishedAt: a.UpdatedAt, AssetName: a.Name, DownloadURL: a.BrowserDownloadURL, SHA256: githubAssetDigestSHA256(a.Digest)}
 				}
 			}
 		}
@@ -1451,12 +1467,14 @@ func handleSingBoxKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Channel string `json:"channel"` // "stable" | "alpha"
 		URL     string `json:"url"`
+		SHA256  string `json:"sha256"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
 		return
 	}
 	dlURL := strings.TrimSpace(body.URL)
+	expectedSHA := ""
 	if dlURL == "" {
 		st, al, rs, ra, _, err := fetchSingBoxReleases(false)
 		if err != nil {
@@ -1470,25 +1488,39 @@ func handleSingBoxKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			dlURL = al.DownloadURL
+			expectedSHA = al.SHA256
 		case "ref1nd_stable":
 			if rs == nil {
 				writeJSON(w, 404, map[string]any{"ok": false, "error": "未找到 sing-box reF1nd 稳定版"})
 				return
 			}
 			dlURL = rs.DownloadURL
+			expectedSHA = rs.SHA256
 		case "ref1nd_alpha":
 			if ra == nil {
 				writeJSON(w, 404, map[string]any{"ok": false, "error": "未找到 sing-box reF1nd 测试版"})
 				return
 			}
 			dlURL = ra.DownloadURL
+			expectedSHA = ra.SHA256
 		default:
 			if st == nil {
 				writeJSON(w, 404, map[string]any{"ok": false, "error": "未找到 sing-box 稳定版本"})
 				return
 			}
 			dlURL = st.DownloadURL
+			expectedSHA = st.SHA256
 		}
+	} else {
+		expectedSHA = githubAssetDigestSHA256(body.SHA256)
+		if expectedSHA == "" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "自定义内核 URL 必须提供 64 位 SHA-256 校验值"})
+			return
+		}
+	}
+	if expectedSHA == "" {
+		writeJSON(w, 502, map[string]any{"ok": false, "error": "上游 Release 资产缺少有效 SHA-256 摘要，已中止更新"})
+		return
 	}
 	resp, err := downloadViaProxy(dlURL)
 	if err != nil {
@@ -1500,6 +1532,15 @@ func handleSingBoxKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 502, map[string]any{"ok": false, "error": fmt.Sprintf("下载返回 HTTP %d", resp.StatusCode)})
 		return
 	}
+	rawPkg, err := io.ReadAll(io.LimitReader(resp.Body, 180*1024*1024))
+	if err != nil {
+		writeJSON(w, 502, map[string]any{"ok": false, "error": "读取下载内容失败: " + err.Error()})
+		return
+	}
+	if err := verifyArtifactSHA256(rawPkg, expectedSHA); err != nil {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	tfBin, err := os.CreateTemp("", "mam-sing-box-new-*.bin")
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": "创建临时文件失败: " + err.Error()})
@@ -1508,7 +1549,7 @@ func handleSingBoxKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 	tmpBin := tfBin.Name()
 	_ = tfBin.Close()
 	defer os.Remove(tmpBin)
-	if err := unpackSingBoxBinary(resp.Body, tmpBin); err != nil {
+	if err := unpackSingBoxBinary(bytes.NewReader(rawPkg), tmpBin); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}

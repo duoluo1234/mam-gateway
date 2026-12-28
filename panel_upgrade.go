@@ -404,6 +404,28 @@ func verifyArtifactSHA256(rawPkg []byte, expected string) error {
 	return nil
 }
 
+// githubAssetDigestSHA256 normalizes the "sha256:<hex>" digest returned by
+// GitHub's release asset API into the 64-character hex form we compare.
+func githubAssetDigestSHA256(digest string) string {
+	d := strings.ToLower(strings.TrimSpace(digest))
+	d = strings.TrimPrefix(d, "sha256:")
+	if len(d) != sha256.Size*2 {
+		return ""
+	}
+	if _, err := hex.DecodeString(d); err != nil {
+		return ""
+	}
+	return d
+}
+
+func verifyGitHubAssetDigest(digest string, rawPkg []byte) error {
+	expected := githubAssetDigestSHA256(digest)
+	if expected == "" {
+		return fmt.Errorf("上游 Release 资产缺少有效 SHA-256 摘要，已中止更新")
+	}
+	return verifyArtifactSHA256(rawPkg, expected)
+}
+
 // verifyGitHubReleaseSHA256 verifies the downloaded archive against a
 // signature-protected SHA256SUMS.txt from this repository's GitHub Release.
 func verifyGitHubReleaseSHA256(dlURL string, rawPkg []byte) error {

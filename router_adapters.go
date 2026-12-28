@@ -1102,6 +1102,7 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case sub == "config" && r.Method == http.MethodGet:
 		cfg := loadRouterAdapterConfig()
+		rev := stateRevision(cfg)
 		hasPass := cfg.Password != ""
 		if hasPass {
 			cfg.Password = "********"
@@ -1116,16 +1117,26 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 			"cidr_groups":   presetAppCIDRGroups,
 			"home_ports":    collectHomeInboundPorts(),
 			"gateway_ipv6":  detectPrimaryIPv6ULA(),
+			"revision":      rev,
 		})
 
 	case sub == "config" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
-		var incoming RouterAdapterConfig
-		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&incoming); err != nil {
+		var payload struct {
+			RouterAdapterConfig
+			BaseRevision string `json:"base_revision"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&payload); err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "JSON 格式错误"})
 			return
 		}
+		incoming := payload.RouterAdapterConfig
 		routerAdapterMu.Lock()
 		prev := loadRouterAdapterConfig()
+		if staleStateRevision(prev, payload.BaseRevision) {
+			routerAdapterMu.Unlock()
+			writeJSON(w, 409, map[string]any{"ok": false, "code": "revision_conflict", "error": "主路由对接配置已被其他页面修改，请刷新后重试"})
+			return
+		}
 		incoming.BaseURL = normalizeBaseURL(incoming.BaseURL)
 		if incoming.BaseURL != "" {
 			if err := validateRouterBaseURL(incoming.BaseURL); err != nil {
@@ -1157,9 +1168,10 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
+		rev := stateRevision(incoming)
 		title, script := generateRouterIntegrationScript(incoming)
 		incoming.Password = "********"
-		writeJSON(w, 200, map[string]any{"ok": true, "config": incoming, "preview_title": title, "preview": script})
+		writeJSON(w, 200, map[string]any{"ok": true, "config": incoming, "preview_title": title, "preview": script, "revision": rev})
 
 	case sub == "test" && r.Method == http.MethodPost:
 		cfg := loadRouterAdapterConfig()

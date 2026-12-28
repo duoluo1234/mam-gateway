@@ -105,6 +105,8 @@
 - **DNS ↔ 代理规则双边自动联动**：在「出口 → 分流规则」或「DNS → DNS 规则与名单」任一侧增删自定义直连/代理域名，后台自动同步写齐另一侧并热重载，彻底消除双引擎规则打架。
 - **单节点手工导入 & 定时规则库更新**：支持全协议分享链接（`vless://`、`trojan://`、`ss://`、`vmess://`、`hysteria2://`、`tuic://` 等）或 Clash YAML 单条/批量直导入库（导入前自动 `mihomo -t` 校验）；MosDNS GeoIP/GeoSite 规则库支持自定义库源与每周定时自动更新开关。
 - **GitHub 自动检查更新 + Ed25519 签名校验一键热升级**：侧栏与顶栏实时展示当前版本；后台每 6 小时自动检查 GitHub Release 新版并在顶栏提示，支持面板一键热升级（官方 `SHA256SUMS.txt` + Ed25519 签名清单校验 + ELF 预检 + 12 秒看门狗探活失败自动回退，升级期间不断网并联动重启 `mam-ecmp`）。非官方下载地址必须提供 SHA-256 才会更新。
+- **上游二进制摘要校验**：Mihomo / sing-box / MosDNS / cloudflared 官方升级会校验 GitHub Release 资产自带的 SHA-256 摘要，上游缺失摘要时安全失败；自定义内核直链必须填写 64 位 SHA-256。acme.sh 引导改为在固定 Release tag 下校验 `acme.sh` 与 `dnsapi/dns_cf.sh` 后本地安装，不再 `curl | sh`。可通过环境变量 `MAM_GITHUB_TOKEN`（或 `GITHUB_TOKEN`）提高 GitHub API 额度。
+- **可选 FORWARD 默认 DROP 加固**：执行 `mam-panel -harden-forward` 会仅放行 eth0↔eth0、eth0↔utun 与 wg0 转发，并将 IPv4/IPv6 `FORWARD` 默认策略改为 `DROP`，同时安装重启后仍生效的 systemd 单元；已启用时网络自愈巡检会维持该策略。该白名单按当前网关拓扑设计，多网卡自定义拓扑请先核对规则。
 - **多主路由自动对接器（Router Adapters）**：实测完整适配 **RouterOS v7 (REST API)**、**OpenWrt 24.10 / ImmortalWrt (ubus RPC / UCI)**、**爱快 iKuai 3.x & 4.0 (HTTP/HTTPS API)**、**OPNsense** 与 **VyOS**；支持一键同步 DHCP 租约、通用拉取主路由现役端口映射防冲突、极简 FastTrack 无损加速牵引与回家/反代/STUN 端口一键联动（RouterOS 自动补齐 `dstnat` + 置于兜底丢弃前的 `forward accept`）。
 - **按 MAC 设备分组管控与全网定时断网联动**：预置 4 组策略，后台每 30 秒跟随 ARP/租约自动追踪换 IP；进入 `REJECT` 断网状态时自动联动 RouterOS / OpenWrt (`fw4`) / 爱快 (`acl_mac`) 实现含国内直连在内的真全网断网，到点自动恢复。
 - **抗 AI 零像素泄露实心强脱敏**：一键将全站域名、IP、密钥、UUID、订阅链接与二维码替换为不可逆实心斜纹封条，截图分享零隐私风险。

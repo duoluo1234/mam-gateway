@@ -933,9 +933,10 @@ func handleProviderMountToggle(w http.ResponseWriter, r *http.Request) {
 func handleManagedRulesGet(w http.ResponseWriter, r *http.Request) {
 	st := loadRulesState()
 	writeJSON(w, 200, map[string]any{
-		"ok":      true,
-		"items":   st.Items,
-		"presets": presetRuleCatalog(),
+		"ok":       true,
+		"items":    st.Items,
+		"presets":  presetRuleCatalog(),
+		"revision": stateRevision(st),
 	})
 }
 
@@ -953,8 +954,9 @@ func handleManagedRulesSave(w http.ResponseWriter, r *http.Request) {
 	mihomoTxnMu.Lock()
 	defer mihomoTxnMu.Unlock()
 	var payload struct {
-		Items      []RuleItem `json:"items"`
-		CloseConns *bool      `json:"close_conns"`
+		Items        []RuleItem `json:"items"`
+		CloseConns   *bool      `json:"close_conns"`
+		BaseRevision string     `json:"base_revision"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
@@ -965,6 +967,10 @@ func handleManagedRulesSave(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "规则字段包含非法控制符或换行符"})
 			return
 		}
+	}
+	if staleStateRevision(loadRulesState(), payload.BaseRevision) {
+		writeJSON(w, 409, map[string]any{"ok": false, "code": "revision_conflict", "error": "规则配置已被其他页面修改，请刷新后重试"})
+		return
 	}
 	body := RulesState{Items: payload.Items}
 	body.Items, _ = repairKnownGhostRules(body.Items)
@@ -1003,7 +1009,7 @@ func handleManagedRulesSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "count": len(body.Items), "conns_flushed": closeConns})
+	writeJSON(w, 200, map[string]any{"ok": true, "count": len(body.Items), "conns_flushed": closeConns, "revision": stateRevision(body)})
 }
 
 // --- Full MetaCubeX/meta-rules-dat Official MRS Catalog ---
@@ -1027,6 +1033,9 @@ func ghGetJSON(targetURL string) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "mam-panel")
+	if token := githubAPIToken(); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := cli.Do(req)
 	if err != nil {
 		// Fallback direct

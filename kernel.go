@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
@@ -25,6 +26,7 @@ type KernelRelease struct {
 	PublishedAt string `json:"published_at"`
 	AssetName   string `json:"asset_name"`
 	DownloadURL string `json:"download_url"`
+	SHA256      string `json:"sha256,omitempty"`
 }
 
 type KernelStatus struct {
@@ -85,6 +87,7 @@ func detectCPUx86Level() (level string, desc string) {
 func pickMihomoAssetForHost(assets []struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
+	Digest             string `json:"digest"`
 }) (string, string) {
 	if runtime.GOARCH == "arm64" {
 		for _, a := range assets {
@@ -147,6 +150,7 @@ func fetchMihomoReleases(force bool) (*KernelRelease, *KernelRelease, time.Time,
 		Assets      []struct {
 			Name               string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
+			Digest             string `json:"digest"`
 		} `json:"assets"`
 	}
 
@@ -156,7 +160,14 @@ func fetchMihomoReleases(force bool) (*KernelRelease, *KernelRelease, time.Time,
 		if json.Unmarshal(b, &r) == nil && r.TagName != "" {
 			name, dl := pickMihomoAssetForHost(r.Assets)
 			if dl != "" {
-				stable = &KernelRelease{Tag: r.TagName, PublishedAt: r.PublishedAt, AssetName: name, DownloadURL: dl}
+				digest := ""
+				for _, a := range r.Assets {
+					if a.Name == name {
+						digest = githubAssetDigestSHA256(a.Digest)
+						break
+					}
+				}
+				stable = &KernelRelease{Tag: r.TagName, PublishedAt: r.PublishedAt, AssetName: name, DownloadURL: dl, SHA256: digest}
 			}
 		}
 	}
@@ -165,7 +176,14 @@ func fetchMihomoReleases(force bool) (*KernelRelease, *KernelRelease, time.Time,
 		if json.Unmarshal(b, &r) == nil && r.TagName != "" {
 			name, dl := pickMihomoAssetForHost(r.Assets)
 			if dl != "" {
-				alpha = &KernelRelease{Tag: name, PublishedAt: r.PublishedAt, AssetName: name, DownloadURL: dl}
+				digest := ""
+				for _, a := range r.Assets {
+					if a.Name == name {
+						digest = githubAssetDigestSHA256(a.Digest)
+						break
+					}
+				}
+				alpha = &KernelRelease{Tag: name, PublishedAt: r.PublishedAt, AssetName: name, DownloadURL: dl, SHA256: digest}
 			}
 		}
 	}
@@ -346,10 +364,12 @@ func handleKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Channel string `json:"channel"` // "stable" | "alpha"
 		URL     string `json:"url"`     // optional custom direct URL
+		SHA256  string `json:"sha256"`  // required for a custom direct URL
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 
 	dlURL := strings.TrimSpace(body.URL)
+	expectedSHA := ""
 	if dlURL == "" {
 		stable, alpha, _, err := fetchMihomoReleases(false)
 		if err != nil {
@@ -362,13 +382,25 @@ func handleKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			dlURL = alpha.DownloadURL
+			expectedSHA = alpha.SHA256
 		} else {
 			if stable == nil {
 				writeJSON(w, 404, map[string]any{"ok": false, "error": "未找到 Stable 稳定版下载链接"})
 				return
 			}
 			dlURL = stable.DownloadURL
+			expectedSHA = stable.SHA256
 		}
+	} else {
+		expectedSHA = githubAssetDigestSHA256(body.SHA256)
+		if expectedSHA == "" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "自定义内核 URL 必须提供 64 位 SHA-256 校验值"})
+			return
+		}
+	}
+	if expectedSHA == "" {
+		writeJSON(w, 502, map[string]any{"ok": false, "error": "上游 Release 资产缺少有效 SHA-256 摘要，已中止更新"})
+		return
 	}
 
 	resp, err := downloadViaProxy(dlURL)
@@ -382,6 +414,16 @@ func handleKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	rawPkg, err := io.ReadAll(io.LimitReader(resp.Body, 180*1024*1024))
+	if err != nil {
+		writeJSON(w, 502, map[string]any{"ok": false, "error": "读取下载内容失败: " + err.Error()})
+		return
+	}
+	if err := verifyArtifactSHA256(rawPkg, expectedSHA); err != nil {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+
 	tf, err := os.CreateTemp("", "mam-mihomo-new-*")
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": "创建临时文件失败: " + err.Error()})
@@ -390,7 +432,7 @@ func handleKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 	tmpPath := tf.Name()
 	_ = tf.Close()
 	defer os.Remove(tmpPath)
-	if err := unpackOrCopyBinary(resp.Body, tmpPath); err != nil {
+	if err := unpackOrCopyBinary(bytes.NewReader(rawPkg), tmpPath); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}

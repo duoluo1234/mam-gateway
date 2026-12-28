@@ -32,24 +32,24 @@ type NetOptAutoState struct {
 var netoptAutoState = NetOptAutoState{Enabled: true, IntervalM: 5}
 
 type NetOptEnv struct {
-	VirtType            string `json:"virt_type"`        // "lxc" | "kvm" | "docker" | "baremetal"
-	IsContainer         bool   `json:"is_container"`     // true for lxc/docker
-	PrimaryIface        string `json:"primary_iface"`    // auto-detected default route NIC
-	KernelRelease       string `json:"kernel_release"`   // uname -r
-	CPUModel            string `json:"cpu_model"`
-	CgroupCPUs          string `json:"cgroup_cpus"`
-	CPUs                int    `json:"cpus"`
-	MemTotalMB          int    `json:"mem_total_mb"`
-	RecommendedTier     string `json:"recommended_tier"` // "lite" (16M) | "balanced" (32M) | "turbo" (64M)
-	RecommendedMemLimit string `json:"recommended_mem_limit"`
-	BBRSupported        bool   `json:"bbr_supported"`
-	UtunMTU             string `json:"utun_mtu"`
-	Qdisc               string `json:"qdisc"`
-	GRO                 string `json:"gro"`
-	GSO                 string `json:"gso"`
-	TSO                 string `json:"tso"`
-	HasMasqV4           bool   `json:"has_masq_v4"`
-	HasMasqV6           bool   `json:"has_masq_v6"`
+	VirtType            string          `json:"virt_type"`      // "lxc" | "kvm" | "docker" | "baremetal"
+	IsContainer         bool            `json:"is_container"`   // true for lxc/docker
+	PrimaryIface        string          `json:"primary_iface"`  // auto-detected default route NIC
+	KernelRelease       string          `json:"kernel_release"` // uname -r
+	CPUModel            string          `json:"cpu_model"`
+	CgroupCPUs          string          `json:"cgroup_cpus"`
+	CPUs                int             `json:"cpus"`
+	MemTotalMB          int             `json:"mem_total_mb"`
+	RecommendedTier     string          `json:"recommended_tier"` // "lite" (16M) | "balanced" (32M) | "turbo" (64M)
+	RecommendedMemLimit string          `json:"recommended_mem_limit"`
+	BBRSupported        bool            `json:"bbr_supported"`
+	UtunMTU             string          `json:"utun_mtu"`
+	Qdisc               string          `json:"qdisc"`
+	GRO                 string          `json:"gro"`
+	GSO                 string          `json:"gso"`
+	TSO                 string          `json:"tso"`
+	HasMasqV4           bool            `json:"has_masq_v4"`
+	HasMasqV6           bool            `json:"has_masq_v6"`
 	AutoHeal            NetOptAutoState `json:"auto_heal"`
 }
 
@@ -173,31 +173,31 @@ func tierSysctlTargets(tier string, isContainer bool) map[string]string {
 		tcpBuf = "4096 524288 16777216"
 	}
 	m := map[string]string{
-		"net.ipv4.ip_forward":                "1",
-		"net.ipv4.conf.all.send_redirects":   "0",
+		"net.ipv4.ip_forward":                  "1",
+		"net.ipv4.conf.all.send_redirects":     "0",
 		"net.ipv4.conf.default.send_redirects": "0",
-		"net.ipv4.conf.all.accept_redirects": "0",
-		"net.ipv4.conf.all.rp_filter":        "0",
-		"net.ipv4.conf.default.rp_filter":    "0",
-		"net.ipv6.conf.all.forwarding":       "1",
-		"net.ipv6.conf.all.accept_ra":        "2",
-		"net.ipv6.conf.default.accept_ra":    "2",
-		"net.ipv4.tcp_congestion_control":    "bbr",
-		"net.core.default_qdisc":             "fq",
-		"net.core.rmem_max":                  bufMax,
-		"net.core.wmem_max":                  bufMax,
-		"net.core.rmem_default":              bufDef,
-		"net.core.wmem_default":              bufDef,
-		"net.ipv4.tcp_rmem":                  tcpBuf,
-		"net.ipv4.tcp_wmem":                  tcpBuf,
-		"net.ipv4.tcp_adv_win_scale":         "1",
-		"net.core.optmem_max":                "65536",
-		"net.core.netdev_max_backlog":        "16384",
-		"net.ipv4.tcp_fastopen":              "3",
-		"net.ipv4.tcp_slow_start_after_idle": "0",
-		"net.ipv4.tcp_mtu_probing":           "0",
-		"net.ipv4.tcp_no_metrics_save":       "0",
-		"net.ipv4.tcp_notsent_lowat":         "4294967295",
+		"net.ipv4.conf.all.accept_redirects":   "0",
+		"net.ipv4.conf.all.rp_filter":          "0",
+		"net.ipv4.conf.default.rp_filter":      "0",
+		"net.ipv6.conf.all.forwarding":         "1",
+		"net.ipv6.conf.all.accept_ra":          "2",
+		"net.ipv6.conf.default.accept_ra":      "2",
+		"net.ipv4.tcp_congestion_control":      "bbr",
+		"net.core.default_qdisc":               "fq",
+		"net.core.rmem_max":                    bufMax,
+		"net.core.wmem_max":                    bufMax,
+		"net.core.rmem_default":                bufDef,
+		"net.core.wmem_default":                bufDef,
+		"net.ipv4.tcp_rmem":                    tcpBuf,
+		"net.ipv4.tcp_wmem":                    tcpBuf,
+		"net.ipv4.tcp_adv_win_scale":           "1",
+		"net.core.optmem_max":                  "65536",
+		"net.core.netdev_max_backlog":          "16384",
+		"net.ipv4.tcp_fastopen":                "3",
+		"net.ipv4.tcp_slow_start_after_idle":   "0",
+		"net.ipv4.tcp_mtu_probing":             "0",
+		"net.ipv4.tcp_no_metrics_save":         "0",
+		"net.ipv4.tcp_notsent_lowat":           "4294967295",
 	}
 	_ = isContainer
 	return m
@@ -519,6 +519,13 @@ func handleNetOptApply(w http.ResponseWriter, r *http.Request) {
 	if len(masqCmds) > 0 {
 		applied = append(applied, fmt.Sprintf("fw:%s MASQUERADE (v4/v6 防非对称三角路由丢包)", iface))
 	}
+	if forwardPolicyEnabled() {
+		if lines, err := applyForwardPolicy(iface); err != nil {
+			failed = append(failed, "fw:FORWARD "+err.Error())
+		} else if len(lines) > 0 {
+			applied = append(applied, "fw:FORWARD 定向放行 + 默认 DROP")
+		}
+	}
 
 	// Ensure per-iface rp_filter=0 & accept_ra=2
 	_ = exec.Command("sysctl", "-w", fmt.Sprintf("net.ipv4.conf.%s.rp_filter=0", iface)).Run()
@@ -663,9 +670,9 @@ func applyServiceResourceTuning(proxyMemLimit string) string {
 		return ""
 	}
 	specs := []struct {
-		svc   string
-		nice  int
-		mem   string
+		svc  string
+		nice int
+		mem  string
 	}{
 		{"mosdns.service", -10, "256MiB"},
 		{"mihomo.service", -5, proxyMemLimit},
@@ -734,6 +741,11 @@ func runNetOptAutoHealOnce() []string {
 	if !hasMasqRule(false, iface) || !hasMasqRule(true, iface) {
 		ensureMasqRules(iface)
 		fixes = append(fixes, iface+" MASQUERADE")
+	}
+	if forwardPolicyEnabled() {
+		if lines, err := applyForwardPolicy(iface); err == nil && len(lines) > 0 {
+			fixes = append(fixes, "FORWARD 定向放行 + 默认 DROP")
+		}
 	}
 	gro, _, _ := readNicOffloads(iface)
 	if gro == "on" {
