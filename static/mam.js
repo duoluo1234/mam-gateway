@@ -8965,7 +8965,7 @@
           '</div>' +
           '<div class="wis-card">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
-              '<div><div class="wis-card-t">🚀 Hosts 多 IP 自动测速排序（无损联动 MosDNS）</div><div class="wis-muted" style="font-size:12px">支持给任意域名填多个候选 IPv4/IPv6 或勾选「采用 CF 最优 IP」，后台并发测速后将最快 IP 排第一自动写入 MosDNS hosts.txt 托管区</div></div>' +
+              '<div><div class="wis-card-t">🚀 手动 Hosts 多 IP 自动测速排序（无损联动 MosDNS）</div><div class="wis-muted" style="font-size:12px">手动给任意域名（含非 CF 站点）填写多个候选 IPv4/IPv6，后台并发测速后将最快 IP 排第一写入 MosDNS hosts.txt；同域名优先级高于上方自动识别</div></div>' +
               '<div style="display:flex;gap:8px">' +
                 '<button type="button" class="wis-btn sm" id="ho-probe-btn">↻ 重新测速排序</button>' +
                 '<button type="button" class="wis-btn sm pri" id="ho-save-btn">💾 保存并写入 MosDNS</button>' +
@@ -8973,9 +8973,9 @@
             '</div>' +
             '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;align-items:center">' +
               '<input id="ho-dom" class="wis-inp wis-mono" placeholder="目标域名 (如 blog.example.com)" style="width:200px;height:32px;box-sizing:border-box">' +
-              '<input id="ho-ips" class="wis-inp wis-mono" placeholder="多个候选 IP 用逗号分隔（勾选 CF 优选时可留空）" style="flex:1;min-width:220px;height:32px;box-sizing:border-box">' +
+              '<input id="ho-ips" class="wis-inp wis-mono" placeholder="多个候选 IP 用逗号分隔（勾选混入 CF 优选时可留空）" style="flex:1;min-width:220px;height:32px;box-sizing:border-box">' +
               '<input id="ho-port" type="number" class="wis-inp wis-mono" value="443" placeholder="端口" style="width:76px;height:32px;box-sizing:border-box">' +
-              '<label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer"><input type="checkbox" id="ho-cf"> ⚡ 采用 CF 最优 IP</label>' +
+              '<label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer" title="将顶部 CF Top 1 优选边缘 IP 一并加入候选池参与测速，优先级高于上方自动识别"><input type="checkbox" id="ho-cf"> ⚡ 混入 CF 优选 IP 一起比速</label>' +
               '<button type="button" class="wis-btn sm" id="ho-add-btn" style="height:32px">+ 添加规则</button>' +
             '</div>' +
             '<div style="overflow-x:auto"><table class="wis-tbl" style="width:100%">' +
