@@ -131,6 +131,38 @@ case "$CMD" in
       start_svc "${u%.service}"
     done
     ;;
+  reload)
+    shift
+    for u in "$@"; do
+      s="${u%.service}"
+      pf="$(pidfile "$s")"
+      if [[ -f "$pf" ]]; then
+        pid="$(cat "$pf" 2>/dev/null || true)"
+        [[ -n "$pid" ]] && kill -HUP "$pid" 2>/dev/null || true
+      fi
+    done
+    ;;
+  kill)
+    shift
+    sig="TERM"
+    units=()
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        -s) shift; sig="${1:-TERM}" ;;
+        --signal=*) sig="${1#*=}" ;;
+        --kill-who=*) ;;
+        *) units+=("${1%.service}") ;;
+      esac
+      shift || true
+    done
+    for u in "${units[@]}"; do
+      pf="$(pidfile "$u")"
+      if [[ -f "$pf" ]]; then
+        pid="$(cat "$pf" 2>/dev/null || true)"
+        [[ -n "$pid" ]] && kill "-${sig#SIG}" "$pid" 2>/dev/null || true
+      fi
+    done
+    ;;
   enable)
     shift
     do_now=0
