@@ -110,7 +110,7 @@
 - **多主路由自动对接器（Router Adapters）**：实测完整适配 **RouterOS v7 (REST API)**、**OpenWrt 24.10 / 25.12、ImmortalWrt 25.12 (ubus RPC / UCI)**、**爱快 iKuai 3.x & 4.0 (HTTP/HTTPS API)**、**OPNsense** 与 **VyOS**；支持一键同步 DHCP 租约、通用拉取主路由现役端口映射防冲突、极简 FastTrack 无损加速牵引与回家/反代/STUN 端口一键联动（RouterOS 自动补齐 `dstnat` + 置于兜底丢弃前的 `forward accept`）。
 - **按 MAC 设备分组管控与全网定时断网联动**：预置 4 组策略，后台每 30 秒跟随 ARP/租约自动追踪换 IP；进入 `REJECT` 断网状态时自动联动 RouterOS / OpenWrt (`fw4`) / 爱快 (`acl_mac`) 实现含国内直连在内的真全网断网，到点自动恢复。
 - **抗 AI 零像素泄露实心强脱敏**：一键将全站域名、IP、密钥、UUID、订阅链接与二维码替换为不可逆实心斜纹封条，截图分享零隐私风险。
-- **外网入口六合一（原生平替 Lucky + Cloudflare Tunnel）**：内置双栈 DDNS、Let's Encrypt EC-384 自动签发续期、多域名 SNI 反代（WebSocket + CIDR 白名单）、跟随 MAC 端口映射、**纯 Go 原生 STUN 内网穿透**（RFC 3489/5780 精确 NAT1~NAT4 体检 + TCP `SO_KEEPALIVE` 长连接保活打洞 + UDP 打洞 + Webhook 自动推送 + 主路由一键放行联动）与 **Cloudflare Tunnel (`cloudflared`)** 一键安装托管（Token `0600` 隔离 + Fake-IP 旁路由自动边缘直连）。
+- **外网入口六合一（原生平替 Lucky + Cloudflare Tunnel）**：内置双栈 DDNS、Let's Encrypt EC-384 自动签发续期、多域名 SNI 反代（WebSocket + CIDR 白名单）、跟随 MAC 端口映射、**纯 Go 原生 STUN 内网穿透**（RFC 3489/5780 精确 NAT1~NAT4 体检 + TCP/UDP 保活打洞 + 自定义自建 STUN + Cloudflare A 记录自动同步 + **Cloudflare 固定域名 302 自动跳转** + 主路由自动放行与过期端口回收 + 实时日志）与 **Cloudflare Tunnel (`cloudflared`)** 一键安装托管（Token `0600` 隔离 + Fake-IP 边缘直连 + 面板内直管域名行内编辑与单条停用/启用）。
 - **网络医生 10 项全维体检 & 全链路流量追踪**：一键输出健康总分、10 项体检明细（含磁盘/内存水位与安全基线）与 5 步域名决策链追踪（精准区分直连/Fake-IP/代理/拦截），并同步暴露为 MCP 只读诊断工具。
 - **全量配置导出/迁移 & 定时自动备份**：支持流式导出全套 `.tar.gz` 备份包与上传一键迁移还原（自动排除密码文件防锁死），内置定时自动备份（默认每天 1 次、仅保留最近 7 份自动轮转清理）。
 
@@ -276,8 +276,8 @@ ARCH=amd64 VER=v1.8.2 bash package.sh
   - **TLS 证书中心**：支持 Let's Encrypt DNS-01 自动签发与续期（EC-384）、自有 PEM 导入与一键生成 10 年自签 ECC 证书；
   - **多域名 SNI 反向代理**：支持路径分流、WebSocket 透传、强制 HTTPS 与 CIDR 白名单；
   - **端口映射管理**：支持跟随内网设备 MAC 换 IP 自动追踪转发，内置**主路由现役端口映射只读总表**（默认折叠，自动防端口冲突）及**一键同步外网入口端口到主路由**；
-  - **⚡ STUN 内网穿透（原生平替 Lucky）**：纯 Go RFC 5389/3489 引擎，支持一键精准 NAT1~NAT4 体检、TCP 长连接保活与 UDP 打洞、内置转发器、端口变动 Webhook 回调及**一键联动主路由放行（RouterOS / OpenWrt / 爱快）**；规则可填写对外域名（可选用已有 DDNS 域名），在入站「导出回家配置」时自动关联目标端口匹配的 STUN 规则，带出对外域名与当前公网端口，映射变化后可在弹窗内刷新；
-  - **☁️ Cloudflare Tunnel (`cloudflared`)**：零公网 IP / 零端口映射内网穿透，面板一键下载安装官方 `cloudflared` 并托管 `mam-cloudflared.service`（Token `0600` 隔离不入进程命令行、Fake-IP 旁路由自动规避、支持脱敏日志查看）。
+  - **⚡ STUN 内网穿透（原生平替 Lucky）**：纯 Go RFC 5389/3489 引擎，支持一键精准 NAT1~NAT4 体检、TCP 长连接保活与 UDP 打洞、支持自定义自建 STUN 服务器（严格不回退防串出口）、可选自动同步 Cloudflare A 记录、**固定域名 Cloudflare 302 自动跳转（免记端口、零服务器、大流量直连）**、端口变动 Webhook 回调、**主路由一键/自动放行与删停自动回收（RouterOS / OpenWrt / 爱快）**、点击行回显全字段编辑与折叠式运行日志；在入站「导出回家配置」时自动关联目标端口匹配的 STUN 规则；
+  - **☁️ Cloudflare Tunnel (`cloudflared`)**：零公网 IP / 零端口映射内网穿透，面板一键下载安装官方 `cloudflared` 并托管 `mam-cloudflared.service`（Token `0600` 隔离不入进程命令行、Fake-IP 旁路由自动规避、支持脱敏日志查看），配置 CF API Token 后可在面板内直接添加、行内编辑目标服务地址、单条一键停用/启用（保留本地配置秒恢复）或删除公网域名。
 
 ### 5. DNS
 - **上游与状态 / 健康看板**：分别管理国内直连与境外加密上游（UDP / TCP / DoT / DoH），实时显示延迟，支持为每条境外上游独立指定直连、默认代理或任意国家组/单节点专属 SOCKS5 隧道。

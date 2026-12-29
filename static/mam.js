@@ -5809,7 +5809,7 @@
           ) : (
             '<div class="wis-tile" style="padding:18px;text-align:center">' +
               '<div style="font-weight:700;font-size:14px;margin-bottom:6px">暂未配置回家加密入站</div>' +
-              '<div class="wis-muted" style="font-size:12.5px;line-height:1.7">出门在外想直连家里 NAS / PVE / 局域网服务，或通过家里网关安全上网？<br/>1. 点击右上角「＋ 新建回家入站」（推荐 Shadowsocks 或 Trojan TLS，自动签发自签证书）<br/>2. 在主路由将该端口做公网映射（或使用 Lucky STUN 打洞）<br/>3. 点击「导出回家配置」，一键复制分享 URI / Clash YAML / sing-box JSON 导入手机或电脑</div>' +
+              '<div class="wis-muted" style="font-size:12.5px;line-height:1.7">出门在外想直连家里 NAS / PVE / 局域网服务，或通过家里网关安全上网？<br/>1. 点击右上角「＋ 新建回家入站」（推荐 VLESS+REALITY / Shadowsocks / Trojan）<br/>2. 有公网 IPv4/IPv6 时在主路由联动放行；无公网 IPv4 可直接在本面板「外网入口与反代 → ⚡ STUN 穿透」一键打洞<br/>3. 点击「导出回家配置」（支持自动联动面板 STUN 域名与公网端口），一键复制分享 URI / Clash YAML / sing-box JSON 导入手机或电脑</div>' +
             '</div>'
           )) +
         '</div>' +
@@ -5844,7 +5844,7 @@
             '<div class="wis-row" style="margin-bottom:10px;flex-wrap:wrap;gap:6px"><span class="wis-muted" style="font-size:12.5px;font-weight:700">当前需映射端口：</span>' + portSummary + '</div>' +
             '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:12px">' +
               '<div class="wis-tile"><div style="font-weight:700;font-size:13px">1. 有公网 IPv4（端口转发）</div><div class="wis-muted" style="font-size:12px;margin-top:4px;line-height:1.6">在主路由（RouterOS / OpenWrt / 爱快）添加端口转发：将公网 <b>TCP + UDP</b> 对应端口指向本机 <span class="wis-mono">' + esc(gwIP) + '</span>，外网端口可与内网一致或自定义高位端口。</div></div>' +
-              '<div class="wis-tile"><div style="font-weight:700;font-size:13px">2. 无公网 IPv4（Lucky STUN）</div><div class="wis-muted" style="font-size:12px;margin-top:4px;line-height:1.6">用 Lucky STUN 穿透指向 <span class="wis-mono">' + esc(gwIP) + ':入站端口</span>，导出配置时把「外网映射端口」改成 STUN 分配的公网端口即可。</div></div>' +
+              '<div class="wis-tile"><div style="font-weight:700;font-size:13px">2. 无公网 IPv4（内置 STUN 打洞）</div><div class="wis-muted" style="font-size:12px;margin-top:4px;line-height:1.6">在「外网入口与反代 → ⚡ STUN 穿透」添加规则指向 <span class="wis-mono">127.0.0.1:入站端口</span>（可开启「自动放行」与「同步 A 记录」），再点「导出回家配置」即可自动联动 STUN 域名与公网端口。</div></div>' +
               '<div class="wis-tile"><div style="font-weight:700;font-size:13px">3. 公网 IPv6 直连（免 NAT）</div><div class="wis-muted" style="font-size:12px;margin-top:4px;line-height:1.6">新建入站时将监听地址选为 <span class="wis-mono">::</span>（双栈），在主路由 IPv6 防火墙放行对应目标端口（TCP + UDP）入站即可直连。</div></div>' +
             '</div>' +
             '<div class="wis-tile">' +
@@ -9962,8 +9962,8 @@
           '</div>' +
           extGuideBox('使用说明与 NAT1 前置条件（STUN 内网穿透）', [
             '<b>1. 先测 NAT 类型：</b>点击右上角「🔍 检测当前 NAT 类型」。只有 <b>Full Cone (NAT1 / 全锥型)</b> 宽带支持任意外网客户端直连打洞；若为 <b>NAT3 / NAT4</b>（或主路由未开 Full Cone），建议直接使用「☁️ CF Tunnel」。',
-            '<b>2. 协议与保活原理：</b><b>TCP</b> 适合 VLESS+REALITY / Trojan / Web 反代（内置 <code>SO_KEEPALIVE</code> 长连接保活防运营商 CGNAT 回收端口）；<b>UDP</b> 适合 WireGuard / Hysteria2。',
-            '<b>3. 旁路由必须联动主路由放行：</b>添加规则后点击「🔗 联动主路由放行」，将本机源端口（如 <code>15556</code>）在主路由做好 <code>DNAT + 防火墙 Forward 放行</code>，否则外网穿透包会被主路由拦截。',
+            '<b>2. 协议、保活与自建 STUN：</b><b>TCP</b> 适合 VLESS+REALITY / Trojan / Web 反代（内置 <code>SO_KEEPALIVE</code> 长连接保活防运营商 CGNAT 回收端口）；<b>UDP</b> 适合 WireGuard / Hysteria2。支持填写自建 RFC 5389 STUN 服务器（如 <code>IP:3478</code>，填后仅走自建不回退公共服务器）；点击任意规则行可回显到上方表单修改全部参数。',
+            '<b>3. 旁路由主路由放行与自动回收：</b>添加规则后点击「🔗 联动主路由放行」（或勾选右侧 <b>「自动放行」</b>），将本机源端口（如 <code>15556</code>）在主路由做好 <code>DNAT + 防火墙 Forward 放行</code>；开启自动放行后，新增、停用、删除或改端口均自动同步并回收主路由上已失效的 <code>【m@mSTUN】</code> 规则。',
             '<b>4. Webhook 端口变动通知：</b>支持自定义 URL 推送 JSON，模板可用变量 <code>#{ip}</code>、<code>#{port}</code>、<code>#{addr}</code>、<code>#{name}</code>、<code>#{proto}</code>，可对接通知机器人、Sub-Store 或 Cloudflare Worker 302 跳转。',
             '<b>5. 导出联动：</b>可在规则上填写「对外域名」（支持选择已有 DDNS 域名），回家入站的「导出回家配置」会自动列出目标端口匹配的 TCP STUN 规则，并使用该域名和当前公网端口；没填对外域名时，会优先匹配解析到当前 STUN 公网 IP 的 DDNS 域名，否则回退为公网 IP。STUN 公网端口变化后，在导出弹窗点「刷新 STUN 地址」重新生成客户端配置。',
             '<b>6. 固定域名 302 自动跳转（免记端口 · 零中转服务器 · Cloudflare 免费版直接可用）：</b><br>' +
@@ -10079,7 +10079,7 @@
           '</div>' +
           extGuideBox('使用说明与 Token / 权限获取指南（Cloudflare Tunnel）', [
             '<b>1. 获取 Tunnel Token（必填 · 用于连线）：</b>登录 <b>Cloudflare Zero Trust</b>（<code>one.dash.cloudflare.com</code>）→ 左侧 <b>Networks（网络）→ Connectors（连接器）/ Tunnels（隧道）→ Create a tunnel → 选择 Cloudflared</b> → 命名创建后，在页面安装命令 <code>cloudflared tunnel run --token eyJ...</code> 中仅复制 <code>eyJ...</code> 整段粘贴到上方输入框，勾选启用并「保存并应用」。',
-            '<b>2. 获取 Cloudflare API Token（可选 · 开启面板内直接增删公网域名）：</b>登录 <code>dash.cloudflare.com</code> → 右上角头像 → <b>My Profile → API Tokens → Create Token → Create Custom Token（创建自定义令牌）</b>，添加以下最小权限：<br>• <code>Account</code> → <b>Cloudflare Tunnel</b> → <b>Edit</b>（读写隧道路由）<br>• <code>Zone</code> → <b>DNS</b> → <b>Edit</b>（自动创建/清理代理 CNAME）<br>• <code>Zone</code> → <b>Zone</b> → <b>Read</b>（自动匹配根域名 Zone）<br>Account Resources 选当前账号、Zone Resources 选目标域名 → 创建后粘贴到 <b>🔑 CF API Token</b> 并保存，即可直接在面板增删公网域名。',
+            '<b>2. 获取 Cloudflare API Token（可选 · 开启面板内直接增删改停公网域名）：</b>登录 <code>dash.cloudflare.com</code> → 右上角头像 → <b>My Profile → API Tokens → Create Token → Create Custom Token（创建自定义令牌）</b>，添加以下最小权限：<br>• <code>Account</code> → <b>Cloudflare Tunnel</b> → <b>Edit</b>（读写隧道路由）<br>• <code>Zone</code> → <b>DNS</b> → <b>Edit</b>（自动创建/清理代理 CNAME）<br>• <code>Zone</code> → <b>Zone</b> → <b>Read</b>（自动匹配根域名 Zone）<br>Account Resources 选当前账号、Zone Resources 选目标域名 → 创建后粘贴到 <b>🔑 CF API Token</b> 并保存，即可在面板内直接添加、行内编辑内网目标地址、单条停用/启用或删除公网域名（如需同时给 STUN 302 跳转复用，再多勾一条 <code>Zone → Single Redirect → Edit</code> 即可）。',
             '<b>3. 网页端配置路由（不填 API Token 时）：</b>在 Zero Trust 隧道详情页进入 <b>已发布的应用程序路由（Published application routes）</b>（旧版称 Public Hostname，注意不是「私有主机名」）→ 添加子域与内网 URL（如 <code>http://192.168.1.10:80</code>），保存后回本页点「🔄 刷新域名」即可显示。',
             '<b>4. 旁路由直连机制：</b>本机自动探测物理网卡 IPv4 并传入 <code>--edge-bind-address</code> 绕过 Mihomo / sing-box 透明代理直连 Cloudflare 边缘，无需改主路由防火墙或开放任何公网端口。'
           ]) +
