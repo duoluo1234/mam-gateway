@@ -10477,7 +10477,7 @@
               webhook_url: wh,
               router_synced: portOrProtoChanged ? false : !!old.router_synced
             });
-            var needSync = autoSync && stunList[stunEditingIdx].enabled && !stunList[stunEditingIdx].router_synced;
+            var needSync = autoSync && (portOrProtoChanged || (stunList[stunEditingIdx].enabled && !stunList[stunEditingIdx].router_synced));
             stunEditingIdx = -1;
             await saveExtState('STUN 穿透规则已更新');
             if (needSync) runSTUNRouterSync(true);
@@ -10507,10 +10507,10 @@
         b.onchange = async function () {
           var idx = Number(b.getAttribute('data-stun-en'));
           stunList[idx].enabled = b.checked;
+          if (!b.checked) stunList[idx].router_synced = false;
           var autoSync = !!(stunAutoSyncChk && stunAutoSyncChk.checked);
-          var needSync = autoSync && b.checked && !stunList[idx].router_synced;
           await saveExtState();
-          if (needSync) runSTUNRouterSync(true);
+          if (autoSync) runSTUNRouterSync(true);
         };
       });
       root.querySelectorAll('[data-stun-host]').forEach(function (inp) {
@@ -10540,7 +10540,12 @@
         };
       });
       root.querySelectorAll('[data-stun-del]').forEach(function (b) {
-        b.onclick = function () { stunList.splice(Number(b.getAttribute('data-stun-del')), 1); saveExtState('STUN 穿透规则已删除'); };
+        b.onclick = async function () {
+          stunList.splice(Number(b.getAttribute('data-stun-del')), 1);
+          var autoSync = !!(stunAutoSyncChk && stunAutoSyncChk.checked);
+          await saveExtState('STUN 穿透规则已删除');
+          if (autoSync) runSTUNRouterSync(true);
+        };
       });
       root.querySelectorAll('[data-stun-wh]').forEach(function (b) {
         b.onclick = async function () {

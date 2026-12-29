@@ -1419,14 +1419,18 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		homePorts := collectHomeInboundPorts()
-		if len(homePorts) == 0 {
-			writeJSON(w, 200, map[string]any{"ok": true, "added": 0, "message": "当前暂无已启用的回家入站端口需要同步"})
-			return
+		wantAll := map[string]bool{}
+		for _, hp := range homePorts {
+			portStr := fmt.Sprintf("%d", hp.Port)
+			for _, np := range hp.NetProtos {
+				wantAll[np+":"+portStr] = true
+			}
 		}
 		gwV6 := detectPrimaryIPv6ULA()
 		switch cfg.Type {
 		case "routeros":
 			existV4 := map[string]bool{}
+			removedV4, removedV4Flt := 0, 0
 			if b, err := rosAdapterReq(cfg, "GET", "/rest/ip/firewall/nat", nil); err == nil {
 				var rows []map[string]any
 				_ = json.Unmarshal(b, &rows)
@@ -1435,8 +1439,17 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 						proto, _ := r0["protocol"].(string)
 						dp, _ := r0["dst-port"].(string)
 						ta, _ := r0["to-addresses"].(string)
+						cmt, _ := r0["comment"].(string)
+						id, _ := r0[".id"].(string)
+						key := strings.ToLower(proto) + ":" + dp
+						if ta == gw && dp != "" && id != "" && strings.HasPrefix(cmt, "【m@mSTUN】") && !wantAll[key] {
+							if _, derr := rosAdapterReq(cfg, "DELETE", "/rest/ip/firewall/nat/"+id, nil); derr == nil {
+								removedV4++
+								continue
+							}
+						}
 						if ta == gw && dp != "" {
-							existV4[strings.ToLower(proto)+":"+dp] = true
+							existV4[key] = true
 						}
 					}
 				}
@@ -1461,8 +1474,17 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 						proto, _ := r0["protocol"].(string)
 						dp, _ := r0["dst-port"].(string)
 						da, _ := r0["dst-address"].(string)
+						cmt, _ := r0["comment"].(string)
+						id, _ := r0[".id"].(string)
+						key := strings.ToLower(proto) + ":" + dp
+						if da == gw && dp != "" && id != "" && strings.HasPrefix(cmt, "【m@mSTUN放行】") && !wantAll[key] {
+							if _, derr := rosAdapterReq(cfg, "DELETE", "/rest/ip/firewall/filter/"+id, nil); derr == nil {
+								removedV4Flt++
+								continue
+							}
+						}
 						if da == gw && dp != "" {
-							existV4Flt[strings.ToLower(proto)+":"+dp] = true
+							existV4Flt[key] = true
 						}
 					}
 				}
@@ -1573,12 +1595,15 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			msg := fmt.Sprintf("外网端口联动完成：新增 IPv4 映射 %d 条、IPv4 防火墙放行 %d 条、IPv6 映射 %d 条（已存在规则已自动跳过，均带中文注释）", addedV4, addedV4Flt, addedV6)
-			if addedV4 == 0 && addedV4Flt == 0 && addedV6 == 0 {
+			msg := fmt.Sprintf("外网端口联动完成：新增 IPv4 映射 %d 条、IPv4 防火墙放行 %d 条、IPv6 映射 %d 条", addedV4, addedV4Flt, addedV6)
+			if removedV4 > 0 || removedV4Flt > 0 {
+				msg += fmt.Sprintf("，回收过期 STUN 规则 %d 条映射 + %d 条放行", removedV4, removedV4Flt)
+			}
+			if addedV4 == 0 && addedV4Flt == 0 && addedV6 == 0 && removedV4 == 0 && removedV4Flt == 0 {
 				msg = fmt.Sprintf("所有 %d 个外网/STUN 端口在 RouterOS 上均已就绪（DNAT + 放行），无需重复添加", len(homePorts))
 			}
 			markSTUNTunnelsRouterSynced(cfg.Type)
-			writeJSON(w, 200, map[string]any{"ok": true, "added_v4": addedV4, "added_v4_filter": addedV4Flt, "added_v6": addedV6, "ports": homePorts, "message": msg})
+			writeJSON(w, 200, map[string]any{"ok": true, "added_v4": addedV4, "added_v4_filter": addedV4Flt, "added_v6": addedV6, "removed_v4": removedV4, "removed_v4_filter": removedV4Flt, "ports": homePorts, "message": msg})
 
 		case "ikuai":
 			cli, base, ck, err := ikuaiLogin(cfg)
