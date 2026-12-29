@@ -794,24 +794,35 @@ func deleteProviderFromConfig(cfgText, name string) (string, error) {
 func ensureNonEmptyGroups(cfgText string) string {
 	lines := strings.Split(cfgText, "\n")
 	var out []string
-	for i := 0; i < len(lines); i++ {
-		out = append(out, lines[i])
-		if strings.TrimSpace(lines[i]) == "use: []" {
+	i := 0
+	for i < len(lines) {
+		if strings.HasPrefix(lines[i], "  - name:") {
+			// 收集整个策略组块
+			start := i
+			i++
+			for i < len(lines) && !strings.HasPrefix(lines[i], "  - name:") && (strings.HasPrefix(lines[i], " ") || strings.TrimSpace(lines[i]) == "") {
+				i++
+			}
+			blk := lines[start:i]
+			hasEmptyUse := false
 			hasProxies := false
-			for j := i + 1; j < len(lines); j++ {
-				t := strings.TrimSpace(lines[j])
-				if strings.HasPrefix(lines[j], "  - name:") || (!strings.HasPrefix(lines[j], " ") && t != "") {
-					break
+			for _, ln := range blk {
+				t := strings.TrimSpace(ln)
+				if t == "use: []" {
+					hasEmptyUse = true
 				}
 				if strings.HasPrefix(t, "proxies:") {
 					hasProxies = true
-					break
 				}
 			}
-			if !hasProxies {
+			out = append(out, blk...)
+			if hasEmptyUse && !hasProxies {
 				out = append(out, "    proxies: [DIRECT]")
 			}
+			continue
 		}
+		out = append(out, lines[i])
+		i++
 	}
 	return strings.Join(out, "\n")
 }
