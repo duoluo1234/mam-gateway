@@ -15,11 +15,18 @@
 set -euo pipefail
 
 REPO="duoluo1234/mam-gateway"
+MAM_PORT_EXPLICIT="${MAM_PORT:+1}"
 MAM_PORT="${MAM_PORT:-80}"
+MOSDNS_PORT_EXPLICIT="${MOSDNS_PORT:+1}"
+MOSDNS_PORT="${MOSDNS_PORT:-53}"
+MOSDNS_API_PORT="${MOSDNS_API_PORT:-9099}"
+MIHOMO_API_PORT="${MIHOMO_API_PORT:-9090}"
+MIHOMO_MIXED_PORT="${MIHOMO_MIXED_PORT:-7890}"
 MAM_VERSION="${MAM_VERSION:-latest}"
 GH_PROXY="${GH_PROXY:-}"
 SKIP_SINGBOX_EXPLICIT="${SKIP_SINGBOX:+1}"
 SKIP_SINGBOX="${SKIP_SINGBOX:-0}"
+NONINTERACTIVE="${MAM_NONINTERACTIVE:-0}"
 MODE="native"
 UNINSTALL=0
 
@@ -27,8 +34,17 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --uninstall) UNINSTALL=1 ;;
     --docker) MODE="docker" ;;
-    --port=*) MAM_PORT="${1#*=}" ;;
-    --port) shift; MAM_PORT="${1:-80}" ;;
+    -y|--yes) NONINTERACTIVE=1 ;;
+    --port=*) MAM_PORT="${1#*=}"; MAM_PORT_EXPLICIT=1 ;;
+    --port) shift; MAM_PORT="${1:-80}"; MAM_PORT_EXPLICIT=1 ;;
+    --dns-port=*) MOSDNS_PORT="${1#*=}"; MOSDNS_PORT_EXPLICIT=1 ;;
+    --dns-port) shift; MOSDNS_PORT="${1:-53}"; MOSDNS_PORT_EXPLICIT=1 ;;
+    --mosdns-api-port=*) MOSDNS_API_PORT="${1#*=}" ;;
+    --mosdns-api-port) shift; MOSDNS_API_PORT="${1:-9099}" ;;
+    --mihomo-api-port=*) MIHOMO_API_PORT="${1#*=}" ;;
+    --mihomo-api-port) shift; MIHOMO_API_PORT="${1:-9090}" ;;
+    --mixed-port=*) MIHOMO_MIXED_PORT="${1#*=}" ;;
+    --mixed-port) shift; MIHOMO_MIXED_PORT="${1:-7890}" ;;
     --version=*) MAM_VERSION="${1#*=}" ;;
     --version) shift; MAM_VERSION="${1:-latest}" ;;
     --gh-proxy=*) GH_PROXY="${1#*=}" ;;
@@ -153,6 +169,96 @@ if [[ ! -c /dev/net/tun ]]; then
   fi
 fi
 
+# 检测本机 TCP/UDP 端口是否已被占用
+port_in_use() {
+  local p="$1"
+  if command -v ss >/dev/null 2>&1; then
+    ss -tuln 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
+  elif command -v netstat >/dev/null 2>&1; then
+    netstat -tuln 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
+  else
+    local hex
+    hex="$(printf '%04X' "$p")"
+    grep -qiE "^[[:space:]]*[0-9]+:[[:space:]]+[0-9A-F]+:${hex}[[:space:]]+" /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 2>/dev/null && return 0
+  fi
+  return 1
+}
+
+# 读取交互输入（兼容 curl | bash 管道模式，经由 /dev/tty 读取）
+prompt_tty() {
+  local prompt="$1" default="$2" ans=""
+  if [[ "$NONINTERACTIVE" == "1" ]] || [[ ! -r /dev/tty ]]; then
+    echo "$default"
+    return 0
+  fi
+  printf "%s" "$prompt" > /dev/tty
+  IFS= read -r ans < /dev/tty || true
+  ans="$(printf '%s' "$ans" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  echo "${ans:-$default}"
+}
+
+configure_ports_and_dnsmasq() {
+  local dnsmasq_moved=0
+  local has_tty=0
+  [[ "$NONINTERACTIVE" != "1" && -r /dev/tty ]] && has_tty=1
+
+  # 1. 检测 OpenWrt dnsmasq 占用 :53 端口
+  if [[ -f /etc/openwrt_release ]] && command -v uci >/dev/null 2>&1 && [[ -x /etc/init.d/dnsmasq ]]; then
+    local dm_port
+    dm_port="$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null || true)"
+    if [[ -z "$dm_port" || "$dm_port" == "53" ]]; then
+      echo ""
+      echo "⚠️ 检测到 OpenWrt 自带 dnsmasq 当前占用 :53 端口（与 MosDNS 默认端口冲突）。"
+      local move_ans="y"
+      if [[ "$has_tty" == "1" ]]; then
+        move_ans="$(prompt_tty "   是否自动将 OpenWrt dnsmasq 端口改至 5353 以释放 :53 给 MosDNS？[Y/n]: " "Y")"
+      fi
+      case "$move_ans" in
+        [nN]|[nN][oO])
+          echo "   -> 已保留 OpenWrt dnsmasq 在 :53（将推荐 MosDNS 使用 :5353）。"
+          [[ "${MOSDNS_PORT_EXPLICIT:-0}" != "1" ]] && MOSDNS_PORT="5353"
+          ;;
+        *)
+          uci set dhcp.@dnsmasq[0].port='5353'
+          uci commit dhcp
+          /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+          dnsmasq_moved=1
+          echo "   ✅ 已将 OpenWrt dnsmasq 端口改至 5353 并重启，:53 已释放给 MosDNS。"
+          ;;
+      esac
+    fi
+  fi
+
+  # 2. 检测 :80 是否被占用（如 OpenWrt uhttpd/LuCI）
+  local web_hint=""
+  if [[ "${MAM_PORT_EXPLICIT:-0}" != "1" ]] && port_in_use 80; then
+    MAM_PORT="8080"
+    web_hint="（检测到 :80 已被占用，自动推荐 8080）"
+  fi
+
+  # 3. 交互式确认关键端口（回车全部采用默认值）
+  if [[ "$has_tty" == "1" ]]; then
+    echo ""
+    echo "🔧 关键端口配置（直接回车使用默认值）："
+    MAM_PORT="$(prompt_tty "   1) Web 控制台端口 [默认 ${MAM_PORT}]${web_hint}: " "${MAM_PORT}")"
+    MOSDNS_PORT="$(prompt_tty "   2) MosDNS DNS 监听端口 [默认 ${MOSDNS_PORT}]: " "${MOSDNS_PORT}")"
+    local adv_ans
+    adv_ans="$(prompt_tty "   3) 是否自定义内部端口（MosDNS API:${MOSDNS_API_PORT} / Mihomo API:${MIHOMO_API_PORT} / 代理混合口:${MIHOMO_MIXED_PORT}）？[y/N]: " "N")"
+    case "$adv_ans" in
+      [yY]|[yY][eE][sS])
+        MOSDNS_API_PORT="$(prompt_tty "      - MosDNS API 端口 [默认 ${MOSDNS_API_PORT}]: " "${MOSDNS_API_PORT}")"
+        MIHOMO_API_PORT="$(prompt_tty "      - Mihomo API 端口 [默认 ${MIHOMO_API_PORT}]: " "${MIHOMO_API_PORT}")"
+        MIHOMO_MIXED_PORT="$(prompt_tty "      - Mihomo 混合代理端口 [默认 ${MIHOMO_MIXED_PORT}]: " "${MIHOMO_MIXED_PORT}")"
+        ;;
+    esac
+  fi
+
+  echo "📌 本次生效端口: Web=:${MAM_PORT} | MosDNS=:${MOSDNS_PORT} (API:${MOSDNS_API_PORT}) | Mihomo API=:${MIHOMO_API_PORT} | Mixed=:${MIHOMO_MIXED_PORT}"
+  echo ""
+}
+
+configure_ports_and_dnsmasq
+
 # ======================== Docker 一键部署模式 (--docker) ========================
 if [[ "$MODE" == "docker" ]]; then
   if ! command -v docker >/dev/null 2>&1; then
@@ -217,10 +323,14 @@ if [[ "$MODE" == "docker" ]]; then
   echo "[Docker 3/4] 构建本地镜像 mam-gateway:latest..."
   docker build --build-arg "TARGETARCH=${ARCH}" -f "${DOCKER_DIR}/docker/Dockerfile" -t mam-gateway:latest "${DOCKER_DIR}"
 
-  echo "[Docker 4/4] 启动 Docker Compose 服务 (端口 :${MAM_PORT})..."
+  echo "[Docker 4/4] 启动 Docker Compose 服务 (Web :${MAM_PORT} / DNS :${MOSDNS_PORT})..."
   COMPOSE_FILE="${DOCKER_DIR}/docker-compose.yml"
   cp -f "${DOCKER_DIR}/docker/docker-compose.yml" "$COMPOSE_FILE"
   sed -i "s/MAM_PORT=80/MAM_PORT=${MAM_PORT}/g" "$COMPOSE_FILE"
+  sed -i "s/MOSDNS_PORT=53/MOSDNS_PORT=${MOSDNS_PORT}/g" "$COMPOSE_FILE"
+  sed -i "s/MOSDNS_API_PORT=9099/MOSDNS_API_PORT=${MOSDNS_API_PORT}/g" "$COMPOSE_FILE"
+  sed -i "s/MIHOMO_API_PORT=9090/MIHOMO_API_PORT=${MIHOMO_API_PORT}/g" "$COMPOSE_FILE"
+  sed -i "s/MIHOMO_MIXED_PORT=7890/MIHOMO_MIXED_PORT=${MIHOMO_MIXED_PORT}/g" "$COMPOSE_FILE"
   if docker compose version >/dev/null 2>&1; then
     (cd "${DOCKER_DIR}" && docker compose up -d)
   elif command -v docker-compose >/dev/null 2>&1; then
@@ -232,10 +342,31 @@ if [[ "$MODE" == "docker" ]]; then
     echo "❌ 未检测到 docker compose 或 docker-compose 命令，请先安装后重试。" >&2
     exit 1
   fi
+  LOCAL_IP="$(ip -4 route get 223.5.5.5 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || echo '127.0.0.1')"
+  # 等待容器内 mam-panel 初始化完成并直接读取首次开箱引导码
+  BOOT_TOKEN=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if [[ -s "${DOCKER_DIR}/data/mam/.bootstrap-token" ]]; then
+      BOOT_TOKEN="$(tr -d '[:space:]' < "${DOCKER_DIR}/data/mam/.bootstrap-token" 2>/dev/null || true)"
+      [[ -n "$BOOT_TOKEN" ]] && break
+    fi
+    [[ -f "${DOCKER_DIR}/data/mam/auth.json" ]] && break
+    sleep 1
+  done
+  HEALTH="$(curl -fsS "http://127.0.0.1:${MAM_PORT}/api/mam/healthz" 2>/dev/null || true)"
   echo "=============================================================="
   echo "  ✅ m@m Gateway ${MAM_VERSION} Docker 版部署完成！"
+  echo "  🌐 面板地址: http://${LOCAL_IP}$([[ "$MAM_PORT" != "80" ]] && echo ":${MAM_PORT}")/"
+  echo "  🩺 健康探活: ${HEALTH:-starting}"
+  echo "  📡 端口汇总: Web=:${MAM_PORT} | MosDNS=:${MOSDNS_PORT} (API:${MOSDNS_API_PORT}) | Mihomo API=:${MIHOMO_API_PORT} | Mixed=:${MIHOMO_MIXED_PORT}"
   echo "  📂 数据目录: ${DOCKER_DIR}/data/"
-  echo "  🔑 首次开箱引导码: docker exec mam-gateway cat /etc/mam/.bootstrap-token"
+  if [[ -n "$BOOT_TOKEN" ]]; then
+    echo "  🔑 首次开箱引导码: ${BOOT_TOKEN}"
+  elif [[ -f "${DOCKER_DIR}/data/mam/auth.json" ]]; then
+    echo "  🔐 已检测到现有账号配置，请直接使用原密码登录"
+  else
+    echo "  🔑 首次开箱引导码: 正在生成，可稍后运行 docker exec mam-gateway cat /etc/mam/.bootstrap-token"
+  fi
   echo "=============================================================="
   exit 0
 fi
@@ -346,16 +477,18 @@ if [[ ! -f /etc/mihomo/config.yaml ]]; then
     printf '\nsecret: "%s"\n' "$SECRET" >> /etc/mihomo/config.yaml
   fi
   sed -i 's/^allow-lan:.*/allow-lan: false/' /etc/mihomo/config.yaml
+  sed -i "s/^mixed-port:.*/mixed-port: ${MIHOMO_MIXED_PORT}/" /etc/mihomo/config.yaml
+  sed -i "s|^external-controller:.*|external-controller: 127.0.0.1:${MIHOMO_API_PORT}|" /etc/mihomo/config.yaml
   chmod 0600 /etc/mihomo/config.yaml
 fi
 
 if [[ ! -f /etc/mosdns/config.yaml ]]; then
-  cat > /etc/mosdns/config.yaml <<'YAML'
+  cat > /etc/mosdns/config.yaml <<YAML
 log:
   level: warn
 
 api:
-  http: "127.0.0.1:9099"
+  http: "127.0.0.1:${MOSDNS_API_PORT}"
 
 plugins:
   - tag: geosite_cn
@@ -410,10 +543,10 @@ plugins:
       concurrent: 2
       upstreams:
         - addr: "https://1.1.1.1/dns-query"
-          socks5: "127.0.0.1:7890"
+          socks5: "127.0.0.1:${MIHOMO_MIXED_PORT}"
           bootstrap: "223.5.5.5"
         - addr: "https://8.8.8.8/dns-query"
-          socks5: "127.0.0.1:7890"
+          socks5: "127.0.0.1:${MIHOMO_MIXED_PORT}"
           bootstrap: "223.5.5.5"
   - tag: forward_fakeip
     type: forward
@@ -423,45 +556,45 @@ plugins:
   - tag: query_local
     type: sequence
     args:
-      - exec: $lazy_cache
+      - exec: \$lazy_cache
       - matches: has_resp
         exec: accept
-      - exec: $forward_local
+      - exec: \$forward_local
       - exec: accept
   - tag: query_foreign
     type: sequence
     args:
       - matches: qtype 28
         exec: reject 0
-      - exec: $forward_fakeip
+      - exec: \$forward_fakeip
       - matches: "!has_resp"
-        exec: $forward_remote
+        exec: \$forward_remote
   - tag: main_sequence
     type: sequence
     args:
       - exec: metrics_collector main
-      - exec: $custom_hosts
+      - exec: \$custom_hosts
       - matches: has_resp
         exec: accept
-      - matches: qname $block_domains
+      - matches: qname \$block_domains
         exec: reject 3
-      - matches: qname $direct_domains
+      - matches: qname \$direct_domains
         exec: goto query_local
-      - matches: qname $proxy_domains
+      - matches: qname \$proxy_domains
         exec: goto query_foreign
-      - matches: qname $geosite_cn
+      - matches: qname \$geosite_cn
         exec: goto query_local
       - exec: goto query_foreign
   - tag: udp_server
     type: udp_server
     args:
       entry: main_sequence
-      listen: ":53"
+      listen: ":${MOSDNS_PORT}"
   - tag: tcp_server
     type: tcp_server
     args:
       entry: main_sequence
-      listen: ":53"
+      listen: ":${MOSDNS_PORT}"
 YAML
 fi
 
@@ -559,7 +692,7 @@ After=network-online.target mosdns.service
 [Service]
 Type=simple
 Environment="GOGC=60" "GOMEMLIMIT=192MiB"
-ExecStart=/usr/local/bin/mam-panel -listen :${MAM_PORT} -mosdns-api http://127.0.0.1:9099 -mihomo-api http://127.0.0.1:9090 -mihomo-config /etc/mihomo/config.yaml
+ExecStart=/usr/local/bin/mam-panel -listen :${MAM_PORT} -mosdns-api http://127.0.0.1:${MOSDNS_API_PORT} -mihomo-api http://127.0.0.1:${MIHOMO_API_PORT} -mihomo-config /etc/mihomo/config.yaml
 Restart=always
 RestartSec=2s
 LimitNOFILE=65536
@@ -580,14 +713,26 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   systemctl enable --now "${ACTIVE_PROXY}.service"
   systemctl restart mam-panel.service mam-ecmp.service
   sleep 1.5
+  BOOT_TOKEN=""
+  for _ in 1 2 3 4 5 6; do
+    if [[ -s /etc/mam/.bootstrap-token ]]; then
+      BOOT_TOKEN="$(tr -d '[:space:]' < /etc/mam/.bootstrap-token 2>/dev/null || true)"
+      [[ -n "$BOOT_TOKEN" ]] && break
+    fi
+    [[ -f /etc/mam/auth.json ]] && break
+    sleep 1
+  done
   HEALTH="$(curl -fsS "http://127.0.0.1:${MAM_PORT}/api/mam/healthz" 2>/dev/null || true)"
   LOCAL_IP="$(ip -4 route get 223.5.5.5 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || echo '127.0.0.1')"
   echo "=============================================================="
   echo "  ✅ m@m Gateway ${MAM_VERSION} 安装 / 升级完成！（${PLAT_LABEL}）"
   echo "  🌐 面板地址: http://${LOCAL_IP}$([[ "$MAM_PORT" != "80" ]] && echo ":${MAM_PORT}")/"
   echo "  🩺 健康探活: ${HEALTH:-pending}"
-  if [[ -f /etc/mam/.bootstrap-token ]]; then
-    echo "  🔑 首次开箱请运行: sudo cat /etc/mam/.bootstrap-token 获取初始化引导码"
+  echo "  📡 端口汇总: Web=:${MAM_PORT} | MosDNS=:${MOSDNS_PORT} (API:${MOSDNS_API_PORT}) | Mihomo API=:${MIHOMO_API_PORT} | Mixed=:${MIHOMO_MIXED_PORT}"
+  if [[ -n "$BOOT_TOKEN" ]]; then
+    echo "  🔑 首次开箱引导码: ${BOOT_TOKEN}"
+  elif [[ -f /etc/mam/auth.json ]]; then
+    echo "  🔐 已检测到现有账号配置，请直接使用原密码登录"
   fi
   echo "=============================================================="
 else

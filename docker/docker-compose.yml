@@ -12,6 +12,10 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - MAM_PORT=80
+      - MOSDNS_PORT=53
+      - MOSDNS_API_PORT=9099
+      - MIHOMO_API_PORT=9090
+      - MIHOMO_MIXED_PORT=7890
     volumes:
       - ./data/mosdns:/etc/mosdns
       - ./data/mihomo:/etc/mihomo

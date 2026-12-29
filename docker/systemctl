@@ -45,10 +45,12 @@ start_svc() {
       ;;
     mam-panel)
       local port="${MAM_PORT:-80}"
+      local mos_api="${MOSDNS_API_PORT:-9099}"
+      local mih_api="${MIHOMO_API_PORT:-9090}"
       GOGC=60 GOMEMLIMIT=192MiB nohup /usr/local/bin/mam-panel \
         -listen ":${port}" \
-        -mosdns-api "http://127.0.0.1:9099" \
-        -mihomo-api "http://127.0.0.1:9090" \
+        -mosdns-api "http://127.0.0.1:${mos_api}" \
+        -mihomo-api "http://127.0.0.1:${mih_api}" \
         -mihomo-config "/etc/mihomo/config.yaml" >>"$lf" 2>&1 </dev/null &
       echo $! >"$pf"
       ;;

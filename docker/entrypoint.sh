@@ -3,6 +3,10 @@ set -euo pipefail
 
 export TZ="${TZ:-Asia/Shanghai}"
 export MAM_PORT="${MAM_PORT:-80}"
+export MOSDNS_PORT="${MOSDNS_PORT:-53}"
+export MOSDNS_API_PORT="${MOSDNS_API_PORT:-9099}"
+export MIHOMO_API_PORT="${MIHOMO_API_PORT:-9090}"
+export MIHOMO_MIXED_PORT="${MIHOMO_MIXED_PORT:-7890}"
 
 mkdir -p /run/mam /var/log/mam /var/lib/mam /etc/mam /etc/mosdns/rules /etc/mihomo /etc/sing-box /etc/wireguard
 
@@ -34,17 +38,19 @@ if [[ ! -f /etc/mihomo/config.yaml ]]; then
     printf '\nsecret: "%s"\n' "$SECRET" >> /etc/mihomo/config.yaml
   fi
   sed -i 's/^allow-lan:.*/allow-lan: false/' /etc/mihomo/config.yaml
+  sed -i "s/^mixed-port:.*/mixed-port: ${MIHOMO_MIXED_PORT}/" /etc/mihomo/config.yaml
+  sed -i "s|^external-controller:.*|external-controller: 127.0.0.1:${MIHOMO_API_PORT}|" /etc/mihomo/config.yaml
   chmod 0600 /etc/mihomo/config.yaml
 fi
 
 # 首次无 MosDNS 配置时自动生成标准 Fake-IP 配置
 if [[ ! -f /etc/mosdns/config.yaml ]]; then
-  cat > /etc/mosdns/config.yaml <<'YAML'
+  cat > /etc/mosdns/config.yaml <<YAML
 log:
   level: warn
 
 api:
-  http: "127.0.0.1:9099"
+  http: "127.0.0.1:${MOSDNS_API_PORT}"
 
 plugins:
   - tag: geosite_cn
@@ -99,10 +105,10 @@ plugins:
       concurrent: 2
       upstreams:
         - addr: "https://1.1.1.1/dns-query"
-          socks5: "127.0.0.1:7890"
+          socks5: "127.0.0.1:${MIHOMO_MIXED_PORT}"
           bootstrap: "223.5.5.5"
         - addr: "https://8.8.8.8/dns-query"
-          socks5: "127.0.0.1:7890"
+          socks5: "127.0.0.1:${MIHOMO_MIXED_PORT}"
           bootstrap: "223.5.5.5"
   - tag: forward_fakeip
     type: forward
@@ -112,51 +118,51 @@ plugins:
   - tag: query_local
     type: sequence
     args:
-      - exec: $lazy_cache
+      - exec: \$lazy_cache
       - matches: has_resp
         exec: accept
-      - exec: $forward_local
+      - exec: \$forward_local
       - exec: accept
   - tag: query_foreign
     type: sequence
     args:
       - matches: qtype 28
         exec: reject 0
-      - exec: $forward_fakeip
+      - exec: \$forward_fakeip
       - matches: "!has_resp"
-        exec: $forward_remote
+        exec: \$forward_remote
   - tag: main_sequence
     type: sequence
     args:
       - exec: metrics_collector main
-      - exec: $custom_hosts
+      - exec: \$custom_hosts
       - matches: has_resp
         exec: accept
-      - matches: qname $block_domains
+      - matches: qname \$block_domains
         exec: reject 3
-      - matches: qname $direct_domains
+      - matches: qname \$direct_domains
         exec: goto query_local
-      - matches: qname $proxy_domains
+      - matches: qname \$proxy_domains
         exec: goto query_foreign
-      - matches: qname $geosite_cn
+      - matches: qname \$geosite_cn
         exec: goto query_local
       - exec: goto query_foreign
   - tag: udp_server
     type: udp_server
     args:
       entry: main_sequence
-      listen: ":53"
+      listen: ":${MOSDNS_PORT}"
   - tag: tcp_server
     type: tcp_server
     args:
       entry: main_sequence
-      listen: ":53"
+      listen: ":${MOSDNS_PORT}"
 YAML
 fi
 
 echo "=============================================================="
 echo "  m@m Gateway (MosDNS v5 + Mihomo / sing-box Dual Core)"
-echo "  Web 控制台: :${MAM_PORT} | MosDNS: :53 / :9099 | Fake-IP: 198.18.0.0/15"
+echo "  Web 控制台: :${MAM_PORT} | MosDNS: :${MOSDNS_PORT} / :${MOSDNS_API_PORT} | Mihomo API: :${MIHOMO_API_PORT}"
 echo "=============================================================="
 
 sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
