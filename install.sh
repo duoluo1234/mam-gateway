@@ -367,7 +367,7 @@ if [[ "$MODE" == "docker" ]]; then
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     curl -fsS "http://127.0.0.1:${MAM_PORT}/api/mam/auth/status" >/dev/null 2>&1 || true
     if [[ -s "${DOCKER_DIR}/data/mam/.bootstrap-token" ]]; then
-      BOOT_TOKEN="$(tr -d '[:space:]' < "${DOCKER_DIR}/data/mam/.bootstrap-token" 2>/dev/null || true)"
+      BOOT_TOKEN="$(tr -d ' \t\r\n' < "${DOCKER_DIR}/data/mam/.bootstrap-token" 2>/dev/null || true)"
       [[ -n "$BOOT_TOKEN" ]] && break
     fi
     [[ -f "${DOCKER_DIR}/data/mam/auth.json" ]] && break
@@ -744,7 +744,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   systemctl enable --now mosdns.service mam-ecmp.service mam-panel.service
   ACTIVE_PROXY="mihomo"
   if [[ -f /etc/mihomo/.ldm-active-proxy ]]; then
-    saved="$(tr -d '[:space:]' < /etc/mihomo/.ldm-active-proxy || true)"
+    saved="$(tr -d ' \t\r\n' < /etc/mihomo/.ldm-active-proxy || true)"
     [[ "$saved" == "sing-box" && -f /etc/sing-box/config.json ]] && ACTIVE_PROXY="sing-box"
   fi
   systemctl enable --now "${ACTIVE_PROXY}.service"
@@ -754,7 +754,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   for _ in 1 2 3 4 5 6; do
     curl -fsS "http://127.0.0.1:${MAM_PORT}/api/mam/auth/status" >/dev/null 2>&1 || true
     if [[ -s /etc/mam/.bootstrap-token ]]; then
-      BOOT_TOKEN="$(tr -d '[:space:]' < /etc/mam/.bootstrap-token 2>/dev/null || true)"
+      BOOT_TOKEN="$(tr -d ' \t\r\n' < /etc/mam/.bootstrap-token 2>/dev/null || true)"
       [[ -n "$BOOT_TOKEN" ]] && break
     fi
     [[ -f /etc/mam/auth.json ]] && break

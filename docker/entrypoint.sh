@@ -206,7 +206,7 @@ done
 
 ACTIVE_PROXY="mihomo"
 if [[ -f /etc/mihomo/.ldm-active-proxy ]]; then
-  saved="$(tr -d '[:space:]' < /etc/mihomo/.ldm-active-proxy || true)"
+  saved="$(tr -d ' \t\r\n' < /etc/mihomo/.ldm-active-proxy || true)"
   if [[ "$saved" == "sing-box" && -f /etc/sing-box/config.json ]]; then
     ACTIVE_PROXY="sing-box"
   fi
@@ -234,7 +234,7 @@ while true; do
   systemctl is-active --quiet mosdns.service 2>/dev/null || systemctl start mosdns.service || true
   CUR_PROXY="mihomo"
   if [[ -f /etc/mihomo/.ldm-active-proxy ]]; then
-    saved="$(tr -d '[:space:]' < /etc/mihomo/.ldm-active-proxy || true)"
+    saved="$(tr -d ' \t\r\n' < /etc/mihomo/.ldm-active-proxy || true)"
     [[ "$saved" == "sing-box" && -f /etc/sing-box/config.json ]] && CUR_PROXY="sing-box"
   fi
   systemctl is-active --quiet "${CUR_PROXY}.service" 2>/dev/null || systemctl start "${CUR_PROXY}.service" || true
