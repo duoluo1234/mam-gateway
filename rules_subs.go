@@ -773,8 +773,15 @@ func deleteProviderFromConfig(cfgText, name string) (string, error) {
 	res := strings.Join(out, "\n")
 	if len(urls) <= 1 {
 		// 删光所有订阅时，将空的 proxy-providers: 规整为 proxy-providers: {}，避免 YAML 解析为空值
-		reEmptyProv := regexp.MustCompile(`(?m)^proxy-providers:\s*\n(?=[a-zA-Z0-9_-]+:|\z)`)
-		res = reEmptyProv.ReplaceAllString(res, "proxy-providers: {}\n")
+		var normalized []string
+		for _, ln := range strings.Split(res, "\n") {
+			if strings.TrimSpace(ln) == "proxy-providers:" {
+				normalized = append(normalized, "proxy-providers: {}")
+			} else {
+				normalized = append(normalized, ln)
+			}
+		}
+		res = strings.Join(normalized, "\n")
 	}
 	res = updateRegionUseList(res, name, false, fallback)
 	if len(urls) <= 1 {
