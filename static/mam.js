@@ -9882,15 +9882,24 @@
               '</div>' +
             '</div>' +
             '<div id="stun-nat-out" style="margin-bottom:8px"></div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center;padding:8px 10px;border-radius:10px;background:rgba(15,23,42,.35);border:1px solid rgba(148,163,184,.16)">' +
+              '<span style="font-size:12px;font-weight:600;white-space:nowrap">🔑 CF 302 跳转 Token</span>' +
+              '<input id="stun-cf-tok" type="password" class="wis-inp wis-mono" placeholder="' + (st.stun_cf_token ? '已保存 CF 302 Token（留空保持不变）' : '可选：粘贴带 Dynamic Redirects:Edit 权限的 CF Token（留空自动复用 DDNS/CF Tunnel Token）') + '" style="flex:1;min-width:240px;font-size:11.5px">' +
+              (st.stun_cf_token ? '<span class="wis-pill ok" style="font-size:10.5px">已配置</span>' : '<span class="wis-pill" style="font-size:10.5px">自动复用</span>') +
+              '<button type="button" class="wis-btn sm" id="stun-cf-tok-save">保存 Token</button>' +
+              (st.stun_cf_token ? '<button type="button" class="wis-btn sm" id="stun-cf-tok-clear" style="color:#f87171">清空</button>' : '') +
+            '</div>' +
             '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">' +
-              '<input id="stun-name" class="wis-inp" placeholder="备注（如 回家入站打洞）" style="width:155px">' +
-              '<select id="stun-proto" class="wis-sel" style="width:92px"><option value="tcp">TCP</option><option value="udp">UDP</option></select>' +
-              '<input id="stun-lport" type="number" class="wis-inp wis-mono" placeholder="本机源端口" value="15556" style="width:105px">' +
-              '<input id="stun-target" class="wis-inp wis-mono" placeholder="内网目标 (如 127.0.0.1:55556)" style="width:205px">' +
-              '<input id="stun-host" class="wis-inp wis-mono" list="stun-ddns-list" placeholder="对外域名（可选，导出/A记录联动）" style="width:205px">' +
+              '<input id="stun-name" class="wis-inp" placeholder="备注（如 回家入站打洞）" style="width:140px">' +
+              '<select id="stun-proto" class="wis-sel" style="width:86px"><option value="tcp">TCP</option><option value="udp">UDP</option></select>' +
+              '<input id="stun-lport" type="number" class="wis-inp wis-mono" placeholder="本机源端口" value="15556" style="width:96px">' +
+              '<input id="stun-target" class="wis-inp wis-mono" placeholder="内网目标 (如 127.0.0.1:55556)" style="width:195px">' +
+              '<input id="stun-host" class="wis-inp wis-mono" list="stun-ddns-list" placeholder="对外域名（可选，A记录联动）" style="width:190px">' +
               '<label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap" title="打洞出新公网 IP 时，自动复用双栈 DDNS 中的 Cloudflare Token 更新该域名的 A 记录（建议使用独立子域名防与主 DDNS 冲突）"><input id="stun-sync-a" type="checkbox"> 自动同步 A 记录</label>' +
-              '<input id="stun-server" class="wis-inp wis-mono" placeholder="可选：自建 STUN (如 IP:3478)" style="width:190px" title="留空使用内置公共 STUN；填写自建 RFC 5389 STUN 地址 (IP:端口 或 域名:端口) 后仅走自建不回退">' +
-              '<input id="stun-webhook" class="wis-inp wis-mono" placeholder="可选：端口变动 Webhook URL" style="flex:1;min-width:170px">' +
+              '<input id="stun-redir-host" class="wis-inp wis-mono" placeholder="可选：302跳转域名 (如 go.example.com)" style="width:225px" title="固定免记端口域名：外网访问 https://该域名 时由 Cloudflare 自动 302 跳转到当前最新公网端口，大流量直连你家">' +
+              '<select id="stun-redir-scheme" class="wis-sel" style="width:92px" title="302 跳转目标协议"><option value="http">跳 http</option><option value="https">跳 https</option></select>' +
+              '<input id="stun-server" class="wis-inp wis-mono" placeholder="可选：自建 STUN (如 IP:3478)" style="width:185px" title="留空使用内置公共 STUN；填写自建 RFC 5389 STUN 地址 (IP:端口 或 域名:端口) 后仅走自建不回退">' +
+              '<input id="stun-webhook" class="wis-inp wis-mono" placeholder="可选：端口变动 Webhook URL" style="flex:1;min-width:165px">' +
               '<button type="button" class="wis-btn sm pri" id="stun-add">+ 添加穿透</button>' +
               '<button type="button" class="wis-btn sm" id="stun-cancel-edit" style="display:none">取消</button>' +
             '</div>' +
@@ -9904,15 +9913,18 @@
                 var ss = stunStats[sr.id] || {};
                 var pubHostClean = String(sr.public_host || '').trim();
                 var pubDomainAddr = (pubHostClean && ss.public_port) ? (pubHostClean + ':' + ss.public_port) : '';
+                var redirHostClean = String(sr.redirect_host || '').trim();
                 var pubHtml = ss.public_addr
                   ? ('<div style="display:flex;flex-direction:column;align-items:flex-start;gap:4px">' +
                       '<span class="wis-pill ok wis-mono" style="cursor:pointer;white-space:nowrap" data-stun-cp="' + esc(ss.public_addr) + '" title="点击复制公网 IP:端口">' + esc(ss.public_addr) + ' 📋</span>' +
                       (pubDomainAddr ? ('<span class="wis-pill acc wis-mono" style="cursor:pointer;white-space:nowrap" data-stun-cp="' + esc(pubDomainAddr) + '" title="点击复制域名:端口">' + esc(pubDomainAddr) + ' 📋</span>') : '') +
+                      (redirHostClean ? ('<a href="https://' + esc(redirHostClean) + '" target="_blank" rel="noopener noreferrer" class="wis-pill wis-mono" style="text-decoration:none;white-space:nowrap;border-color:rgba(250,204,21,.45);color:#fde047" title="固定免记端口入口：由 Cloudflare 自动 302 跳转到当前最新公网端口">🔗 https://' + esc(redirHostClean) + ' ↗</a>') : '') +
                     '</div>')
                   : (ss.last_error ? ('<span class="wis-pill bad" title="' + esc(ss.last_error) + '">异常: ' + esc(ss.last_error.slice(0, 26)) + '</span>') : '<span class="wis-muted">打洞探测中…</span>');
                 var statusLine = [];
                 if (ss.last_beat_at) statusLine.push('心跳 ' + ss.last_beat_at);
                 if (ss.last_dns_sync) statusLine.push('DNS ' + ss.last_dns_sync);
+                if (ss.last_redirect_sync) statusLine.push('CF ' + ss.last_redirect_sync);
                 if (ss.last_webhook) statusLine.push('Hook ' + ss.last_webhook);
                 var trafficLine = (ss.active_conns || 0) + ' 连接 · ↓' + fmtBytes(ss.rx_bytes || 0) + ' / ↑' + fmtBytes(ss.tx_bytes || 0);
                 var syncBadge = sr.router_synced
@@ -9952,7 +9964,14 @@
             '<b>2. 协议与保活原理：</b><b>TCP</b> 适合 VLESS+REALITY / Trojan / Web 反代（内置 <code>SO_KEEPALIVE</code> 长连接保活防运营商 CGNAT 回收端口）；<b>UDP</b> 适合 WireGuard / Hysteria2。',
             '<b>3. 旁路由必须联动主路由放行：</b>添加规则后点击「🔗 联动主路由放行」，将本机源端口（如 <code>15556</code>）在主路由做好 <code>DNAT + 防火墙 Forward 放行</code>，否则外网穿透包会被主路由拦截。',
             '<b>4. Webhook 端口变动通知：</b>支持自定义 URL 推送 JSON，模板可用变量 <code>#{ip}</code>、<code>#{port}</code>、<code>#{addr}</code>、<code>#{name}</code>、<code>#{proto}</code>，可对接通知机器人、Sub-Store 或 Cloudflare Worker 302 跳转。',
-            '<b>5. 导出联动：</b>可在规则上填写「对外域名」（支持选择已有 DDNS 域名），回家入站的「导出回家配置」会自动列出目标端口匹配的 TCP STUN 规则，并使用该域名和当前公网端口；没填对外域名时，会优先匹配解析到当前 STUN 公网 IP 的 DDNS 域名，否则回退为公网 IP。STUN 公网端口变化后，在导出弹窗点「刷新 STUN 地址」重新生成客户端配置。'
+            '<b>5. 导出联动：</b>可在规则上填写「对外域名」（支持选择已有 DDNS 域名），回家入站的「导出回家配置」会自动列出目标端口匹配的 TCP STUN 规则，并使用该域名和当前公网端口；没填对外域名时，会优先匹配解析到当前 STUN 公网 IP 的 DDNS 域名，否则回退为公网 IP。STUN 公网端口变化后，在导出弹窗点「刷新 STUN 地址」重新生成客户端配置。',
+            '<b>6. 固定域名 302 自动跳转（免记端口 · 零中转服务器 · Cloudflare 免费版直接可用）：</b><br>' +
+              '• <b>怎么用：</b>在规则里填写一个固定跳转域名（如 <code>go.example.com</code>，随时可点击该行回显到上方更换）。STUN 每次打洞拿到新端口后，面板会自动为该域名建好小黄云占位 DNS（<code>AAAA 100::</code>），并更新 Cloudflare <b>Dynamic Redirect Rule（302）</b>；你在外面永远只打开 <code>https://go.example.com</code>（无需记任何端口号），Cloudflare 边缘秒回 302 跳去最新的 <code>http://对外域名或公网IP:最新端口</code>，后续全部测速/视频大流量 <b>100% 直连你家不走中转</b>。<br>' +
+              '• <b>获取 Cloudflare API Token（3 步）：</b>登录 <code>dash.cloudflare.com</code> → 右上角头像 → <b>My Profile → API Tokens → Create Token → Create Custom Token（创建自定义令牌）</b>，添加以下 3 条最小权限：<br>' +
+              '&nbsp;&nbsp;1) <code>Zone</code> → <b>Dynamic Redirects</b> → <b>Edit</b>（自动写入/更新 302 重定向规则）<br>' +
+              '&nbsp;&nbsp;2) <code>Zone</code> → <b>DNS</b> → <b>Edit</b>（自动为跳转域名建小黄云代理占位记录）<br>' +
+              '&nbsp;&nbsp;3) <code>Zone</code> → <b>Zone</b> → <b>Read</b>（自动匹配域名所属 Zone）<br>' +
+              '&nbsp;&nbsp;Zone Resources 选你的目标域名 → 创建后粘贴到上方 <b>🔑 CF 302 跳转 Token</b> 保存即可（如果「双栈 DDNS」或「CF Tunnel」已配过含这 3 项权限的 Token，此处留空也会自动复用）。'
           ]) +
           '</div>' +
 
@@ -10409,6 +10428,22 @@
           }
         };
       }
+      var stunCfTokSave = document.getElementById('stun-cf-tok-save');
+      if (stunCfTokSave) {
+        stunCfTokSave.onclick = function () {
+          var v = (document.getElementById('stun-cf-tok') && document.getElementById('stun-cf-tok').value || '').trim();
+          if (!v) { toast('请先输入 Cloudflare API Token', true); return; }
+          st.stun_cf_token = v;
+          saveExtState('CF 302 跳转 Token 已保存');
+        };
+      }
+      var stunCfTokClear = document.getElementById('stun-cf-tok-clear');
+      if (stunCfTokClear) {
+        stunCfTokClear.onclick = function () {
+          st.stun_cf_token = '__CLEAR__';
+          saveExtState('已清空独立 CF 302 Token（将自动复用 DDNS / CF Tunnel Token）');
+        };
+      }
       var stunEditingIdx = -1;
       var stunAdd = document.getElementById('stun-add');
       var stunCancelEdit = document.getElementById('stun-cancel-edit');
@@ -10421,6 +10456,8 @@
         if ((el = document.getElementById('stun-target'))) el.value = '';
         if ((el = document.getElementById('stun-host'))) el.value = '';
         if ((el = document.getElementById('stun-sync-a'))) el.checked = false;
+        if ((el = document.getElementById('stun-redir-host'))) el.value = '';
+        if ((el = document.getElementById('stun-redir-scheme'))) el.value = 'http';
         if ((el = document.getElementById('stun-server'))) el.value = '';
         if ((el = document.getElementById('stun-webhook'))) el.value = '';
         if (stunAdd) stunAdd.textContent = '+ 添加穿透';
@@ -10430,7 +10467,7 @@
       if (stunCancelEdit) stunCancelEdit.onclick = resetSTUNForm;
       root.querySelectorAll('tr[data-stun-row]').forEach(function (tr) {
         tr.onclick = function (ev) {
-          if (ev.target && ev.target.closest('input,button,select,label,[data-stun-cp]')) return;
+          if (ev.target && ev.target.closest('input,button,select,label,a,[data-stun-cp]')) return;
           var idx = Number(tr.getAttribute('data-stun-row'));
           var r0 = stunList[idx];
           if (!r0) return;
@@ -10445,6 +10482,8 @@
           if ((el = document.getElementById('stun-target'))) el.value = r0.target_addr || '';
           if ((el = document.getElementById('stun-host'))) el.value = r0.public_host || '';
           if ((el = document.getElementById('stun-sync-a'))) el.checked = !!r0.sync_dns_a;
+          if ((el = document.getElementById('stun-redir-host'))) el.value = r0.redirect_host || '';
+          if ((el = document.getElementById('stun-redir-scheme'))) el.value = (r0.redirect_scheme || 'http').toLowerCase();
           if ((el = document.getElementById('stun-server'))) el.value = r0.stun_server || '';
           if ((el = document.getElementById('stun-webhook'))) el.value = r0.webhook_url || '';
           if (stunAdd) stunAdd.textContent = '💾 保存修改';
@@ -10457,6 +10496,8 @@
           var tgt = document.getElementById('stun-target').value.trim();
           var host = document.getElementById('stun-host').value.trim();
           var syncA = !!(document.getElementById('stun-sync-a') && document.getElementById('stun-sync-a').checked);
+          var redirHost = (document.getElementById('stun-redir-host') && document.getElementById('stun-redir-host').value || '').trim();
+          var redirScheme = (document.getElementById('stun-redir-scheme') && document.getElementById('stun-redir-scheme').value) || 'http';
           var stunSrv = (document.getElementById('stun-server') && document.getElementById('stun-server').value || '').trim();
           var wh = document.getElementById('stun-webhook').value.trim();
           var proto = document.getElementById('stun-proto').value;
@@ -10473,6 +10514,8 @@
               target_addr: tgt,
               public_host: host,
               sync_dns_a: syncA,
+              redirect_host: redirHost,
+              redirect_scheme: redirScheme,
               stun_server: stunSrv,
               webhook_url: wh,
               router_synced: portOrProtoChanged ? false : !!old.router_synced
@@ -10492,6 +10535,8 @@
             target_addr: tgt,
             public_host: host,
             sync_dns_a: syncA,
+            redirect_host: redirHost,
+            redirect_scheme: redirScheme,
             stun_server: stunSrv,
             keepalive_sec: 25,
             webhook_url: wh

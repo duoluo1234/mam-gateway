@@ -118,6 +118,7 @@ type ExternalAccessState struct {
 	PortForwards       []PortForwardRule       `json:"port_forwards"`
 	STUNTunnels        []STUNTunnelRule        `json:"stun_tunnels"`
 	STUNAutoSyncRouter bool                    `json:"stun_auto_sync_router,omitempty"`
+	STUNCFToken        string                  `json:"stun_cf_token,omitempty"`
 }
 
 func defaultExternalAccessState() ExternalAccessState {
@@ -1123,6 +1124,9 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 				st.Certificates[i].CFToken = "********"
 			}
 		}
+		if st.STUNCFToken != "" {
+			st.STUNCFToken = "********"
+		}
 		type pfStat struct {
 			RxBytes     uint64 `json:"rx_bytes"`
 			TxBytes     uint64 `json:"tx_bytes"`
@@ -1171,6 +1175,13 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		incoming.Certificates = prev.Certificates
+		if strings.TrimSpace(incoming.STUNCFToken) == "__CLEAR__" {
+			incoming.STUNCFToken = ""
+		} else if strings.TrimSpace(incoming.STUNCFToken) == "" || strings.TrimSpace(incoming.STUNCFToken) == "********" {
+			incoming.STUNCFToken = prev.STUNCFToken
+		} else {
+			incoming.STUNCFToken = strings.TrimSpace(incoming.STUNCFToken)
+		}
 		macIPs := collectLiveMACToIPMap()
 		for i := range incoming.PortForwards {
 			if incoming.PortForwards[i].ID == "" {
@@ -1205,6 +1216,18 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			incoming.STUNTunnels[i].PublicHost = stunHost
+			redirHost, rerr := normalizeSTUNPublicHost(incoming.STUNTunnels[i].RedirectHost)
+			if rerr != nil {
+				externalAccessMu.Unlock()
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "302 跳转" + rerr.Error()})
+				return
+			}
+			incoming.STUNTunnels[i].RedirectHost = redirHost
+			if strings.ToLower(strings.TrimSpace(incoming.STUNTunnels[i].RedirectScheme)) == "https" {
+				incoming.STUNTunnels[i].RedirectScheme = "https"
+			} else {
+				incoming.STUNTunnels[i].RedirectScheme = "http"
+			}
 			if srv := strings.TrimSpace(incoming.STUNTunnels[i].STUNServer); srv != "" {
 				if !strings.Contains(srv, ":") {
 					srv += ":3478"

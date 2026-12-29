@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -98,6 +99,8 @@ type STUNTunnelRule struct {
 	TargetAddr       string `json:"target_addr"`                  // e.g. 127.0.0.1:55556 or 192.168.1.10:8006
 	PublicHost       string `json:"public_host,omitempty"`        // Optional export host/domain associated with this tunnel
 	SyncDNSA         bool   `json:"sync_dns_a,omitempty"`         // Optional: auto-update Cloudflare A record to STUN public IP
+	RedirectHost     string `json:"redirect_host,omitempty"`      // Optional: Cloudflare fixed 302 redirect domain (e.g. go.example.com)
+	RedirectScheme   string `json:"redirect_scheme,omitempty"`    // "http" | "https" (default "http")
 	RouterSynced     bool   `json:"router_synced,omitempty"`      // Persisted flag set when synced to main router
 	RouterSyncedAt   string `json:"router_synced_at,omitempty"`   // Timestamp of last router sync
 	RouterSyncedType string `json:"router_synced_type,omitempty"` // e.g. routeros / ikuai / openwrt
@@ -114,9 +117,10 @@ type STUNTunnelStatus struct {
 	PublicAddr   string `json:"public_addr"`
 	LastBeatAt   string `json:"last_beat_at,omitempty"`
 	LastChangeAt string `json:"last_change_at,omitempty"`
-	LastWebhook  string `json:"last_webhook,omitempty"`
-	LastDNSSync  string `json:"last_dns_sync,omitempty"`
-	LastError    string `json:"last_error,omitempty"`
+	LastWebhook      string `json:"last_webhook,omitempty"`
+	LastDNSSync      string `json:"last_dns_sync,omitempty"`
+	LastRedirectSync string `json:"last_redirect_sync,omitempty"`
+	LastError        string `json:"last_error,omitempty"`
 	ActiveConns  int64  `json:"active_conns"`
 	RxBytes      uint64 `json:"rx_bytes"`
 	TxBytes      uint64 `json:"tx_bytes"`
@@ -149,9 +153,10 @@ type stunRunner struct {
 	publicPort   int
 	lastBeatAt   string
 	lastChangeAt string
-	lastWebhook  string
-	lastDNSSync  string
-	lastError    string
+	lastWebhook      string
+	lastDNSSync      string
+	lastRedirectSync string
+	lastError        string
 	activeConns  atomic.Int64
 	rxBytes      atomic.Uint64
 	txBytes      atomic.Uint64
@@ -551,6 +556,155 @@ func syncSTUNCloudflareARecord(host, ip string) error {
 	}, ip)
 }
 
+func upsertSTUNRedirectRules(existing []any, rule STUNTunnelRule, targetURL string) []any {
+	rHost := strings.ToLower(strings.TrimSpace(rule.RedirectHost))
+	tag := "[mam-stun:" + strings.TrimSpace(rule.ID) + "]"
+	expr := fmt.Sprintf(`(http.host eq "%s")`, rHost)
+	desc := fmt.Sprintf("%s %s -> %s", tag, strings.TrimSpace(rule.Name), targetURL)
+	newRule := map[string]any{
+		"action":      "redirect",
+		"expression":  expr,
+		"description": desc,
+		"enabled":     true,
+		"action_parameters": map[string]any{
+			"from_value": map[string]any{
+				"status_code": 302,
+				"target_url": map[string]any{
+					"value": targetURL,
+				},
+				"preserve_query_string": true,
+			},
+		},
+	}
+	out := make([]any, 0, len(existing)+1)
+	replaced := false
+	for _, item := range existing {
+		m, ok := item.(map[string]any)
+		if !ok {
+			out = append(out, item)
+			continue
+		}
+		d, _ := m["description"].(string)
+		e, _ := m["expression"].(string)
+		if (rule.ID != "" && strings.Contains(d, tag)) || strings.EqualFold(strings.TrimSpace(e), expr) {
+			if !replaced {
+				out = append(out, newRule)
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, item)
+	}
+	if !replaced {
+		out = append(out, newRule)
+	}
+	return out
+}
+
+func resolveSTUNCFRedirectCreds(redirectHost string) (token, zoneID string) {
+	st := loadExternalAccessState()
+	ddnsTok, ddnsZone := findCloudflareCredsForHost(redirectHost, st.DDNS)
+	if tok := strings.TrimSpace(st.STUNCFToken); tok != "" {
+		return tok, ddnsZone
+	}
+	if ddnsTok != "" {
+		return ddnsTok, ddnsZone
+	}
+	cfCfg := loadCFTunnelConfig()
+	if tok := strings.TrimSpace(cfCfg.APIToken); tok != "" {
+		return tok, ""
+	}
+	return "", ""
+}
+
+func ensureCFProxiedPlaceholderDNS(apiToken, zoneID, host string) error {
+	raw, err := cfTunnelAPIRequest(apiToken, http.MethodGet, fmt.Sprintf("/zones/%s/dns_records?name=%s", zoneID, url.QueryEscape(host)), nil)
+	if err != nil {
+		return err
+	}
+	var lr struct {
+		Result []struct {
+			ID      string `json:"id"`
+			Type    string `json:"type"`
+			Proxied bool   `json:"proxied"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &lr) == nil && len(lr.Result) > 0 {
+		for _, rec := range lr.Result {
+			if rec.Proxied {
+				return nil
+			}
+		}
+		return fmt.Errorf("域名 %s 的 DNS 记录未开启小黄云代理，请在 Cloudflare 开启代理（Proxied）以使 302 跳转生效", host)
+	}
+	// Create Cloudflare recommended proxied AAAA 100:: placeholder record so edge handles HTTPS & 302 redirect
+	_, cerr := cfTunnelAPIRequest(apiToken, http.MethodPost, fmt.Sprintf("/zones/%s/dns_records", zoneID), map[string]any{
+		"type":    "AAAA",
+		"name":    host,
+		"content": "100::",
+		"ttl":     1,
+		"proxied": true,
+		"comment": "m@m STUN 302 固定跳转占位记录（保持小黄云开启）",
+	})
+	return cerr
+}
+
+func syncSTUNCloudflareRedirect(rule STUNTunnelRule, ip string, port int) error {
+	rHost := strings.ToLower(strings.TrimSpace(rule.RedirectHost))
+	if rHost == "" || port <= 0 {
+		return fmt.Errorf("跳转域名或公网端口无效")
+	}
+	tok, zoneID := resolveSTUNCFRedirectCreds(rHost)
+	if tok == "" {
+		return fmt.Errorf("未配置 Cloudflare API Token（请在 STUN 上方填写 CF 302 Token，或在双栈 DDNS/CF Tunnel 配置）")
+	}
+	if zoneID == "" {
+		zid, zerr := cfFindZoneForHostname(tok, rHost)
+		if zerr != nil {
+			return zerr
+		}
+		zoneID = zid
+	}
+	if derr := ensureCFProxiedPlaceholderDNS(tok, zoneID, rHost); derr != nil {
+		appendSTUNLog(rule.Name, "CF 302 DNS 检查提示："+derr.Error())
+	}
+
+	scheme := strings.ToLower(strings.TrimSpace(rule.RedirectScheme))
+	if scheme != "https" {
+		scheme = "http"
+	}
+	targetHost := strings.TrimSpace(rule.PublicHost)
+	if targetHost == "" {
+		targetHost = ip
+	}
+	targetURL := fmt.Sprintf("%s://%s:%d", scheme, targetHost, port)
+
+	ep := fmt.Sprintf("/zones/%s/rulesets/phases/http_request_dynamic_redirect/entrypoint", zoneID)
+	var existingRules []any
+	if raw, err := cfTunnelAPIRequest(tok, http.MethodGet, ep, nil); err == nil {
+		var rs struct {
+			Result struct {
+				Rules []any `json:"rules"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(raw, &rs) == nil {
+			existingRules = rs.Result.Rules
+		}
+	}
+	merged := upsertSTUNRedirectRules(existingRules, rule, targetURL)
+	payload := map[string]any{
+		"name":        "default",
+		"kind":        "zone",
+		"phase":       "http_request_dynamic_redirect",
+		"description": "m@m Gateway managed STUN 302 redirects",
+		"rules":       merged,
+	}
+	if _, uerr := cfTunnelAPIRequest(tok, http.MethodPut, ep, payload); uerr != nil {
+		return uerr
+	}
+	return nil
+}
+
 func markSTUNTunnelsRouterSynced(routerType string) {
 	st := loadExternalAccessState()
 	changed := false
@@ -656,6 +810,29 @@ func (rn *stunRunner) updateMapping(ip string, port int, viaServer string) {
 			rn.mu.Unlock()
 		}()
 	}
+
+	if changed && strings.TrimSpace(rule.RedirectHost) != "" {
+		go func() {
+			err := syncSTUNCloudflareRedirect(rule, ip, port)
+			rn.mu.Lock()
+			if err != nil {
+				rn.lastRedirectSync = "失败: " + err.Error()
+				appendSTUNLog(rule.Name, fmt.Sprintf("CF 302 跳转更新失败 (%s): %v", rule.RedirectHost, err))
+			} else {
+				rn.lastRedirectSync = "302已同步 (" + time.Now().Format("15:04:05") + ")"
+				targetHost := strings.TrimSpace(rule.PublicHost)
+				if targetHost == "" {
+					targetHost = ip
+				}
+				scheme := strings.ToLower(strings.TrimSpace(rule.RedirectScheme))
+				if scheme != "https" {
+					scheme = "http"
+				}
+				appendSTUNLog(rule.Name, fmt.Sprintf("CF 302 跳转已更新：https://%s → %s://%s:%d", rule.RedirectHost, scheme, targetHost, port))
+			}
+			rn.mu.Unlock()
+		}()
+	}
 }
 
 func (rn *stunRunner) setError(msg string) {
@@ -683,9 +860,10 @@ func (rn *stunRunner) snapshot() STUNTunnelStatus {
 		PublicAddr:   addr,
 		LastBeatAt:   rn.lastBeatAt,
 		LastChangeAt: rn.lastChangeAt,
-		LastWebhook:  rn.lastWebhook,
-		LastDNSSync:  rn.lastDNSSync,
-		LastError:    rn.lastError,
+		LastWebhook:      rn.lastWebhook,
+		LastDNSSync:      rn.lastDNSSync,
+		LastRedirectSync: rn.lastRedirectSync,
+		LastError:        rn.lastError,
 		ActiveConns:  rn.activeConns.Load(),
 		RxBytes:      rn.rxBytes.Load(),
 		TxBytes:      rn.txBytes.Load(),
@@ -1042,8 +1220,8 @@ func (rn *stunRunner) serveUDP(ctx context.Context, pc net.PacketConn, customSrv
 }
 
 func stunRuleSig(r STUNTunnelRule) string {
-	return fmt.Sprintf("%s|%d|%s|%s|%d|%s|%s",
-		strings.ToLower(r.Protocol), r.ListenPort, r.TargetAddr, r.STUNServer, r.KeepAliveSec, r.WebhookURL, r.WebhookBody)
+	return fmt.Sprintf("%s|%d|%s|%s|%d|%s|%s|%s|%s|%s|%t",
+		strings.ToLower(r.Protocol), r.ListenPort, r.TargetAddr, r.STUNServer, r.KeepAliveSec, r.WebhookURL, r.WebhookBody, r.PublicHost, r.RedirectHost, r.RedirectScheme, r.SyncDNSA)
 }
 
 func reconcileSTUNRunners() {

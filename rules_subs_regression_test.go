@@ -150,3 +150,40 @@ func TestFindCloudflareCredsForHost(t *testing.T) {
 		t.Fatalf("expected fallback tok-demo with empty zoneID, got %q/%q", tok2, zid2)
 	}
 }
+
+func TestUpsertSTUNRedirectRulesPreservesUserRules(t *testing.T) {
+	existing := []any{
+		map[string]any{
+			"action":      "redirect",
+			"expression":  `(http.host eq "blog.example.com")`,
+			"description": "user custom redirect",
+			"enabled":     true,
+		},
+		map[string]any{
+			"action":      "redirect",
+			"expression":  `(http.host eq "go.example.com")`,
+			"description": "[mam-stun:stun-1] speed -> http://stun.example.com:9999",
+			"enabled":     true,
+		},
+	}
+	rule := STUNTunnelRule{
+		ID:           "stun-1",
+		Name:         "speed",
+		RedirectHost: "go.example.com",
+	}
+	merged := upsertSTUNRedirectRules(existing, rule, "http://stun.example.com:8888")
+	if len(merged) != 2 {
+		t.Fatalf("expected 2 rules after in-place update, got %d", len(merged))
+	}
+	r0 := merged[0].(map[string]any)
+	if r0["description"] != "user custom redirect" {
+		t.Fatalf("user rule should be preserved untouched, got %v", r0)
+	}
+	r1 := merged[1].(map[string]any)
+	ap := r1["action_parameters"].(map[string]any)
+	fv := ap["from_value"].(map[string]any)
+	tu := fv["target_url"].(map[string]any)
+	if tu["value"] != "http://stun.example.com:8888" {
+		t.Fatalf("expected updated target url http://stun.example.com:8888, got %v", tu["value"])
+	}
+}
