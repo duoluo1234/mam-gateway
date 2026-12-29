@@ -197,33 +197,41 @@ prompt_tty() {
   echo "${ans:-$default}"
 }
 
+DEFER_MOVE_DNSMASQ=0
+
+apply_deferred_dnsmasq_migration() {
+  if [[ "${DEFER_MOVE_DNSMASQ:-0}" == "1" ]]; then
+    echo "🔄 正在将 OpenWrt dnsmasq 端口迁移至 5353 以释放 :53 给 MosDNS..."
+    uci set dhcp.@dnsmasq[0].port='5353'
+    uci commit dhcp
+    /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+    echo "   ✅ OpenWrt dnsmasq 已切换至 :5353，:53 已释放。"
+  fi
+}
+
 configure_ports_and_dnsmasq() {
-  local dnsmasq_moved=0
   local has_tty=0
   [[ "$NONINTERACTIVE" != "1" && -r /dev/tty ]] && has_tty=1
 
-  # 1. 检测 OpenWrt dnsmasq 占用 :53 端口
+  # 1. 检测 OpenWrt dnsmasq 占用 :53 端口（此处仅记录选项，延后至下载构建完成、启动前再切换，避免安装中途断 DNS）
   if [[ -f /etc/openwrt_release ]] && command -v uci >/dev/null 2>&1 && [[ -x /etc/init.d/dnsmasq ]]; then
     local dm_port
     dm_port="$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null || true)"
     if [[ -z "$dm_port" || "$dm_port" == "53" ]]; then
       echo ""
       echo "⚠️ 检测到 OpenWrt 自带 dnsmasq 当前占用 :53 端口（与 MosDNS 默认端口冲突）。"
-      local move_ans="y"
+      local move_ans="N"
       if [[ "$has_tty" == "1" ]]; then
-        move_ans="$(prompt_tty "   是否自动将 OpenWrt dnsmasq 端口改至 5353 以释放 :53 给 MosDNS？[Y/n]: " "Y")"
+        move_ans="$(prompt_tty "   是否安装完成后自动将 OpenWrt dnsmasq 改至 5353 以释放 :53 给 MosDNS？[y/N]（默认 N，回车跳过）: " "N")"
       fi
       case "$move_ans" in
-        [nN]|[nN][oO])
-          echo "   -> 已保留 OpenWrt dnsmasq 在 :53（将推荐 MosDNS 使用 :5353）。"
-          [[ "${MOSDNS_PORT_EXPLICIT:-0}" != "1" ]] && MOSDNS_PORT="5353"
+        [yY]|[yY][eE][sS])
+          DEFER_MOVE_DNSMASQ=1
+          echo "   ✅ 已记录：将在下载与镜像构建完成后再切换 dnsmasq 至 :5353（避免安装中途断网）。"
           ;;
         *)
-          uci set dhcp.@dnsmasq[0].port='5353'
-          uci commit dhcp
-          /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
-          dnsmasq_moved=1
-          echo "   ✅ 已将 OpenWrt dnsmasq 端口改至 5353 并重启，:53 已释放给 MosDNS。"
+          echo "   -> 已保留 OpenWrt dnsmasq 在 :53（MosDNS 默认推荐端口将调整为 :5353）。"
+          [[ "${MOSDNS_PORT_EXPLICIT:-0}" != "1" ]] && MOSDNS_PORT="5353"
           ;;
       esac
     fi
@@ -243,7 +251,7 @@ configure_ports_and_dnsmasq() {
     MAM_PORT="$(prompt_tty "   1) Web 控制台端口 [默认 ${MAM_PORT}]${web_hint}: " "${MAM_PORT}")"
     MOSDNS_PORT="$(prompt_tty "   2) MosDNS DNS 监听端口 [默认 ${MOSDNS_PORT}]: " "${MOSDNS_PORT}")"
     local adv_ans
-    adv_ans="$(prompt_tty "   3) 是否自定义内部端口（MosDNS API:${MOSDNS_API_PORT} / Mihomo API:${MIHOMO_API_PORT} / 代理混合口:${MIHOMO_MIXED_PORT}）？[y/N]: " "N")"
+    adv_ans="$(prompt_tty "   3) 是否自定义内部端口（MosDNS API:${MOSDNS_API_PORT} / Mihomo API:${MIHOMO_API_PORT} / 代理混合口:${MIHOMO_MIXED_PORT}）？[y/N]（默认 N，回车跳过）: " "N")"
     case "$adv_ans" in
       [yY]|[yY][eE][sS])
         MOSDNS_API_PORT="$(prompt_tty "      - MosDNS API 端口 [默认 ${MOSDNS_API_PORT}]: " "${MOSDNS_API_PORT}")"
@@ -324,6 +332,7 @@ if [[ "$MODE" == "docker" ]]; then
   docker build --build-arg "TARGETARCH=${ARCH}" -f "${DOCKER_DIR}/docker/Dockerfile" -t mam-gateway:latest "${DOCKER_DIR}"
 
   echo "[Docker 4/4] 启动 Docker Compose 服务 (Web :${MAM_PORT} / DNS :${MOSDNS_PORT})..."
+  apply_deferred_dnsmasq_migration
   COMPOSE_FILE="${DOCKER_DIR}/docker-compose.yml"
   cp -f "${DOCKER_DIR}/docker/docker-compose.yml" "$COMPOSE_FILE"
   sed -i "s/MAM_PORT=80/MAM_PORT=${MAM_PORT}/g" "$COMPOSE_FILE"
@@ -702,6 +711,7 @@ WantedBy=multi-user.target
 UNIT
 
 echo "[7/7] 启动服务并探活验收..."
+apply_deferred_dnsmasq_migration
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   systemctl daemon-reload
   systemctl enable --now mosdns.service mam-ecmp.service mam-panel.service
