@@ -694,8 +694,6 @@ func syncSTUNCloudflareRedirect(rule STUNTunnelRule, ip string, port int) error 
 	merged := upsertSTUNRedirectRules(existingRules, rule, targetURL)
 	payload := map[string]any{
 		"name":        "default",
-		"kind":        "zone",
-		"phase":       "http_request_dynamic_redirect",
 		"description": "m@m Gateway managed STUN 302 redirects",
 		"rules":       merged,
 	}
