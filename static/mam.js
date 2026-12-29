@@ -3576,7 +3576,7 @@
                 '<div class="wis-row">' +
                   '<button type="button" class="wis-btn sm" data-sm="' + esc(name) + '" data-smv="' + (isM ? '0' : '1') + '">' + (isM ? '取消挂载' : '挂载地区组') + '</button>' +
                   '<button type="button" class="wis-btn sm pri" data-sr="' + esc(name) + '">刷新</button>' +
-                  '<button type="button" class="wis-btn sm danger" data-sd="' + esc(name) + '" ' + (subNames.length <= 1 ? 'disabled' : '') + '>删除</button>' +
+                  '<button type="button" class="wis-btn sm danger" data-sd="' + esc(name) + '">删除</button>' +
                 '</div>' +
               '</div>' +
               '<div class="wis-row"><input class="wis-inp" data-su="' + esc(name) + '" value="' + esc(urls[name] || '') + '" /><button type="button" class="wis-btn sm" data-ss="' + esc(name) + '">保存地址</button></div>' +
