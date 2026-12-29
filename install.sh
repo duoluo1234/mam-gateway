@@ -202,10 +202,17 @@ DNSMASQ_CHANGED=0
 
 apply_deferred_dnsmasq_migration() {
   if [[ "${DEFER_MOVE_DNSMASQ:-0}" == "1" ]]; then
+    local lan_ip
+    lan_ip="$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 || true)"
     echo "--------------------------------------------------------------"
     echo "  🔄 [系统变更] OpenWrt dnsmasq 端口迁移: :53 -> :5353"
-    echo "     执行: uci set dhcp.@dnsmasq[0].port='5353' && uci commit dhcp && /etc/init.d/dnsmasq restart"
+    echo "     执行: uci set dhcp.@dnsmasq[0].port='5353'"
     uci set dhcp.@dnsmasq[0].port='5353'
+    if [[ -n "$lan_ip" ]]; then
+      echo "     执行: uci add_list dhcp.lan.dhcp_option='6,${lan_ip}'（确保 DHCP 仍下发本机 MosDNS 为客户端 DNS）"
+      uci -q del_list dhcp.lan.dhcp_option="6,${lan_ip}" 2>/dev/null || true
+      uci add_list dhcp.lan.dhcp_option="6,${lan_ip}"
+    fi
     uci commit dhcp
     /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
     DNSMASQ_CHANGED=1

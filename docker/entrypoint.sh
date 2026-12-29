@@ -8,7 +8,7 @@ export MOSDNS_API_PORT="${MOSDNS_API_PORT:-9099}"
 export MIHOMO_API_PORT="${MIHOMO_API_PORT:-9090}"
 export MIHOMO_MIXED_PORT="${MIHOMO_MIXED_PORT:-7890}"
 
-mkdir -p /run/mam /var/log/mam /var/lib/mam /etc/mam /etc/mosdns/rules /etc/mihomo /etc/sing-box /etc/wireguard
+mkdir -p /run/mam /var/log/mam /var/lib/mam /etc/mam /etc/mosdns/rules /etc/mihomo/rules /etc/sing-box /etc/wireguard
 
 for f in direct_domains.txt proxy_domains.txt realip_domains.txt block_domains.txt pcdn_domains.txt hosts.txt; do
   [[ -f "/etc/mosdns/rules/$f" ]] || touch "/etc/mosdns/rules/$f"
