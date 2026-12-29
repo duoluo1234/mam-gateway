@@ -1,0 +1,136 @@
+package main
+
+import (
+	"net"
+	"strings"
+	"testing"
+)
+
+func TestDeleteLastProviderPrunesEmptyAutoGroupsAndNoDuplicateProxies(t *testing.T) {
+	cfg := `mixed-port: 7890
+proxy-providers:
+  sub1:
+    type: http
+    url: "https://example.com/sub.yaml"
+    path: ./providers/sub1.yaml
+    interval: 3600
+proxy-groups:
+  - name: "🚀 默认代理"
+    type: select
+    proxies: ["🇯🇵 日本节点", "🇳🇱 荷兰节点", "DIRECT"]
+    use: [sub1]
+  - name: "🇯🇵 日本节点"
+    type: select
+    use: [sub1]
+    filter: "(?i)JP|日本"
+  - name: "🇳🇱 荷兰节点"
+    type: select
+    use: [sub1]
+    filter: "(?i)NL|荷兰"
+  - name: "🐟 漏网之鱼"
+    type: select
+    proxies: ["🚀 默认代理", "🇯🇵 日本节点", "🇳🇱 荷兰节点", "DIRECT"]
+    use: [sub1]
+rule-providers: {}
+rules:
+  - MATCH,🐟 漏网之鱼
+`
+	out, err := deleteProviderFromConfig(cfg, "sub1")
+	if err != nil {
+		t.Fatalf("deleteProviderFromConfig failed: %v", err)
+	}
+	if !strings.Contains(out, "proxy-providers: {}") {
+		t.Fatalf("expected empty proxy-providers: {}, got:\n%s", out)
+	}
+	if strings.Contains(out, "🇯🇵 日本节点") || strings.Contains(out, "🇳🇱 荷兰节点") {
+		t.Fatalf("expected empty auto-region groups and dangling refs to be pruned, got:\n%s", out)
+	}
+	// Ensure no group has duplicate `proxies:` keys
+	for _, grp := range strings.Split(out, "  - name:")[1:] {
+		if strings.Count(grp, "proxies:") > 1 {
+			t.Fatalf("duplicate proxies key found in group:\n%s", grp)
+		}
+	}
+}
+
+func TestAddAutoRegionGroupsGlobalWithoutDirect(t *testing.T) {
+	cfg := `mixed-port: 7890
+proxy-providers:
+  sub1:
+    type: http
+    url: "https://example.com/sub.yaml"
+    path: ./providers/sub1.yaml
+    interval: 3600
+proxy-groups:
+  - name: "🚀 默认代理"
+    type: select
+    use: [sub1]
+    proxies:
+      - DIRECT
+  - name: "🐟 漏网之鱼"
+    type: select
+    proxies:
+      - "🚀 默认代理"
+      - DIRECT
+rule-providers: {}
+rules:
+  - MATCH,🐟 漏网之鱼
+`
+	nodes := []string{"NL-Amsterdam-01", "🇳🇴 挪威-Oslo", "AT-维也纳-eos", "HK-专线"}
+	out, added, err := addAutoRegionGroupsToConfig(cfg, nodes)
+	if err != nil {
+		t.Fatalf("addAutoRegionGroupsToConfig failed: %v", err)
+	}
+	want := []string{"🇭🇰 香港节点", "🇳🇱 荷兰节点", "🇳🇴 挪威节点", "🇦🇹 奥地利节点"}
+	if len(added) != len(want) {
+		t.Fatalf("added=%v, want=%v", added, want)
+	}
+	for _, name := range want {
+		if !strings.Contains(out, `name: "`+name+`"`) {
+			t.Fatalf("missing region group %s in output:\n%s", name, out)
+		}
+	}
+	// Ensure auto-generated region groups do NOT contain DIRECT
+	for _, name := range want {
+		idx := strings.Index(out, `name: "`+name+`"`)
+		seg := out[idx:]
+		if next := strings.Index(seg[1:], "  - name:"); next > 0 {
+			seg = seg[:next+1]
+		}
+		if strings.Contains(seg, "DIRECT") {
+			t.Fatalf("region group %s should not contain DIRECT:\n%s", name, seg)
+		}
+	}
+	// Idempotency: running again should add 0 groups
+	_, added2, err := addAutoRegionGroupsToConfig(out, nodes)
+	if err != nil || len(added2) != 0 {
+		t.Fatalf("expected 0 added on second run, got added=%v err=%v", added2, err)
+	}
+}
+
+func TestIsFakeIPv4AndDefaultFivePlusFiveUpstreams(t *testing.T) {
+	if !isFakeIPv4(net.ParseIP("198.18.0.39")) || !isFakeIPv4(net.ParseIP("198.19.255.1")) {
+		t.Fatalf("expected 198.18.0.0/15 to be detected as Fake-IP")
+	}
+	if isFakeIPv4(net.ParseIP("104.168.229.59")) || isFakeIPv4(net.ParseIP("198.20.0.1")) {
+		t.Fatalf("unexpected Fake-IP match on public IP")
+	}
+
+	cfg := defaultMosDNSConfig()
+	if len(cfg.CNUpstreams) != 5 || len(cfg.ForeignUpstreams) != 5 {
+		t.Fatalf("expected 5+5 default DNS upstreams, got CN=%d Foreign=%d", len(cfg.CNUpstreams), len(cfg.ForeignUpstreams))
+	}
+	countEnabled := func(list []MosDNSUpstream) int {
+		n := 0
+		for _, u := range list {
+			if u.Enabled {
+				n++
+			}
+		}
+		return n
+	}
+	if countEnabled(cfg.CNUpstreams) != 2 || countEnabled(cfg.ForeignUpstreams) != 2 {
+		t.Fatalf("expected 2 enabled per side (3 disabled), got CN=%d Foreign=%d",
+			countEnabled(cfg.CNUpstreams), countEnabled(cfg.ForeignUpstreams))
+	}
+}

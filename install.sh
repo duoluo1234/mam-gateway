@@ -215,10 +215,69 @@ apply_deferred_dnsmasq_migration() {
     fi
     uci commit dhcp
     /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+    # 防止容器停机/重建时 OpenWrt 宿主机自身断 DNS（保留 127.0.0.1 首位，追加 223.5.5.5 兜底）
+    if [[ -f /etc/resolv.conf ]] && ! grep -q '^nameserver[[:space:]]\+223\.5\.5\.5' /etc/resolv.conf 2>/dev/null; then
+      printf '\nnameserver 223.5.5.5\n' >> /etc/resolv.conf
+      echo "     执行: /etc/resolv.conf 追加备选 nameserver 223.5.5.5（防止容器停机时宿主机断 DNS）"
+    fi
     DNSMASQ_CHANGED=1
     echo "     ✅ 已完成迁移，:53 已释放给 MosDNS（还原命令: uci delete dhcp.@dnsmasq[0].port && uci commit dhcp && /etc/init.d/dnsmasq restart）"
     echo "--------------------------------------------------------------"
   fi
+}
+
+apply_openwrt_host_tuning() {
+  [[ -f /etc/openwrt_release ]] || return 0
+  echo "🔧 [OpenWrt 底层优化] 配置宿主机内核网络参数与防火墙 utun/IPv6 PMTU 规则..."
+  mkdir -p /etc/sysctl.d
+  local cc_line=""
+  if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+    cc_line="net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr"
+  fi
+  cat > /etc/sysctl.d/99-mam-gateway.conf <<SYSCTL
+# m@m Gateway OpenWrt host tuning (BBR / Socket Buffer / IPv6 RA & PMTU)
+net.ipv4.ip_forward = 1
+net.ipv6.conf.all.forwarding = 1
+net.ipv6.conf.all.accept_ra = 2
+net.ipv6.conf.default.accept_ra = 2
+net.ipv4.tcp_mtu_probing = 1
+net.core.rmem_max = 33554432
+net.core.wmem_max = 33554432
+net.core.rmem_default = 1048576
+net.core.wmem_default = 1048576
+net.ipv4.tcp_rmem = 4096 1048576 33554432
+net.ipv4.tcp_wmem = 4096 1048576 33554432
+${cc_line}
+SYSCTL
+  sysctl -p /etc/sysctl.d/99-mam-gateway.conf >/dev/null 2>&1 || true
+  local wan_if
+  wan_if="$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')"
+  [[ -n "${wan_if:-}" ]] && sysctl -w "net.ipv6.conf.${wan_if}.accept_ra=2" >/dev/null 2>&1 || true
+
+  # 持久化 utun 转发与 IPv4/IPv6 TCPMSS PMTU Clamping + ICMPv6 Packet-Too-Big 放行到 /etc/firewall.user
+  if [[ -f /etc/firewall.user ]] && ! grep -q '# m@m-gateway utun & PMTU' /etc/firewall.user 2>/dev/null; then
+    cat >> /etc/firewall.user <<'FWUSER'
+
+# m@m-gateway utun & PMTU
+iptables -C FORWARD -o utun -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -o utun -j ACCEPT
+iptables -C FORWARD -i utun -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -i utun -j ACCEPT
+ip6tables -C FORWARD -o utun -j ACCEPT 2>/dev/null || ip6tables -I FORWARD 1 -o utun -j ACCEPT
+ip6tables -C FORWARD -i utun -j ACCEPT 2>/dev/null || ip6tables -I FORWARD 1 -i utun -j ACCEPT
+iptables -t mangle -C FORWARD -o utun -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || \
+  iptables -t mangle -A FORWARD -o utun -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+iptables -t mangle -C FORWARD -i utun -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || \
+  iptables -t mangle -A FORWARD -i utun -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+ip6tables -t mangle -C FORWARD -o utun -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || \
+  ip6tables -t mangle -A FORWARD -o utun -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+ip6tables -t mangle -C FORWARD -i utun -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || \
+  ip6tables -t mangle -A FORWARD -i utun -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+ip6tables -C FORWARD -p icmpv6 --icmpv6-type packet-too-big -j ACCEPT 2>/dev/null || \
+  ip6tables -I FORWARD 1 -p icmpv6 --icmpv6-type packet-too-big -j ACCEPT
+FWUSER
+  fi
+  sh /etc/firewall.user >/dev/null 2>&1 || true
+  echo "   ✅ 已应用 BBR/fq/32MB 缓冲、IPv6 accept_ra=2 / tcp_mtu_probing=1 与 utun PMTU 防火墙持久化"
 }
 
 configure_ports_and_dnsmasq() {
@@ -354,6 +413,7 @@ if [[ "$MODE" == "docker" ]]; then
 
   echo "[Docker 4/4] 启动 Docker Compose 服务 (Web :${MAM_PORT} / DNS :${MOSDNS_PORT})..."
   apply_deferred_dnsmasq_migration
+  apply_openwrt_host_tuning
   COMPOSE_FILE="${DOCKER_DIR}/docker-compose.yml"
   cp -f "${DOCKER_DIR}/docker/docker-compose.yml" "$COMPOSE_FILE"
   sed -i "s/MAM_PORT=80/MAM_PORT=${MAM_PORT}/g" "$COMPOSE_FILE"
