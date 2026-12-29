@@ -169,17 +169,19 @@ if [[ ! -c /dev/net/tun ]]; then
   fi
 fi
 
-# 检测本机 TCP/UDP 端口是否已被占用（兼容 BusyBox netstat/grep）
+# 检测本机 TCP/UDP 端口是否已被占用（兼容 BusyBox 且避免 pipefail 下 grep -q 触发 SIGPIPE）
 port_in_use() {
-  local p="$1"
+  local p="$1" out=""
   if command -v ss >/dev/null 2>&1; then
-    ss -tuln 2>/dev/null | grep -qE "[:.]${p}([ \t]|$)" && return 0
+    out="$(ss -tuln 2>/dev/null || true)"
+    printf '%s\n' "$out" | grep -E "[:.]${p}( |$)" >/dev/null 2>&1 && return 0
   elif command -v netstat >/dev/null 2>&1; then
-    netstat -tuln 2>/dev/null | grep -qE "[:.]${p}([ \t]|$)" && return 0
+    out="$(netstat -tuln 2>/dev/null || true)"
+    printf '%s\n' "$out" | grep -E "[:.]${p}( |$)" >/dev/null 2>&1 && return 0
   else
     local hex
     hex="$(printf '%04X' "$p")"
-    grep -qiE "^[ \t]*[0-9]+:[ \t]+[0-9A-F]+:${hex}[ \t]+" /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 2>/dev/null && return 0
+    grep -iE "^[ ]*[0-9]+:[ ]+[0-9A-F]+:${hex}[ ]+" /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 >/dev/null 2>&1 && return 0
   fi
   return 1
 }
