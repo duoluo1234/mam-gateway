@@ -785,10 +785,50 @@ func deleteProviderFromConfig(cfgText, name string) (string, error) {
 	}
 	res = updateRegionUseList(res, name, false, fallback)
 	if len(urls) <= 1 {
-		// 若某地区组在删光订阅后 use: [] 且无 proxies: 行，则补齐 proxies: [DIRECT] 防止 Mihomo 校验报错
+		// 删光所有订阅时，自动清理变成空壳的非核心地区组（use: []），避免残留“当前：国内直连”的空壳组
+		res, _ = pruneEmptyAutoGroups(res)
+		res = syncCoreSelectorGroups(res)
 		res = ensureNonEmptyGroups(res)
 	}
 	return res, nil
+}
+
+func pruneEmptyAutoGroups(cfgText string) (string, []string) {
+	lines := strings.Split(cfgText, "\n")
+	var out []string
+	var removed []string
+	reName := regexp.MustCompile(`^\s+-\s+name:\s*"?([^"]+)"?\s*$`)
+	i := 0
+	for i < len(lines) {
+		if strings.HasPrefix(lines[i], "  - name:") {
+			start := i
+			i++
+			for i < len(lines) && !strings.HasPrefix(lines[i], "  - name:") && (strings.HasPrefix(lines[i], " ") || strings.TrimSpace(lines[i]) == "") {
+				i++
+			}
+			blk := lines[start:i]
+			gName := ""
+			if m := reName.FindStringSubmatch(blk[0]); len(m) == 2 {
+				gName = strings.TrimSpace(m[1])
+			}
+			hasEmptyUse := false
+			for _, ln := range blk {
+				if strings.TrimSpace(ln) == "use: []" {
+					hasEmptyUse = true
+					break
+				}
+			}
+			if gName != "" && !protectedGroups[gName] && hasEmptyUse {
+				removed = append(removed, gName)
+				continue
+			}
+			out = append(out, blk...)
+			continue
+		}
+		out = append(out, lines[i])
+		i++
+	}
+	return strings.Join(out, "\n"), removed
 }
 
 func ensureNonEmptyGroups(cfgText string) string {
@@ -925,6 +965,24 @@ func handleProviderDelete(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
+	}
+	// 若删光订阅顺带清理了空壳地区组，将指向已删组的规则自动回退到 🚀 默认代理
+	if len(extractProviderURLs(updated)) == 0 {
+		st := loadRulesState()
+		reassigned := false
+		for i := range st.Items {
+			t := st.Items[i].Target
+			if t != "" && t != "DIRECT" && t != "REJECT" && !protectedGroups[t] && !strings.Contains(updated, fmt.Sprintf(`name: %q`, t)) {
+				st.Items[i].Target = "🚀 默认代理"
+				reassigned = true
+			}
+		}
+		if reassigned {
+			if updated2, err := replaceRulesSectionInConfig(updated, st); err == nil {
+				updated = updated2
+			}
+			_ = saveRulesStateFile(st)
+		}
 	}
 	if err := applyConfigWithRollback(updated); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
