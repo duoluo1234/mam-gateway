@@ -411,6 +411,29 @@ if [[ "$MODE" == "docker" ]]; then
   fi
 
   echo "[Docker 3/4] 构建本地镜像 mam-gateway:latest..."
+  if ! docker image inspect alpine:3.21 >/dev/null 2>&1; then
+    echo "  -> 拉取基础镜像 alpine:3.21..."
+    if ! docker pull alpine:3.21 >/dev/null 2>&1; then
+      echo "  ⚠️ Docker Hub 直连受限，自动尝试国内镜像源拉取 alpine:3.21..."
+      ALPINE_OK=0
+      for mirror in \
+        "docker.m.daocloud.io/library/alpine:3.21" \
+        "docker.1ms.run/library/alpine:3.21" \
+        "swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/alpine:3.21"; do
+        if docker pull "$mirror" >/dev/null 2>&1; then
+          docker tag "$mirror" alpine:3.21
+          docker rmi "$mirror" >/dev/null 2>&1 || true
+          echo "  ✅ 已通过镜像源 (${mirror%%/*}) 拉取 alpine:3.21"
+          ALPINE_OK=1
+          break
+        fi
+      done
+      if [[ "$ALPINE_OK" != "1" ]]; then
+        echo "❌ 拉取 alpine:3.21 失败，请为 Docker 配置镜像加速器或代理后重试。" >&2
+        exit 1
+      fi
+    fi
+  fi
   docker build --build-arg "TARGETARCH=${ARCH}" -f "${DOCKER_DIR}/docker/Dockerfile" -t mam-gateway:latest "${DOCKER_DIR}"
 
   echo "[Docker 4/4] 启动 Docker Compose 服务 (Web :${MAM_PORT} / DNS :${MOSDNS_PORT})..."
