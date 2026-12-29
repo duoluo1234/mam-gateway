@@ -10001,16 +10001,23 @@
             (cfRoutes.length ? (
               '<div style="overflow-x:auto;margin-bottom:10px;' + (!cfTun.connected ? 'opacity:.62' : '') + '"><table class="wis-tbl" style="width:100%">' +
                 '<thead><tr><th>已发布公网域名</th><th>映射内网目标服务</th><th>隧道状态</th><th style="text-align:right">快捷操作</th></tr></thead>' +
-                '<tbody>' + cfRoutes.map(function (rt) {
+                '<tbody>' + cfRoutes.map(function (rt, ri) {
                   var fullUrl = 'https://' + rt.hostname;
                   var rtBadge = cfTun.connected
-                    ? '<span class="wis-pill ok" style="font-size:10.5px">在线转发</span>'
-                    : (cfTun.active ? '<span class="wis-pill warn" style="font-size:10.5px">建连中</span>' : '<span class="wis-pill bad" style="font-size:10.5px">已停用</span>');
+                    ? '<span class="wis-pill ok" style="font-size:10.5px;white-space:nowrap">在线转发</span>'
+                    : (cfTun.active ? '<span class="wis-pill warn" style="font-size:10.5px;white-space:nowrap">建连中</span>' : '<span class="wis-pill bad" style="font-size:10.5px;white-space:nowrap">已停用</span>');
+                  var svcCell = cfTun.has_api_token
+                    ? ('<div style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap">' +
+                        '<input class="wis-inp wis-mono" data-cft-rsvc="' + ri + '" value="' + esc(rt.service || '') + '" placeholder="http://192.168.x.x:端口" style="font-size:11.5px;min-width:170px;flex:1;box-sizing:border-box" />' +
+                        '<label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;white-space:nowrap;color:var(--w-muted);cursor:pointer" title="后端为自签名 HTTPS 证书时勾选"><input type="checkbox" data-cft-rnotls="' + ri + '" ' + (rt.no_tls_verify ? 'checked' : '') + '> 忽略自签</label>' +
+                        '<button type="button" class="wis-btn sm pri" data-cft-rsave="' + ri + '" data-cft-rhost="' + esc(rt.hostname) + '">保存</button>' +
+                      '</div>')
+                    : (esc(rt.service || '-') + (rt.no_tls_verify ? ' <span class="wis-pill" style="font-size:10px">忽略自签</span>' : ''));
                   return '<tr>' +
-                    '<td class="wis-mono">' + (cfTun.connected
+                    '<td class="wis-mono" style="white-space:nowrap">' + (cfTun.connected
                       ? ('<a href="' + esc(fullUrl) + '" target="_blank" rel="noopener noreferrer" style="color:var(--w-acc);font-weight:700;text-decoration:none">' + esc(fullUrl) + ' ↗</a>')
                       : ('<span style="color:var(--w-mut);text-decoration:line-through">' + esc(fullUrl) + '</span>')) + '</td>' +
-                    '<td class="wis-mono" style="font-size:12px">' + esc(rt.service || '-') + (rt.no_tls_verify ? ' <span class="wis-pill" style="font-size:10px">忽略自签</span>' : '') + '</td>' +
+                    '<td class="wis-mono" style="font-size:12px">' + svcCell + '</td>' +
                     '<td>' + rtBadge + '</td>' +
                     '<td style="text-align:right;white-space:nowrap">' +
                       '<button type="button" class="wis-btn sm" data-cft-cp="' + esc(fullUrl) + '">📋 复制地址</button>' +
@@ -10506,6 +10513,36 @@
           }
         };
       }
+      root.querySelectorAll('[data-cft-rsave]').forEach(function (btn) {
+        var doSave = async function () {
+          var ri = btn.getAttribute('data-cft-rsave');
+          var host = btn.getAttribute('data-cft-rhost');
+          var svcInp = root.querySelector('[data-cft-rsvc="' + ri + '"]');
+          var noTlsChk = root.querySelector('[data-cft-rnotls="' + ri + '"]');
+          var svc = (svcInp && svcInp.value || '').trim();
+          var noTls = !!(noTlsChk && noTlsChk.checked);
+          if (!svc) { toast('请填写内网目标服务地址（如 http://192.168.1.10:80）', true); return; }
+          btn.disabled = true;
+          btn.textContent = '⏳';
+          try {
+            var rr = await api('/external/cftunnel/routes', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ hostname: host, service: svc, no_tls_verify: noTls })
+            });
+            toast('已更新 ' + host + ' → ' + svc + (rr.message ? ('（' + rr.message + '）') : ''));
+            loadExternalAccessPage();
+          } catch (e) {
+            toast('更新路由失败：' + e.message, true);
+            btn.disabled = false;
+            btn.textContent = '保存';
+          }
+        };
+        btn.onclick = doSave;
+        var ri = btn.getAttribute('data-cft-rsave');
+        var svcInp = root.querySelector('[data-cft-rsvc="' + ri + '"]');
+        if (svcInp) svcInp.onkeydown = function (ev) { if (ev.key === 'Enter') doSave(); };
+      });
       root.querySelectorAll('[data-cft-rdel]').forEach(function (btn) {
         btn.onclick = async function () {
           var host = btn.getAttribute('data-cft-rdel');
