@@ -365,7 +365,7 @@ if [[ "$MODE" == "docker" ]]; then
   # 触发首次 /api/auth/status 懒生成并直接读取首次开箱引导码
   BOOT_TOKEN=""
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    curl -fsS "http://127.0.0.1:${MAM_PORT}/api/auth/status" >/dev/null 2>&1 || true
+    curl -fsS "http://127.0.0.1:${MAM_PORT}/api/mam/auth/status" >/dev/null 2>&1 || true
     if [[ -s "${DOCKER_DIR}/data/mam/.bootstrap-token" ]]; then
       BOOT_TOKEN="$(tr -d '[:space:]' < "${DOCKER_DIR}/data/mam/.bootstrap-token" 2>/dev/null || true)"
       [[ -n "$BOOT_TOKEN" ]] && break
@@ -752,7 +752,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   sleep 1.5
   BOOT_TOKEN=""
   for _ in 1 2 3 4 5 6; do
-    curl -fsS "http://127.0.0.1:${MAM_PORT}/api/auth/status" >/dev/null 2>&1 || true
+    curl -fsS "http://127.0.0.1:${MAM_PORT}/api/mam/auth/status" >/dev/null 2>&1 || true
     if [[ -s /etc/mam/.bootstrap-token ]]; then
       BOOT_TOKEN="$(tr -d '[:space:]' < /etc/mam/.bootstrap-token 2>/dev/null || true)"
       [[ -n "$BOOT_TOKEN" ]] && break
