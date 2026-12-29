@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1192,6 +1193,7 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 				incoming.PortForwards[i].TargetIP = macIPs[incoming.PortForwards[i].TargetMAC]
 			}
 		}
+		seenSTUNPorts := map[string]string{}
 		for i := range incoming.STUNTunnels {
 			if incoming.STUNTunnels[i].ID == "" {
 				incoming.STUNTunnels[i].ID = fmt.Sprintf("stun-%d-%d", time.Now().UnixMilli(), i)
@@ -1203,6 +1205,15 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 				externalAccessMu.Unlock()
 				writeJSON(w, 400, map[string]any{"ok": false, "error": "STUN 本机端口必须在 1-65535 之间"})
 				return
+			}
+			if incoming.STUNTunnels[i].Enabled {
+				pkey := fmt.Sprintf("%s/%d", strings.ToUpper(incoming.STUNTunnels[i].Protocol), incoming.STUNTunnels[i].ListenPort)
+				if prevName, dup := seenSTUNPorts[pkey]; dup {
+					externalAccessMu.Unlock()
+					writeJSON(w, 400, map[string]any{"ok": false, "error": fmt.Sprintf("STUN 本机端口 %s 冲突（与规则「%s」重复），请为每条已启用规则分配不同端口", pkey, prevName)})
+					return
+				}
+				seenSTUNPorts[pkey] = incoming.STUNTunnels[i].Name
 			}
 			if _, _, serr := net.SplitHostPort(strings.TrimSpace(incoming.STUNTunnels[i].TargetAddr)); serr != nil {
 				externalAccessMu.Unlock()
@@ -1222,6 +1233,11 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, 400, map[string]any{"ok": false, "error": "302 跳转" + rerr.Error()})
 				return
 			}
+			if redirHost != "" && net.ParseIP(redirHost) != nil {
+				externalAccessMu.Unlock()
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "302 跳转地址必须填写域名（如 go.example.com），不能填写纯 IP"})
+				return
+			}
 			incoming.STUNTunnels[i].RedirectHost = redirHost
 			if strings.ToLower(strings.TrimSpace(incoming.STUNTunnels[i].RedirectScheme)) == "https" {
 				incoming.STUNTunnels[i].RedirectScheme = "https"
@@ -1229,13 +1245,19 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 				incoming.STUNTunnels[i].RedirectScheme = "http"
 			}
 			if srv := strings.TrimSpace(incoming.STUNTunnels[i].STUNServer); srv != "" {
+				if hasUnsafeLineChars(srv) {
+					externalAccessMu.Unlock()
+					writeJSON(w, 400, map[string]any{"ok": false, "error": "自定义 STUN 服务器地址包含非法字符"})
+					return
+				}
 				if !strings.Contains(srv, ":") {
 					srv += ":3478"
 				}
 				sh, sp, serr := net.SplitHostPort(srv)
-				if serr != nil || strings.TrimSpace(sh) == "" || strings.TrimSpace(sp) == "" {
+				pnum, perr := strconv.Atoi(sp)
+				if serr != nil || perr != nil || strings.TrimSpace(sh) == "" || pnum < 1 || pnum > 65535 {
 					externalAccessMu.Unlock()
-					writeJSON(w, 400, map[string]any{"ok": false, "error": "自定义 STUN 服务器格式必须为 域名:端口 或 IP:端口（如 1.2.3.4:3478）"})
+					writeJSON(w, 400, map[string]any{"ok": false, "error": "自定义 STUN 服务器格式必须为 域名:端口 或 IP:端口（端口 1-65535）"})
 					return
 				}
 				incoming.STUNTunnels[i].STUNServer = srv
@@ -1246,6 +1268,23 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		// Detect removed / disabled / changed STUN redirect hosts for Cloudflare 302 cleanup
+		activeRedirKeys := map[string]bool{}
+		for _, nr := range incoming.STUNTunnels {
+			if nr.Enabled && strings.TrimSpace(nr.RedirectHost) != "" {
+				activeRedirKeys[nr.ID+"|"+strings.ToLower(strings.TrimSpace(nr.RedirectHost))] = true
+			}
+		}
+		var staleRedirects []STUNTunnelRule
+		for _, or := range prev.STUNTunnels {
+			if or.Enabled && strings.TrimSpace(or.RedirectHost) != "" {
+				k := or.ID + "|" + strings.ToLower(strings.TrimSpace(or.RedirectHost))
+				if !activeRedirKeys[k] {
+					staleRedirects = append(staleRedirects, or)
+				}
+			}
+		}
+		cfTokenUpdated := incoming.STUNCFToken != "" && incoming.STUNCFToken != prev.STUNCFToken
 		err := saveExternalAccessState(incoming)
 		externalAccessMu.Unlock()
 		if err != nil {
@@ -1255,6 +1294,12 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 		reconcileReverseProxyServers()
 		reconcilePortForwardRunners()
 		reconcileSTUNRunners()
+		for _, sr := range staleRedirects {
+			go removeSTUNCloudflareRedirect(sr)
+		}
+		if cfTokenUpdated {
+			go resyncActiveSTUNRedirects()
+		}
 		writeJSON(w, 200, map[string]any{"ok": true, "revision": stateRevision(incoming)})
 
 	case strings.HasPrefix(sub, "cftunnel/"):

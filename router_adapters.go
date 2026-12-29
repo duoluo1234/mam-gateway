@@ -1602,7 +1602,13 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 			if addedV4 == 0 && addedV4Flt == 0 && addedV6 == 0 && removedV4 == 0 && removedV4Flt == 0 {
 				msg = fmt.Sprintf("所有 %d 个外网/STUN 端口在 RouterOS 上均已就绪（DNAT + 放行），无需重复添加", len(homePorts))
 			}
-			markSTUNTunnelsRouterSynced(cfg.Type)
+			syncedKeys := map[string]bool{}
+			for k := range existV4 {
+				if existV4Flt[k] {
+					syncedKeys[k] = true
+				}
+			}
+			markSTUNTunnelsRouterSynced(cfg.Type, syncedKeys)
 			writeJSON(w, 200, map[string]any{"ok": true, "added_v4": addedV4, "added_v4_filter": addedV4Flt, "added_v6": addedV6, "removed_v4": removedV4, "removed_v4_filter": removedV4Flt, "ports": homePorts, "message": msg})
 
 		case "ikuai":

@@ -649,11 +649,122 @@ func ensureCFProxiedPlaceholderDNS(apiToken, zoneID, host string) error {
 	return cerr
 }
 
+var stunCFRedirectMu sync.Mutex
+
+func removeSTUNRedirectRules(existing []any, rule STUNTunnelRule) ([]any, bool) {
+	rHost := strings.ToLower(strings.TrimSpace(rule.RedirectHost))
+	tag := "[mam-stun:" + strings.TrimSpace(rule.ID) + "]"
+	expr := ""
+	if rHost != "" {
+		expr = fmt.Sprintf(`(http.host eq "%s")`, rHost)
+	}
+	out := make([]any, 0, len(existing))
+	removed := false
+	for _, item := range existing {
+		m, ok := item.(map[string]any)
+		if !ok {
+			out = append(out, item)
+			continue
+		}
+		d, _ := m["description"].(string)
+		e, _ := m["expression"].(string)
+		if (rule.ID != "" && strings.Contains(d, tag)) || (expr != "" && strings.EqualFold(strings.TrimSpace(e), expr)) {
+			removed = true
+			continue
+		}
+		out = append(out, item)
+	}
+	return out, removed
+}
+
+func removeSTUNCloudflareRedirect(rule STUNTunnelRule) {
+	rHost := strings.ToLower(strings.TrimSpace(rule.RedirectHost))
+	if rHost == "" {
+		return
+	}
+	stunCFRedirectMu.Lock()
+	defer stunCFRedirectMu.Unlock()
+
+	tok, zoneID := resolveSTUNCFRedirectCreds(rHost)
+	if tok == "" {
+		return
+	}
+	if zoneID == "" {
+		zid, zerr := cfFindZoneForHostname(tok, rHost)
+		if zerr != nil {
+			return
+		}
+		zoneID = zid
+	}
+	ep := fmt.Sprintf("/zones/%s/rulesets/phases/http_request_dynamic_redirect/entrypoint", zoneID)
+	raw, err := cfTunnelAPIRequest(tok, http.MethodGet, ep, nil)
+	if err != nil {
+		return
+	}
+	var rs struct {
+		Result struct {
+			Rules []any `json:"rules"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &rs) != nil || len(rs.Result.Rules) == 0 {
+		return
+	}
+	kept, removed := removeSTUNRedirectRules(rs.Result.Rules, rule)
+	if !removed {
+		return
+	}
+	payload := map[string]any{
+		"name":        "default",
+		"description": "m@m Gateway managed STUN 302 redirects",
+		"rules":       kept,
+	}
+	if _, uerr := cfTunnelAPIRequest(tok, http.MethodPut, ep, payload); uerr != nil {
+		appendSTUNLog(rule.Name, fmt.Sprintf("清理过期 CF 302 规则失败 (%s): %v", rHost, uerr))
+		return
+	}
+	appendSTUNLog(rule.Name, fmt.Sprintf("已清理过期 CF 302 跳转规则：https://%s", rHost))
+}
+
+func resyncActiveSTUNRedirects() {
+	stunRunnersMu.Lock()
+	runners := make([]*stunRunner, 0, len(stunRunners))
+	for _, rn := range stunRunners {
+		runners = append(runners, rn)
+	}
+	stunRunnersMu.Unlock()
+
+	for _, rn := range runners {
+		rn.mu.RLock()
+		rule := rn.rule
+		ip := rn.publicIP
+		port := rn.publicPort
+		rn.mu.RUnlock()
+		if strings.TrimSpace(rule.RedirectHost) == "" || ip == "" || port <= 0 {
+			continue
+		}
+		go func(r *stunRunner, rl STUNTunnelRule, pubIP string, pubPort int) {
+			err := syncSTUNCloudflareRedirect(rl, pubIP, pubPort)
+			r.mu.Lock()
+			if err != nil {
+				r.lastRedirectSync = "失败: " + err.Error()
+				appendSTUNLog(rl.Name, fmt.Sprintf("CF 302 跳转重同步失败 (%s): %v", rl.RedirectHost, err))
+			} else {
+				r.lastRedirectSync = "302已同步 (" + time.Now().Format("15:04:05") + ")"
+				appendSTUNLog(rl.Name, fmt.Sprintf("CF 302 跳转已随新 Token 自动同步：https://%s", rl.RedirectHost))
+			}
+			r.mu.Unlock()
+		}(rn, rule, ip, port)
+	}
+}
+
 func syncSTUNCloudflareRedirect(rule STUNTunnelRule, ip string, port int) error {
 	rHost := strings.ToLower(strings.TrimSpace(rule.RedirectHost))
 	if rHost == "" || port <= 0 {
 		return fmt.Errorf("跳转域名或公网端口无效")
 	}
+	stunCFRedirectMu.Lock()
+	defer stunCFRedirectMu.Unlock()
+
 	tok, zoneID := resolveSTUNCFRedirectCreds(rHost)
 	if tok == "" {
 		return fmt.Errorf("未配置 Cloudflare API Token（请在 STUN 上方填写 CF 302 Token，或在双栈 DDNS/CF Tunnel 配置）")
@@ -664,9 +775,6 @@ func syncSTUNCloudflareRedirect(rule STUNTunnelRule, ip string, port int) error 
 			return zerr
 		}
 		zoneID = zid
-	}
-	if derr := ensureCFProxiedPlaceholderDNS(tok, zoneID, rHost); derr != nil {
-		appendSTUNLog(rule.Name, "CF 302 DNS 检查提示："+derr.Error())
 	}
 
 	scheme := strings.ToLower(strings.TrimSpace(rule.RedirectScheme))
@@ -697,23 +805,44 @@ func syncSTUNCloudflareRedirect(rule STUNTunnelRule, ip string, port int) error 
 		"description": "m@m Gateway managed STUN 302 redirects",
 		"rules":       merged,
 	}
+	// Write Redirect Ruleset FIRST so insufficient Token permissions fail cleanly without leaving 522 placeholder DNS
 	if _, uerr := cfTunnelAPIRequest(tok, http.MethodPut, ep, payload); uerr != nil {
 		return uerr
+	}
+	if derr := ensureCFProxiedPlaceholderDNS(tok, zoneID, rHost); derr != nil {
+		appendSTUNLog(rule.Name, "CF 302 DNS 检查提示："+derr.Error())
 	}
 	return nil
 }
 
-func markSTUNTunnelsRouterSynced(routerType string) {
+func markSTUNTunnelsRouterSynced(routerType string, syncedKeys map[string]bool) {
+	externalAccessMu.Lock()
+	defer externalAccessMu.Unlock()
 	st := loadExternalAccessState()
 	changed := false
 	now := time.Now().Format("2006-01-02 15:04:05")
 	for i := range st.STUNTunnels {
-		if st.STUNTunnels[i].Enabled && st.STUNTunnels[i].ListenPort > 0 {
-			st.STUNTunnels[i].RouterSynced = true
-			st.STUNTunnels[i].RouterSyncedAt = now
-			st.STUNTunnels[i].RouterSyncedType = strings.ToUpper(strings.TrimSpace(routerType))
-			changed = true
+		if !st.STUNTunnels[i].Enabled || st.STUNTunnels[i].ListenPort <= 0 {
+			continue
 		}
+		if syncedKeys != nil {
+			proto := strings.ToLower(strings.TrimSpace(st.STUNTunnels[i].Protocol))
+			if proto != "udp" {
+				proto = "tcp"
+			}
+			key := fmt.Sprintf("%s:%d", proto, st.STUNTunnels[i].ListenPort)
+			if !syncedKeys[key] {
+				if st.STUNTunnels[i].RouterSynced {
+					st.STUNTunnels[i].RouterSynced = false
+					changed = true
+				}
+				continue
+			}
+		}
+		st.STUNTunnels[i].RouterSynced = true
+		st.STUNTunnels[i].RouterSyncedAt = now
+		st.STUNTunnels[i].RouterSyncedType = strings.ToUpper(strings.TrimSpace(routerType))
+		changed = true
 	}
 	if changed {
 		_ = saveExternalAccessState(st)

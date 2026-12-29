@@ -187,3 +187,39 @@ func TestUpsertSTUNRedirectRulesPreservesUserRules(t *testing.T) {
 		t.Fatalf("expected updated target url http://stun.example.com:8888, got %v", tu["value"])
 	}
 }
+
+func TestRemoveSTUNRedirectRulePreservesOtherRules(t *testing.T) {
+	existing := []any{
+		map[string]any{
+			"action":      "redirect",
+			"expression":  `(http.host eq "blog.example.com")`,
+			"description": "user custom redirect",
+			"enabled":     true,
+		},
+		map[string]any{
+			"action":      "redirect",
+			"expression":  `(http.host eq "go1.example.com")`,
+			"description": "[mam-stun:stun-1] speed -> http://stun.example.com:8888",
+			"enabled":     true,
+		},
+		map[string]any{
+			"action":      "redirect",
+			"expression":  `(http.host eq "go2.example.com")`,
+			"description": "[mam-stun:stun-2] nas -> http://stun.example.com:7777",
+			"enabled":     true,
+		},
+	}
+	kept, removed := removeSTUNRedirectRules(existing, STUNTunnelRule{ID: "stun-1", RedirectHost: "go1.example.com"})
+	if !removed {
+		t.Fatalf("expected stun-1 rule to be removed")
+	}
+	if len(kept) != 2 {
+		t.Fatalf("expected 2 remaining rules, got %d", len(kept))
+	}
+	if kept[0].(map[string]any)["description"] != "user custom redirect" {
+		t.Fatalf("user rule was not preserved")
+	}
+	if kept[1].(map[string]any)["description"] != "[mam-stun:stun-2] nas -> http://stun.example.com:7777" {
+		t.Fatalf("sibling STUN rule was not preserved")
+	}
+}

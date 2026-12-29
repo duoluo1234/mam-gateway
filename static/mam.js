@@ -9724,12 +9724,13 @@
 
       var curExtTab = window._extSubTab || 'ddns';
       var cfRoutes = (cfTun && Array.isArray(cfTun.routes)) ? cfTun.routes : [];
+      var cfOnlineRoutesCount = cfRoutes.filter(function (r) { return r && !r.disabled; }).length;
       var extTabsDef = [
         { id: 'ddns',     label: '🌍 双栈 DDNS',   badge: ddns.length ? String(ddns.length) : '' },
         { id: 'certs',    label: '🔐 TLS 证书',    badge: certs.length ? String(certs.length) : '' },
         { id: 'proxy',    label: '🔀 反向代理',     badge: rRules.length ? String(rRules.length) : '' },
         { id: 'stun',     label: '⚡ STUN 穿透',    badge: stunList.length ? String(stunList.length) : '' },
-        { id: 'cftunnel', label: '☁️ CF Tunnel',   badge: cfTun.connected ? (cfRoutes.length ? (cfRoutes.length + ' 域名') : ('已连 ' + (cfTun.edge_count || 1) + ' 路')) : (cfTun.active ? '建连中' : (cfTun.installed ? '已停用' : '')) },
+        { id: 'cftunnel', label: '☁️ CF Tunnel',   badge: cfTun.connected ? (cfOnlineRoutesCount ? (cfOnlineRoutesCount + ' 域名') : ('已连 ' + (cfTun.edge_count || 1) + ' 路')) : (cfTun.active ? '建连中' : (cfTun.installed ? '已停用' : '')) },
         { id: 'portfwd',  label: '🎯 端口映射',     badge: pFwds.length ? String(pFwds.length) : '' }
       ];
       if (!extTabsDef.some(function (t) { return t.id === curExtTab; })) curExtTab = 'ddns';

@@ -789,6 +789,10 @@ func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string)
 		cfTunnelMu.Lock()
 		cfg := loadCFTunnelConfig()
 		cfTunnelMu.Unlock()
+		if strings.TrimSpace(cfg.APIToken) == "" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "请先填写并保存 Cloudflare API Token（需 Tunnel:Edit + DNS:Edit 权限）"})
+			return
+		}
 		if req.Disabled {
 			cfTunnelMu.Lock()
 			cfg = loadCFTunnelConfig()
@@ -814,10 +818,6 @@ func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string)
 				return
 			}
 			writeJSON(w, 200, map[string]any{"ok": true, "hostname": h, "service": svc, "message": "已保存（当前路由处于停用状态）"})
-			return
-		}
-		if strings.TrimSpace(cfg.APIToken) == "" {
-			writeJSON(w, 400, map[string]any{"ok": false, "error": "请先填写并保存 Cloudflare API Token（需 Tunnel:Edit + DNS:Edit 权限）"})
 			return
 		}
 		accID, tunID, perr := parseCFTunnelTokenMeta(cfg.Token)
