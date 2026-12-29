@@ -90,17 +90,21 @@ func resolveSTUNAddr(ctx context.Context, server, physIface string) (string, err
 }
 
 type STUNTunnelRule struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Enabled      bool   `json:"enabled"`
-	Protocol     string `json:"protocol"`      // "tcp" | "udp"
-	ListenPort   int    `json:"listen_port"`   // Local source port shared by listener & STUN keepalive
-	TargetAddr   string `json:"target_addr"`   // e.g. 127.0.0.1:55556 or 192.168.1.10:8006
-	PublicHost   string `json:"public_host,omitempty"` // Optional export host/domain associated with this tunnel
-	STUNServer   string `json:"stun_server"`   // Optional; defaults to stun.miwifi.com:3478
-	KeepAliveSec int    `json:"keepalive_sec"` // Default 25s
-	WebhookURL   string `json:"webhook_url"`   // Optional; notified when public IP:Port changes
-	WebhookBody  string `json:"webhook_body"`  // Optional template with #{ip} #{port} #{addr} #{name} #{proto}
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Enabled          bool   `json:"enabled"`
+	Protocol         string `json:"protocol"`                     // "tcp" | "udp"
+	ListenPort       int    `json:"listen_port"`                  // Local source port shared by listener & STUN keepalive
+	TargetAddr       string `json:"target_addr"`                  // e.g. 127.0.0.1:55556 or 192.168.1.10:8006
+	PublicHost       string `json:"public_host,omitempty"`        // Optional export host/domain associated with this tunnel
+	SyncDNSA         bool   `json:"sync_dns_a,omitempty"`         // Optional: auto-update Cloudflare A record to STUN public IP
+	RouterSynced     bool   `json:"router_synced,omitempty"`      // Persisted flag set when synced to main router
+	RouterSyncedAt   string `json:"router_synced_at,omitempty"`   // Timestamp of last router sync
+	RouterSyncedType string `json:"router_synced_type,omitempty"` // e.g. routeros / ikuai / openwrt
+	STUNServer       string `json:"stun_server"`                  // Optional; defaults to stun.miwifi.com:3478
+	KeepAliveSec     int    `json:"keepalive_sec"`                // Default 25s
+	WebhookURL       string `json:"webhook_url"`                  // Optional; notified when public IP:Port changes
+	WebhookBody      string `json:"webhook_body"`                 // Optional template with #{ip} #{port} #{addr} #{name} #{proto}
 }
 
 type STUNTunnelStatus struct {
@@ -111,6 +115,7 @@ type STUNTunnelStatus struct {
 	LastBeatAt   string `json:"last_beat_at,omitempty"`
 	LastChangeAt string `json:"last_change_at,omitempty"`
 	LastWebhook  string `json:"last_webhook,omitempty"`
+	LastDNSSync  string `json:"last_dns_sync,omitempty"`
 	LastError    string `json:"last_error,omitempty"`
 	ActiveConns  int64  `json:"active_conns"`
 	RxBytes      uint64 `json:"rx_bytes"`
@@ -145,6 +150,7 @@ type stunRunner struct {
 	lastBeatAt   string
 	lastChangeAt string
 	lastWebhook  string
+	lastDNSSync  string
 	lastError    string
 	activeConns  atomic.Int64
 	rxBytes      atomic.Uint64
@@ -499,10 +505,74 @@ func fireSTUNWebhook(rule STUNTunnelRule, ip string, port int) (string, error) {
 
 // --- Runner Lifecycle ---
 
+func findCloudflareCredsForHost(host string, tasks []DDNSTask) (token, zoneID string) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	parts := strings.Split(host, ".")
+	rootDom := host
+	if len(parts) >= 2 {
+		rootDom = parts[len(parts)-2] + "." + parts[len(parts)-1]
+	}
+	fallbackTok := ""
+	for _, t := range tasks {
+		if strings.ToLower(strings.TrimSpace(t.Provider)) != "cloudflare" {
+			continue
+		}
+		tok := strings.TrimSpace(t.Token)
+		if tok == "" {
+			continue
+		}
+		if fallbackTok == "" {
+			fallbackTok = tok
+		}
+		d := strings.ToLower(strings.TrimSpace(t.Domain))
+		if d == host || strings.HasSuffix(d, "."+rootDom) || d == rootDom {
+			return tok, strings.TrimSpace(t.ZoneID)
+		}
+	}
+	return fallbackTok, ""
+}
+
+func syncSTUNCloudflareARecord(host, ip string) error {
+	host = strings.TrimSpace(host)
+	if host == "" || net.ParseIP(ip) == nil {
+		return fmt.Errorf("域名或公网 IP 无效")
+	}
+	st := loadExternalAccessState()
+	tok, zid := findCloudflareCredsForHost(host, st.DDNS)
+	if tok == "" {
+		return fmt.Errorf("未在「双栈 DDNS」中找到可用的 Cloudflare API Token")
+	}
+	return updateCloudflareDDNS(DDNSTask{
+		Provider: "cloudflare",
+		Domain:   host,
+		Token:    tok,
+		ZoneID:   zid,
+		IPStack:  "ipv4",
+	}, ip)
+}
+
+func markSTUNTunnelsRouterSynced(routerType string) {
+	st := loadExternalAccessState()
+	changed := false
+	now := time.Now().Format("2006-01-02 15:04:05")
+	for i := range st.STUNTunnels {
+		if st.STUNTunnels[i].Enabled && st.STUNTunnels[i].ListenPort > 0 {
+			st.STUNTunnels[i].RouterSynced = true
+			st.STUNTunnels[i].RouterSyncedAt = now
+			st.STUNTunnels[i].RouterSyncedType = strings.ToUpper(strings.TrimSpace(routerType))
+			changed = true
+		}
+	}
+	if changed {
+		_ = saveExternalAccessState(st)
+	}
+}
+
 func (rn *stunRunner) updateMapping(ip string, port int) {
 	now := time.Now().Format("15:04:05")
 	rn.mu.Lock()
-	changed := (rn.publicIP != ip || rn.publicPort != port)
+	ipChanged := (rn.publicIP != ip)
+	changed := (ipChanged || rn.publicPort != port)
 	rn.publicIP = ip
 	rn.publicPort = port
 	rn.lastBeatAt = now
@@ -521,6 +591,19 @@ func (rn *stunRunner) updateMapping(ip string, port int) {
 				rn.lastWebhook = "失败: " + err.Error()
 			} else {
 				rn.lastWebhook = "已推送 " + st
+			}
+			rn.mu.Unlock()
+		}()
+	}
+
+	if ipChanged && rule.SyncDNSA && strings.TrimSpace(rule.PublicHost) != "" {
+		go func() {
+			err := syncSTUNCloudflareARecord(rule.PublicHost, ip)
+			rn.mu.Lock()
+			if err != nil {
+				rn.lastDNSSync = "失败: " + err.Error()
+			} else {
+				rn.lastDNSSync = "A记录已同步 " + ip + " (" + time.Now().Format("15:04:05") + ")"
 			}
 			rn.mu.Unlock()
 		}()
@@ -548,6 +631,7 @@ func (rn *stunRunner) snapshot() STUNTunnelStatus {
 		LastBeatAt:   rn.lastBeatAt,
 		LastChangeAt: rn.lastChangeAt,
 		LastWebhook:  rn.lastWebhook,
+		LastDNSSync:  rn.lastDNSSync,
 		LastError:    rn.lastError,
 		ActiveConns:  rn.activeConns.Load(),
 		RxBytes:      rn.rxBytes.Load(),

@@ -134,3 +134,19 @@ func TestIsFakeIPv4AndDefaultFivePlusFiveUpstreams(t *testing.T) {
 			countEnabled(cfg.CNUpstreams), countEnabled(cfg.ForeignUpstreams))
 	}
 }
+
+func TestFindCloudflareCredsForHost(t *testing.T) {
+	tasks := []DDNSTask{
+		{Provider: "alidns", Domain: "a.example.com", Token: "ali-tok"},
+		{Provider: "cloudflare", Domain: "home.demo.org", Token: "tok-demo", ZoneID: "z-demo"},
+		{Provider: "cloudflare", Domain: "main.example.com", Token: "tok-ex", ZoneID: "z-ex"},
+	}
+	tok, zid := findCloudflareCredsForHost("stun.example.com", tasks)
+	if tok != "tok-ex" || zid != "z-ex" {
+		t.Fatalf("expected root-domain match tok-ex/z-ex, got %q/%q", tok, zid)
+	}
+	tok2, zid2 := findCloudflareCredsForHost("other.net", tasks)
+	if tok2 != "tok-demo" || zid2 != "" {
+		t.Fatalf("expected fallback tok-demo with empty zoneID, got %q/%q", tok2, zid2)
+	}
+}

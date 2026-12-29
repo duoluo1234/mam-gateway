@@ -9877,8 +9877,9 @@
               '<select id="stun-proto" class="wis-sel" style="width:92px"><option value="tcp">TCP</option><option value="udp">UDP</option></select>' +
               '<input id="stun-lport" type="number" class="wis-inp wis-mono" placeholder="本机源端口" value="15556" style="width:105px">' +
               '<input id="stun-target" class="wis-inp wis-mono" placeholder="内网目标 (如 127.0.0.1:55556)" style="width:205px">' +
-              '<input id="stun-host" class="wis-inp wis-mono" list="stun-ddns-list" placeholder="对外域名（可选，导出联动）" style="width:220px">' +
-              '<input id="stun-webhook" class="wis-inp wis-mono" placeholder="可选：端口变动 Webhook URL" style="flex:1;min-width:200px">' +
+              '<input id="stun-host" class="wis-inp wis-mono" list="stun-ddns-list" placeholder="对外域名（可选，导出/A记录联动）" style="width:220px">' +
+              '<label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap" title="打洞出新公网 IP 时，自动复用双栈 DDNS 中的 Cloudflare Token 更新该域名的 A 记录（建议使用独立子域名防与主 DDNS 冲突）"><input id="stun-sync-a" type="checkbox"> 自动同步 A 记录</label>' +
+              '<input id="stun-webhook" class="wis-inp wis-mono" placeholder="可选：端口变动 Webhook URL" style="flex:1;min-width:180px">' +
               '<button type="button" class="wis-btn sm pri" id="stun-add">+ 添加穿透</button>' +
             '</div>' +
             '<datalist id="stun-ddns-list">' + (ddns || []).map(function (d) {
@@ -9894,13 +9895,19 @@
                   : (ss.last_error ? ('<span class="wis-pill bad" title="' + esc(ss.last_error) + '">异常: ' + esc(ss.last_error.slice(0, 26)) + '</span>') : '<span class="wis-muted">打洞探测中…</span>');
                 var meta = [];
                 if (ss.last_beat_at) meta.push('心跳 ' + ss.last_beat_at);
+                if (ss.last_dns_sync) meta.push('DNS: ' + ss.last_dns_sync);
                 if (ss.last_webhook) meta.push('Hook: ' + ss.last_webhook);
                 meta.push((ss.active_conns || 0) + ' 连接 · ↓' + fmtBytes(ss.rx_bytes || 0) + ' / ↑' + fmtBytes(ss.tx_bytes || 0));
+                var syncBadge = sr.router_synced
+                  ? ('<span class="wis-pill ok" style="margin-left:4px;font-size:10.5px" title="已联动主路由放行 (' + esc(sr.router_synced_type || 'Router') + ' · ' + esc(sr.router_synced_at || '') + ')">主路由已放行 ✓</span>')
+                  : '<span class="wis-pill warn" style="margin-left:4px;font-size:10.5px" title="旁路由部署请点击上方「联动主路由放行」下发 DNAT 与防火墙放行">待放行</span>';
                 return '<tr>' +
                   '<td><input type="checkbox" data-stun-en="' + si + '" ' + (sr.enabled ? 'checked' : '') + '></td>' +
-                  '<td><b>' + esc(sr.name || 'STUN穿透') + '</b></td>' +
+                  '<td><b>' + esc(sr.name || 'STUN穿透') + '</b>' + syncBadge + '</td>' +
                   '<td class="wis-mono" style="font-size:11.5px"><span class="wis-pill acc">' + esc((sr.protocol || 'tcp').toUpperCase()) + '</span> :' + sr.listen_port + ' → ' + esc(sr.target_addr) + '</td>' +
-                  '<td><input class="wis-inp wis-mono" data-stun-host="' + si + '" list="stun-ddns-list" value="' + esc(sr.public_host || '') + '" placeholder="留空自动匹配 DDNS" style="font-size:11.5px;min-width:160px;width:100%;box-sizing:border-box" /></td>' +
+                  '<td><input class="wis-inp wis-mono" data-stun-host="' + si + '" list="stun-ddns-list" value="' + esc(sr.public_host || '') + '" placeholder="留空自动匹配 DDNS" style="font-size:11.5px;min-width:160px;width:100%;box-sizing:border-box" />' +
+                    '<label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;margin-top:4px;color:var(--w-muted)"><input type="checkbox" data-stun-synca="' + si + '" ' + (sr.sync_dns_a ? 'checked' : '') + '> 自动同步 A 记录</label>' +
+                  '</td>' +
                   '<td>' + pubHtml + '</td>' +
                   '<td class="wis-muted wis-mono" style="font-size:11px">' + esc(meta.join(' · ')) + '</td>' +
                   '<td style="text-align:right;white-space:nowrap">' +
@@ -10320,6 +10327,7 @@
               toast((sr.message || '已生成主路由联动脚本') + '（已复制脚本到剪贴板）');
             } else {
               toast(sr.message || '已同步外网与 STUN 端口到主路由');
+              loadExternalAccessPage();
             }
           } catch (e) {
             toast('主路由联动失败：' + e.message, true);
@@ -10335,6 +10343,7 @@
           var lp = Number(document.getElementById('stun-lport').value);
           var tgt = document.getElementById('stun-target').value.trim();
           var host = document.getElementById('stun-host').value.trim();
+          var syncA = !!(document.getElementById('stun-sync-a') && document.getElementById('stun-sync-a').checked);
           var wh = document.getElementById('stun-webhook').value.trim();
           if (!lp || !tgt) { toast('请填写本机源端口与内网目标地址 (IP:端口)', true); return; }
           stunList.push({
@@ -10345,6 +10354,7 @@
             listen_port: lp,
             target_addr: tgt,
             public_host: host,
+            sync_dns_a: syncA,
             keepalive_sec: 25,
             webhook_url: wh
           });
@@ -10363,6 +10373,14 @@
           if (!stunList[idx]) return;
           stunList[idx].public_host = inp.value.trim();
           saveExtState('STUN 对外域名已保存');
+        };
+      });
+      root.querySelectorAll('[data-stun-synca]').forEach(function (cb) {
+        cb.onchange = function () {
+          var idx = Number(cb.getAttribute('data-stun-synca'));
+          if (!stunList[idx]) return;
+          stunList[idx].sync_dns_a = cb.checked;
+          saveExtState(cb.checked ? '已开启 STUN 自动同步 Cloudflare A 记录' : '已关闭 STUN 自动同步 A 记录');
         };
       });
       root.querySelectorAll('[data-stun-del]').forEach(function (b) {
