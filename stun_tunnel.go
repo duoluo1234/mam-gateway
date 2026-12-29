@@ -603,7 +603,7 @@ func (rn *stunRunner) updateMapping(ip string, port int) {
 			if err != nil {
 				rn.lastDNSSync = "失败: " + err.Error()
 			} else {
-				rn.lastDNSSync = "A记录已同步 " + ip + " (" + time.Now().Format("15:04:05") + ")"
+				rn.lastDNSSync = "A记录已同步 (" + time.Now().Format("15:04:05") + ")"
 			}
 			rn.mu.Unlock()
 		}()
