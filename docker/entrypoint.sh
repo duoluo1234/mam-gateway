@@ -198,6 +198,11 @@ start_and_log() {
 }
 
 start_and_log mosdns
+# 等待 MosDNS API 就绪后再拉起代理内核，避免首次启动 DNS 竞态
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  curl -sf "http://127.0.0.1:${MOSDNS_API_PORT}/metrics" >/dev/null 2>&1 && break
+  sleep 0.5
+done
 
 ACTIVE_PROXY="mihomo"
 if [[ -f /etc/mihomo/.ldm-active-proxy ]]; then
@@ -227,6 +232,12 @@ trap cleanup SIGTERM SIGINT
 while true; do
   sleep 5
   systemctl is-active --quiet mosdns.service 2>/dev/null || systemctl start mosdns.service || true
+  CUR_PROXY="mihomo"
+  if [[ -f /etc/mihomo/.ldm-active-proxy ]]; then
+    saved="$(tr -d '[:space:]' < /etc/mihomo/.ldm-active-proxy || true)"
+    [[ "$saved" == "sing-box" && -f /etc/sing-box/config.json ]] && CUR_PROXY="sing-box"
+  fi
+  systemctl is-active --quiet "${CUR_PROXY}.service" 2>/dev/null || systemctl start "${CUR_PROXY}.service" || true
   systemctl is-active --quiet mam-ecmp.service 2>/dev/null || systemctl start mam-ecmp.service || true
   systemctl is-active --quiet mam-panel.service 2>/dev/null || systemctl start mam-panel.service || true
   if [[ -f /etc/mam/cf-tunnel.env && -x /usr/local/bin/cloudflared ]]; then

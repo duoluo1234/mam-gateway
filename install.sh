@@ -323,6 +323,11 @@ if [[ "$MODE" == "docker" ]]; then
   gzip -dc "${TMP_DIR}/mihomo.gz" > "${DOCKER_DIR}/cores/linux-${ARCH}/mihomo"
   chmod 0755 "${DOCKER_DIR}/cores/linux-${ARCH}/mihomo"
 
+  # 预下载 geoip.metadb（避免 Mihomo 首次启动因 DNS 竞态无法拉取 MMDB 而退出）
+  if [[ ! -s "${DOCKER_DIR}/data/mihomo/geoip.metadb" ]]; then
+    curl -fsSL -o "${DOCKER_DIR}/data/mihomo/geoip.metadb" "$(gh_url "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb")" 2>/dev/null || true
+  fi
+
   # Docker 版默认跳过 sing-box（可省 71MB 镜像体积，面板内可随时一键按需安装；设置 SKIP_SINGBOX=0 可内置双核）
   if [[ "${SKIP_SINGBOX_EXPLICIT:-0}" == "1" && "$SKIP_SINGBOX" == "0" ]]; then
     SB_TAG="$(get_latest_tag "SagerNet/sing-box")"
@@ -357,9 +362,10 @@ if [[ "$MODE" == "docker" ]]; then
     exit 1
   fi
   LOCAL_IP="$(ip -4 route get 223.5.5.5 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || echo '127.0.0.1')"
-  # 等待容器内 mam-panel 初始化完成并直接读取首次开箱引导码
+  # 触发首次 /api/auth/status 懒生成并直接读取首次开箱引导码
   BOOT_TOKEN=""
   for _ in 1 2 3 4 5 6 7 8 9 10; do
+    curl -fsS "http://127.0.0.1:${MAM_PORT}/api/auth/status" >/dev/null 2>&1 || true
     if [[ -s "${DOCKER_DIR}/data/mam/.bootstrap-token" ]]; then
       BOOT_TOKEN="$(tr -d '[:space:]' < "${DOCKER_DIR}/data/mam/.bootstrap-token" 2>/dev/null || true)"
       [[ -n "$BOOT_TOKEN" ]] && break
@@ -746,6 +752,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   sleep 1.5
   BOOT_TOKEN=""
   for _ in 1 2 3 4 5 6; do
+    curl -fsS "http://127.0.0.1:${MAM_PORT}/api/auth/status" >/dev/null 2>&1 || true
     if [[ -s /etc/mam/.bootstrap-token ]]; then
       BOOT_TOKEN="$(tr -d '[:space:]' < /etc/mam/.bootstrap-token 2>/dev/null || true)"
       [[ -n "$BOOT_TOKEN" ]] && break
