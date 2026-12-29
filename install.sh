@@ -328,13 +328,16 @@ if [[ "$MODE" == "docker" ]]; then
     curl -fsSL -o "${DOCKER_DIR}/data/mihomo/geoip.metadb" "$(gh_url "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb")" 2>/dev/null || true
   fi
 
-  # Docker 版默认同时内置 sing-box 双核（设置 SKIP_SINGBOX=1 可跳过）
+  # Docker 版默认同时内置 sing-box 双核（Alpine 使用 musl 构建优先；设置 SKIP_SINGBOX=1 可跳过）
   if [[ "$SKIP_SINGBOX" != "1" ]]; then
-    echo "  -> 下载 sing-box (${ARCH})..."
+    echo "  -> 下载 sing-box (${ARCH}-musl)..."
     SB_TAG="$(get_latest_tag "SagerNet/sing-box")"
     SB_VER="${SB_TAG#v}"
-    SB_NAME="sing-box-${SB_VER}-linux-${ARCH}"
-    curl -fsSL -o "${TMP_DIR}/sb.tar.gz" "$(gh_url "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/${SB_NAME}.tar.gz")"
+    SB_NAME="sing-box-${SB_VER}-linux-${ARCH}-musl"
+    if ! curl -fsSL -o "${TMP_DIR}/sb.tar.gz" "$(gh_url "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/${SB_NAME}.tar.gz")" 2>/dev/null; then
+      SB_NAME="sing-box-${SB_VER}-linux-${ARCH}"
+      curl -fsSL -o "${TMP_DIR}/sb.tar.gz" "$(gh_url "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/${SB_NAME}.tar.gz")"
+    fi
     tar -xzf "${TMP_DIR}/sb.tar.gz" -C "$TMP_DIR" "${SB_NAME}/sing-box"
     install_bin "${TMP_DIR}/${SB_NAME}/sing-box" "${DOCKER_DIR}/cores/linux-${ARCH}/sing-box"
   fi
