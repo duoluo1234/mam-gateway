@@ -9689,6 +9689,8 @@
         st.reverse_rules = rRules;
         st.port_forwards = pFwds;
         st.stun_tunnels = stunList;
+        var stunAutoSyncEl = document.getElementById('stun-auto-sync');
+        if (stunAutoSyncEl) st.stun_auto_sync_router = !!stunAutoSyncEl.checked;
         var snapshot = JSON.parse(JSON.stringify(st));
         extSaveChain = extSaveChain.then(async function () {
           if (extSaveBlocked) return;
@@ -9868,6 +9870,7 @@
               '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
                 '<button type="button" class="wis-btn sm" id="stun-nat-btn">🔍 检测当前 NAT 类型</button>' +
                 '<button type="button" class="wis-btn sm" id="stun-sync-router">🔗 联动主路由放行</button>' +
+                '<label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap;cursor:pointer;padding:0 4px" title="开启后，新增或启用 STUN 穿透规则时自动联动主路由下发 DNAT 与防火墙放行"><input type="checkbox" id="stun-auto-sync" ' + (st.stun_auto_sync_router ? 'checked' : '') + '> 自动放行</label>' +
                 '<button type="button" class="wis-btn sm" id="stun-ref-btn">🔄 刷新映射</button>' +
               '</div>' +
             '</div>' +
@@ -9890,8 +9893,13 @@
               '<thead><tr><th>启用</th><th>名称</th><th>协议 / 源端口 → 目标</th><th>对外域名（导出用）</th><th>实时公网映射地址</th><th>保活 / Webhook / 流量</th><th style="text-align:right">操作</th></tr></thead>' +
               '<tbody>' + (stunList.length ? stunList.map(function (sr, si) {
                 var ss = stunStats[sr.id] || {};
+                var pubHostClean = String(sr.public_host || '').trim();
+                var pubDomainAddr = (pubHostClean && ss.public_port) ? (pubHostClean + ':' + ss.public_port) : '';
                 var pubHtml = ss.public_addr
-                  ? ('<span class="wis-pill ok wis-mono" style="cursor:pointer" data-stun-cp="' + esc(ss.public_addr) + '" title="点击复制公网地址">' + esc(ss.public_addr) + ' 📋</span>')
+                  ? ('<div style="display:flex;flex-direction:column;align-items:flex-start;gap:4px">' +
+                      '<span class="wis-pill ok wis-mono" style="cursor:pointer" data-stun-cp="' + esc(ss.public_addr) + '" title="点击复制公网 IP:端口">' + esc(ss.public_addr) + ' 📋</span>' +
+                      (pubDomainAddr ? ('<span class="wis-pill acc wis-mono" style="cursor:pointer" data-stun-cp="' + esc(pubDomainAddr) + '" title="点击复制域名:端口">' + esc(pubDomainAddr) + ' 📋</span>') : '') +
+                    '</div>')
                   : (ss.last_error ? ('<span class="wis-pill bad" title="' + esc(ss.last_error) + '">异常: ' + esc(ss.last_error.slice(0, 26)) + '</span>') : '<span class="wis-muted">打洞探测中…</span>');
                 var meta = [];
                 if (ss.last_beat_at) meta.push('心跳 ' + ss.last_beat_at);
@@ -10316,30 +10324,46 @@
       var stunRef = document.getElementById('stun-ref-btn');
       if (stunRef) stunRef.onclick = function () { loadExternalAccessPage(); };
       var stunSyncBtn = document.getElementById('stun-sync-router');
-      if (stunSyncBtn) {
-        stunSyncBtn.onclick = async function () {
+      async function runSTUNRouterSync(isAuto) {
+        if (stunSyncBtn) {
           stunSyncBtn.disabled = true;
-          stunSyncBtn.textContent = '⏳ 正在同步到主路由…';
-          try {
-            var sr = await api('/router-adapter/sync-inbounds', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-            if (sr.manual && sr.script) {
-              try { await navigator.clipboard.writeText(sr.script); } catch (_) {}
-              toast((sr.message || '已生成主路由联动脚本') + '（已复制脚本到剪贴板）');
-            } else {
-              toast(sr.message || '已同步外网与 STUN 端口到主路由');
-              loadExternalAccessPage();
-            }
-          } catch (e) {
-            toast('主路由联动失败：' + e.message, true);
-          } finally {
+          stunSyncBtn.textContent = isAuto ? '⏳ 自动放行中…' : '⏳ 正在同步到主路由…';
+        }
+        try {
+          var sr = await api('/router-adapter/sync-inbounds', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+          if (sr.manual && sr.script) {
+            try { await navigator.clipboard.writeText(sr.script); } catch (_) {}
+            toast((sr.message || '已生成主路由联动脚本') + '（已复制脚本到剪贴板）');
+          } else {
+            toast((isAuto ? '已自动联动主路由放行：' : '') + (sr.message || '已同步外网与 STUN 端口到主路由'));
+            loadExternalAccessPage();
+          }
+        } catch (e) {
+          toast((isAuto ? '自动放行失败：' : '主路由联动失败：') + e.message, true);
+        } finally {
+          if (stunSyncBtn) {
             stunSyncBtn.disabled = false;
             stunSyncBtn.textContent = '🔗 联动主路由放行';
+          }
+        }
+      }
+      if (stunSyncBtn) {
+        stunSyncBtn.onclick = function () { runSTUNRouterSync(false); };
+      }
+      var stunAutoSyncChk = document.getElementById('stun-auto-sync');
+      if (stunAutoSyncChk) {
+        stunAutoSyncChk.onchange = async function () {
+          var on = !!stunAutoSyncChk.checked;
+          st.stun_auto_sync_router = on;
+          await saveExtState(on ? '已开启 STUN 自动联动主路由放行' : '已关闭 STUN 自动联动主路由放行');
+          if (on && stunList.some(function (r) { return r && r.enabled && !r.router_synced; })) {
+            runSTUNRouterSync(true);
           }
         };
       }
       var stunAdd = document.getElementById('stun-add');
       if (stunAdd) {
-        stunAdd.onclick = function () {
+        stunAdd.onclick = async function () {
           var lp = Number(document.getElementById('stun-lport').value);
           var tgt = document.getElementById('stun-target').value.trim();
           var host = document.getElementById('stun-host').value.trim();
@@ -10358,14 +10382,23 @@
             keepalive_sec: 25,
             webhook_url: wh
           });
-          saveExtState('STUN 穿透规则已启动');
+          var autoSync = !!(stunAutoSyncChk && stunAutoSyncChk.checked);
+          await saveExtState('STUN 穿透规则已启动');
+          if (autoSync) runSTUNRouterSync(true);
         };
       }
       root.querySelectorAll('[data-stun-cp]').forEach(function (el) {
         el.onclick = function () { copyText(el.getAttribute('data-stun-cp')); };
       });
       root.querySelectorAll('[data-stun-en]').forEach(function (b) {
-        b.onchange = function () { stunList[Number(b.getAttribute('data-stun-en'))].enabled = b.checked; saveExtState(); };
+        b.onchange = async function () {
+          var idx = Number(b.getAttribute('data-stun-en'));
+          stunList[idx].enabled = b.checked;
+          var autoSync = !!(stunAutoSyncChk && stunAutoSyncChk.checked);
+          var needSync = autoSync && b.checked && !stunList[idx].router_synced;
+          await saveExtState();
+          if (needSync) runSTUNRouterSync(true);
+        };
       });
       root.querySelectorAll('[data-stun-host]').forEach(function (inp) {
         inp.onchange = function () {

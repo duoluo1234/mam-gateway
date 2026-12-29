@@ -111,12 +111,13 @@ type PortForwardRule struct {
 }
 
 type ExternalAccessState struct {
-	DDNS          []DDNSTask              `json:"ddns"`
-	Certificates  []ManagedCertificate    `json:"certificates"`
-	ProxyListener ReverseProxyListenerCfg `json:"proxy_listener"`
-	ReverseRules  []ReverseProxyRule      `json:"reverse_rules"`
-	PortForwards  []PortForwardRule       `json:"port_forwards"`
-	STUNTunnels   []STUNTunnelRule        `json:"stun_tunnels"`
+	DDNS               []DDNSTask              `json:"ddns"`
+	Certificates       []ManagedCertificate    `json:"certificates"`
+	ProxyListener      ReverseProxyListenerCfg `json:"proxy_listener"`
+	ReverseRules       []ReverseProxyRule      `json:"reverse_rules"`
+	PortForwards       []PortForwardRule       `json:"port_forwards"`
+	STUNTunnels        []STUNTunnelRule        `json:"stun_tunnels"`
+	STUNAutoSyncRouter bool                    `json:"stun_auto_sync_router,omitempty"`
 }
 
 func defaultExternalAccessState() ExternalAccessState {
