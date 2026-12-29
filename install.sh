@@ -169,17 +169,17 @@ if [[ ! -c /dev/net/tun ]]; then
   fi
 fi
 
-# 检测本机 TCP/UDP 端口是否已被占用
+# 检测本机 TCP/UDP 端口是否已被占用（兼容 BusyBox netstat/grep）
 port_in_use() {
   local p="$1"
   if command -v ss >/dev/null 2>&1; then
-    ss -tuln 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
+    ss -tuln 2>/dev/null | grep -qE "[:.]${p}([ \t]|$)" && return 0
   elif command -v netstat >/dev/null 2>&1; then
-    netstat -tuln 2>/dev/null | grep -qE "[:.]${p}[[:space:]]" && return 0
+    netstat -tuln 2>/dev/null | grep -qE "[:.]${p}([ \t]|$)" && return 0
   else
     local hex
     hex="$(printf '%04X' "$p")"
-    grep -qiE "^[[:space:]]*[0-9]+:[[:space:]]+[0-9A-F]+:${hex}[[:space:]]+" /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 2>/dev/null && return 0
+    grep -qiE "^[ \t]*[0-9]+:[ \t]+[0-9A-F]+:${hex}[ \t]+" /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 2>/dev/null && return 0
   fi
   return 1
 }
