@@ -568,9 +568,40 @@ func markSTUNTunnelsRouterSynced(routerType string) {
 	}
 }
 
+var (
+	stunLogsMu sync.Mutex
+	stunLogs   []string
+)
+
+func appendSTUNLog(ruleName, msg string) {
+	name := strings.TrimSpace(ruleName)
+	if name == "" {
+		name = "STUN"
+	}
+	line := fmt.Sprintf("[%s] [%s] %s", time.Now().Format("15:04:05"), name, msg)
+	stunLogsMu.Lock()
+	stunLogs = append(stunLogs, line)
+	if len(stunLogs) > 100 {
+		stunLogs = stunLogs[len(stunLogs)-100:]
+	}
+	stunLogsMu.Unlock()
+}
+
+func collectSTUNLogs() []string {
+	stunLogsMu.Lock()
+	defer stunLogsMu.Unlock()
+	out := make([]string, len(stunLogs))
+	copy(out, stunLogs)
+	return out
+}
+
 func (rn *stunRunner) updateMapping(ip string, port int) {
 	now := time.Now().Format("15:04:05")
 	rn.mu.Lock()
+	prevAddr := ""
+	if rn.publicIP != "" && rn.publicPort > 0 {
+		prevAddr = fmt.Sprintf("%s:%d", rn.publicIP, rn.publicPort)
+	}
 	ipChanged := (rn.publicIP != ip)
 	changed := (ipChanged || rn.publicPort != port)
 	rn.publicIP = ip
@@ -583,14 +614,25 @@ func (rn *stunRunner) updateMapping(ip string, port int) {
 	rule := rn.rule
 	rn.mu.Unlock()
 
+	if changed {
+		newAddr := fmt.Sprintf("%s:%d", ip, port)
+		if prevAddr == "" {
+			appendSTUNLog(rule.Name, fmt.Sprintf("打洞成功：%s:%d → 公网 %s", strings.ToUpper(rule.Protocol), rule.ListenPort, newAddr))
+		} else {
+			appendSTUNLog(rule.Name, fmt.Sprintf("公网映射变更：%s → %s", prevAddr, newAddr))
+		}
+	}
+
 	if changed && strings.TrimSpace(rule.WebhookURL) != "" {
 		go func() {
 			st, err := fireSTUNWebhook(rule, ip, port)
 			rn.mu.Lock()
 			if err != nil {
 				rn.lastWebhook = "失败: " + err.Error()
+				appendSTUNLog(rule.Name, "Webhook 推送失败："+err.Error())
 			} else {
 				rn.lastWebhook = "已推送 " + st
+				appendSTUNLog(rule.Name, "Webhook 已推送 ("+st+")")
 			}
 			rn.mu.Unlock()
 		}()
@@ -602,8 +644,10 @@ func (rn *stunRunner) updateMapping(ip string, port int) {
 			rn.mu.Lock()
 			if err != nil {
 				rn.lastDNSSync = "失败: " + err.Error()
+				appendSTUNLog(rule.Name, fmt.Sprintf("Cloudflare A 记录同步失败 (%s): %v", rule.PublicHost, err))
 			} else {
 				rn.lastDNSSync = "A记录已同步 (" + time.Now().Format("15:04:05") + ")"
+				appendSTUNLog(rule.Name, fmt.Sprintf("Cloudflare A 记录已同步：%s → %s", rule.PublicHost, ip))
 			}
 			rn.mu.Unlock()
 		}()
@@ -612,8 +656,13 @@ func (rn *stunRunner) updateMapping(ip string, port int) {
 
 func (rn *stunRunner) setError(msg string) {
 	rn.mu.Lock()
+	prev := rn.lastError
 	rn.lastError = msg
+	name := rn.rule.Name
 	rn.mu.Unlock()
+	if msg != "" && msg != prev {
+		appendSTUNLog(name, "异常："+msg)
+	}
 }
 
 func (rn *stunRunner) snapshot() STUNTunnelStatus {
@@ -655,10 +704,14 @@ func (rn *stunRunner) stop() {
 		rn.keepConn = nil
 	}
 	rn.running = false
+	name := rn.rule.Name
+	port := rn.rule.ListenPort
 	rn.mu.Unlock()
+	appendSTUNLog(name, fmt.Sprintf("隧道已停止（本机端口 :%d）", port))
 }
 
 func startSTUNRunner(rule STUNTunnelRule) *stunRunner {
+	appendSTUNLog(rule.Name, fmt.Sprintf("启动穿透：%s :%d → %s", strings.ToUpper(rule.Protocol), rule.ListenPort, rule.TargetAddr))
 	ctx, cancel := context.WithCancel(context.Background())
 	rn := &stunRunner{rule: rule, cancel: cancel}
 	physIface := detectPhysicalIface()

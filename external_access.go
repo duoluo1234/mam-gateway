@@ -1138,7 +1138,7 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		pfRunnersMu.Unlock()
-		writeJSON(w, 200, map[string]any{"ok": true, "state": st, "pf_stats": stats, "stun_stats": collectSTUNStats(), "revision": rev})
+		writeJSON(w, 200, map[string]any{"ok": true, "state": st, "pf_stats": stats, "stun_stats": collectSTUNStats(), "stun_logs": collectSTUNLogs(), "revision": rev})
 
 	case sub == "state" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
 		var payload struct {

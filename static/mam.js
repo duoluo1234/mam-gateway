@@ -9650,11 +9650,13 @@
     }
   }
 
-  async function loadExternalAccessPage() {
+  async function loadExternalAccessPage(silent) {
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
     var loadToken = beginViewLoad();
-    root.innerHTML = '<div class="wis-card"><div class="wis-muted">正在加载外网入口套件（DDNS · 证书 · 反向代理 · 跟随 MAC 端口映射）…</div></div>';
+    if (!silent) {
+      root.innerHTML = '<div class="wis-card"><div class="wis-muted">正在加载外网入口套件（DDNS · 证书 · 反向代理 · 跟随 MAC 端口映射）…</div></div>';
+    }
     try {
       var res = await Promise.all([api('/external/state'), api('/clients'), api('/external/cftunnel/status').catch(function () { return null; })]);
       if (!isViewLoadCurrent(loadToken)) return;
@@ -9662,6 +9664,9 @@
       var st = (res[0] && res[0].state) || {};
       var pfStats = (res[0] && res[0].pf_stats) || {};
       var stunStats = (res[0] && res[0].stun_stats) || {};
+      var stunLogs = (res[0] && Array.isArray(res[0].stun_logs)) ? res[0].stun_logs : [];
+      window._extDetailsOpen = window._extDetailsOpen || {};
+      function detOpenAttr(key) { return window._extDetailsOpen[key] ? ' open' : ''; }
       var clients = (res[1] && res[1].clients) || [];
       var cfTun = res[2] || { installed: false, active: false, has_token: false, config: { enabled: false, protocol: 'http2', edge_ip: 'auto' }, logs: '' };
       var cfCfg = cfTun.config || { enabled: false, protocol: 'http2', edge_ip: 'auto' };
@@ -9729,7 +9734,8 @@
       if (!extTabsDef.some(function (t) { return t.id === curExtTab; })) curExtTab = 'ddns';
       var extPaneSty = function (id) { return 'display:' + (curExtTab === id ? 'flex' : 'none') + ';flex-direction:column;gap:14px'; };
       var extGuideBox = function (title, items) {
-        return '<details style="margin-top:2px;padding:10px 14px;border-radius:12px;background:rgba(15,23,42,.32);border:1px solid rgba(148,163,184,.16)">' +
+        var dkey = 'guide:' + title;
+        return '<details data-ext-det="' + esc(dkey) + '"' + detOpenAttr(dkey) + ' style="margin-top:2px;padding:10px 14px;border-radius:12px;background:rgba(15,23,42,.32);border:1px solid rgba(148,163,184,.16)">' +
           '<summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--w-tx);user-select:none">📖 ' + title + '</summary>' +
           '<div style="margin-top:10px;display:flex;flex-direction:column;gap:7px;font-size:12px;line-height:1.65;color:var(--w-mut)">' +
             items.map(function (it) { return '<div>' + it + '</div>'; }).join('') +
@@ -9932,6 +9938,10 @@
                 '</tr>';
               }).join('') : '<tr><td colspan="7" class="wis-muted" style="text-align:center;padding:14px">暂无 STUN 内网穿透规则（可先点击右上角「检测当前 NAT 类型」）</td></tr>') + '</tbody>' +
             '</table></div>' +
+            '<details data-ext-det="stun-logs"' + detOpenAttr('stun-logs') + ' style="margin-top:10px">' +
+              '<summary class="wis-muted" style="cursor:pointer;font-size:11.5px;user-select:none">查看近期 STUN 打洞与联动日志（共 ' + stunLogs.length + ' 条）</summary>' +
+              '<pre class="wis-mono" style="margin-top:6px;padding:10px;border-radius:8px;background:#0b1220;color:#cbd5e1;font-size:11px;max-height:180px;overflow:auto;white-space:pre-wrap">' + (stunLogs.length ? esc(stunLogs.join('\n')) : '暂无日志记录（启动规则、端口变化、DNS A 记录同步或 Webhook 推送时会自动记录）') + '</pre>' +
+            '</details>' +
           '</div>' +
           extGuideBox('使用说明与 NAT1 前置条件（STUN 内网穿透）', [
             '<b>1. 先测 NAT 类型：</b>点击右上角「🔍 检测当前 NAT 类型」。只有 <b>Full Cone (NAT1 / 全锥型)</b> 宽带支持任意外网客户端直连打洞；若为 <b>NAT3 / NAT4</b>（或主路由未开 Full Cone），建议直接使用「☁️ CF Tunnel」。',
@@ -10041,7 +10051,7 @@
                 : (cfTun.active
                     ? ('<div style="font-size:12px;margin-bottom:10px;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);color:#fde68a">⏳ 隧道进程已启动，但尚未连上 Cloudflare 边缘' + (cfTun.last_error ? ('：<code>' + esc(cfTun.last_error) + '</code>') : '') + '。请点击「保存并应用」重新生成直出配置，或展开下方日志排查。</div>')
                     : ''))) +
-            (cfTun.logs ? ('<details><summary class="wis-muted" style="cursor:pointer;font-size:11.5px">查看近期隧道连接日志（已自动脱敏）</summary><pre class="wis-mono" style="margin-top:6px;padding:10px;border-radius:8px;background:#0b1220;color:#cbd5e1;font-size:11px;max-height:180px;overflow:auto;white-space:pre-wrap">' + esc(cfTun.logs) + '</pre></details>') : '') +
+            (cfTun.logs ? ('<details data-ext-det="cft-logs"' + detOpenAttr('cft-logs') + '><summary class="wis-muted" style="cursor:pointer;font-size:11.5px">查看近期隧道连接日志（已自动脱敏）</summary><pre class="wis-mono" style="margin-top:6px;padding:10px;border-radius:8px;background:#0b1220;color:#cbd5e1;font-size:11px;max-height:180px;overflow:auto;white-space:pre-wrap">' + esc(cfTun.logs) + '</pre></details>') : '') +
           '</div>' +
           extGuideBox('使用说明与 Token / 权限获取指南（Cloudflare Tunnel）', [
             '<b>1. 获取 Tunnel Token（必填 · 用于连线）：</b>登录 <b>Cloudflare Zero Trust</b>（<code>one.dash.cloudflare.com</code>）→ 左侧 <b>Networks（网络）→ Connectors（连接器）/ Tunnels（隧道）→ Create a tunnel → 选择 Cloudflared</b> → 命名创建后，在页面安装命令 <code>cloudflared tunnel run --token eyJ...</code> 中仅复制 <code>eyJ...</code> 整段粘贴到上方输入框，勾选启用并「保存并应用」。',
@@ -10105,6 +10115,12 @@
           ]) +
           '</div>' +
         '</div>';
+
+      root.querySelectorAll('details[data-ext-det]').forEach(function (det) {
+        det.addEventListener('toggle', function () {
+          window._extDetailsOpen[det.getAttribute('data-ext-det')] = !!det.open;
+        });
+      });
 
       root.querySelectorAll('[data-ext-tab]').forEach(function (btn) {
         btn.onclick = function () {
@@ -10346,7 +10362,11 @@
         };
       }
       var stunRef = document.getElementById('stun-ref-btn');
-      if (stunRef) stunRef.onclick = function () { loadExternalAccessPage(); };
+      if (stunRef) stunRef.onclick = function () {
+        stunRef.disabled = true;
+        stunRef.textContent = '⏳ 刷新中…';
+        loadExternalAccessPage(true);
+      };
       var stunSyncBtn = document.getElementById('stun-sync-router');
       async function runSTUNRouterSync(isAuto) {
         if (stunSyncBtn) {
