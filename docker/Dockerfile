@@ -15,14 +15,15 @@ RUN apk add --no-cache \
       wireguard-tools tzdata && \
     ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
-# 容器内 systemd / journalctl 轻量兼容层（COPY --chmod 避免 OverlayFS 双倍层）
-COPY --chmod=0755 docker/systemctl /usr/local/bin/systemctl
-COPY --chmod=0755 docker/journalctl /usr/local/bin/journalctl
-COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/mam-entrypoint.sh
+# 容器内 systemd / journalctl 轻量兼容层（不使用 --chmod 以兼容未启用 BuildKit 的旧版 Docker）
+COPY docker/systemctl /usr/local/bin/systemctl
+COPY docker/journalctl /usr/local/bin/journalctl
+COPY docker/entrypoint.sh /usr/local/bin/mam-entrypoint.sh
 
 # 核心静态二进制（支持按需打包，默认 MosDNS + Mihomo + m@m Panel，sing-box 可选内置或面板一键按需装）
-COPY --chmod=0755 dist/mam-panel-linux-${TARGETARCH} /usr/local/bin/mam-panel
-COPY --chmod=0755 cores/linux-${TARGETARCH}/ /usr/local/bin/
+COPY dist/mam-panel-linux-${TARGETARCH} /usr/local/bin/mam-panel
+COPY cores/linux-${TARGETARCH}/ /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/*
 
 # 内置默认脱敏配置与压缩版离线分流规则集（首次启动自动解压，6MB -> 1.2MB）
 COPY --from=rules-pack /rules.tar.gz /opt/mam-defaults/rules.tar.gz
