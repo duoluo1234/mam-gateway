@@ -9884,7 +9884,7 @@
             '<div id="stun-nat-out" style="margin-bottom:8px"></div>' +
             '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center;padding:8px 10px;border-radius:10px;background:rgba(15,23,42,.35);border:1px solid rgba(148,163,184,.16)">' +
               '<span style="font-size:12px;font-weight:600;white-space:nowrap">🔑 CF 302 跳转 Token</span>' +
-              '<input id="stun-cf-tok" type="password" class="wis-inp wis-mono" placeholder="' + (st.stun_cf_token ? '已保存 CF 302 Token（留空保持不变）' : '可选：粘贴带 Dynamic Redirects:Edit 权限的 CF Token（留空自动复用 DDNS/CF Tunnel Token）') + '" style="flex:1;min-width:240px;font-size:11.5px">' +
+              '<input id="stun-cf-tok" type="password" class="wis-inp wis-mono" placeholder="' + (st.stun_cf_token ? '已保存 CF 302 Token（留空保持不变）' : '可选：粘贴带 Single Redirect:Edit 权限的 CF Token（留空自动复用 DDNS/CF Tunnel Token）') + '" style="flex:1;min-width:240px;font-size:11.5px">' +
               (st.stun_cf_token ? '<span class="wis-pill ok" style="font-size:10.5px">已配置</span>' : '<span class="wis-pill" style="font-size:10.5px">自动复用</span>') +
               '<button type="button" class="wis-btn sm" id="stun-cf-tok-save">保存 Token</button>' +
               (st.stun_cf_token ? '<button type="button" class="wis-btn sm" id="stun-cf-tok-clear" style="color:#f87171">清空</button>' : '') +
@@ -9968,7 +9968,7 @@
             '<b>6. 固定域名 302 自动跳转（免记端口 · 零中转服务器 · Cloudflare 免费版直接可用）：</b><br>' +
               '• <b>怎么用：</b>在规则里填写一个固定跳转域名（如 <code>go.example.com</code>，随时可点击该行回显到上方更换）。STUN 每次打洞拿到新端口后，面板会自动为该域名建好小黄云占位 DNS（<code>AAAA 100::</code>），并更新 Cloudflare <b>Dynamic Redirect Rule（302）</b>；你在外面永远只打开 <code>https://go.example.com</code>（无需记任何端口号），Cloudflare 边缘秒回 302 跳去最新的 <code>http://对外域名或公网IP:最新端口</code>，后续全部测速/视频大流量 <b>100% 直连你家不走中转</b>。<br>' +
               '• <b>获取 Cloudflare API Token（3 步）：</b>登录 <code>dash.cloudflare.com</code> → 右上角头像 → <b>My Profile → API Tokens → Create Token → Create Custom Token（创建自定义令牌）</b>，添加以下 3 条最小权限：<br>' +
-              '&nbsp;&nbsp;1) <code>Zone</code> → <b>Dynamic Redirects</b> → <b>Edit</b>（自动写入/更新 302 重定向规则）<br>' +
+              '&nbsp;&nbsp;1) <code>Zone</code> → <b>Single Redirect（单一重定向）</b> → <b>Edit（编辑）</b>（自动写入/更新 302 重定向规则）<br>' +
               '&nbsp;&nbsp;2) <code>Zone</code> → <b>DNS</b> → <b>Edit</b>（自动为跳转域名建小黄云代理占位记录）<br>' +
               '&nbsp;&nbsp;3) <code>Zone</code> → <b>Zone</b> → <b>Read</b>（自动匹配域名所属 Zone）<br>' +
               '&nbsp;&nbsp;Zone Resources 选你的目标域名 → 创建后粘贴到上方 <b>🔑 CF 302 跳转 Token</b> 保存即可（如果「双栈 DDNS」或「CF Tunnel」已配过含这 3 项权限的 Token，此处留空也会自动复用）。'
