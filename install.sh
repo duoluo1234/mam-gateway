@@ -23,14 +23,18 @@ SKIP_SINGBOX="${SKIP_SINGBOX:-0}"
 MODE="native"
 UNINSTALL=0
 
-for arg in "$@"; do
-  case "$arg" in
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --uninstall) UNINSTALL=1 ;;
     --docker) MODE="docker" ;;
-    --port=*) MAM_PORT="${arg#*=}" ;;
-    --version=*) MAM_VERSION="${arg#*=}" ;;
-    --gh-proxy=*) GH_PROXY="${arg#*=}" ;;
+    --port=*) MAM_PORT="${1#*=}" ;;
+    --port) shift; MAM_PORT="${1:-80}" ;;
+    --version=*) MAM_VERSION="${1#*=}" ;;
+    --version) shift; MAM_VERSION="${1:-latest}" ;;
+    --gh-proxy=*) GH_PROXY="${1#*=}" ;;
+    --gh-proxy) shift; GH_PROXY="${1:-}" ;;
   esac
+  shift || true
 done
 
 if [[ "$(id -u)" -ne 0 ]]; then
@@ -51,6 +55,14 @@ gh_url() {
   else
     echo "$raw"
   fi
+}
+
+# 兼容 BusyBox / OpenWrt（无 GNU install 命令）
+install_bin() {
+  local src="$1" dst="$2"
+  mkdir -p "$(dirname "$dst")"
+  cp -f "$src" "$dst"
+  chmod 0755 "$dst"
 }
 
 # 使用 github.com/<repo>/releases/latest 的 302 跳转拿最新 tag，彻底免疫 api.github.com 403 限流
@@ -179,12 +191,12 @@ if [[ "$MODE" == "docker" ]]; then
   tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "${TMP_DIR}/panel-ext"
   PANEL_BIN="$(find "${TMP_DIR}/panel-ext" -name mam-panel -type f | head -n 1)"
   [[ -n "$PANEL_BIN" ]] || { echo "❌ 解压包内未找到 mam-panel 二进制" >&2; exit 1; }
-  install -m 0755 "$PANEL_BIN" "${DOCKER_DIR}/dist/mam-panel-linux-${ARCH}"
+  install_bin "$PANEL_BIN" "${DOCKER_DIR}/dist/mam-panel-linux-${ARCH}"
 
   MOS_TAG="$(get_latest_tag "IrineSistiana/mosdns")"
   curl -fsSL -o "${TMP_DIR}/mosdns.zip" "$(gh_url "https://github.com/IrineSistiana/mosdns/releases/download/${MOS_TAG}/mosdns-linux-${ARCH}.zip")"
   unzip -qo "${TMP_DIR}/mosdns.zip" mosdns -d "$TMP_DIR"
-  install -m 0755 "${TMP_DIR}/mosdns" "${DOCKER_DIR}/cores/linux-${ARCH}/mosdns"
+  install_bin "${TMP_DIR}/mosdns" "${DOCKER_DIR}/cores/linux-${ARCH}/mosdns"
 
   MIH_TAG="$(get_latest_tag "MetaCubeX/mihomo")"
   MIH_FILE="$([[ "$ARCH" == "amd64" ]] && echo "mihomo-linux-amd64-compatible-${MIH_TAG}.gz" || echo "mihomo-linux-arm64-${MIH_TAG}.gz")"
@@ -199,15 +211,27 @@ if [[ "$MODE" == "docker" ]]; then
     SB_NAME="sing-box-${SB_VER}-linux-${ARCH}"
     curl -fsSL -o "${TMP_DIR}/sb.tar.gz" "$(gh_url "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/${SB_NAME}.tar.gz")"
     tar -xzf "${TMP_DIR}/sb.tar.gz" -C "$TMP_DIR" "${SB_NAME}/sing-box"
-    install -m 0755 "${TMP_DIR}/${SB_NAME}/sing-box" "${DOCKER_DIR}/cores/linux-${ARCH}/sing-box"
+    install_bin "${TMP_DIR}/${SB_NAME}/sing-box" "${DOCKER_DIR}/cores/linux-${ARCH}/sing-box"
   fi
 
   echo "[Docker 3/4] 构建本地镜像 mam-gateway:latest..."
   docker build --build-arg "TARGETARCH=${ARCH}" -f "${DOCKER_DIR}/docker/Dockerfile" -t mam-gateway:latest "${DOCKER_DIR}"
 
   echo "[Docker 4/4] 启动 Docker Compose 服务 (端口 :${MAM_PORT})..."
-  sed -i "s/MAM_PORT=80/MAM_PORT=${MAM_PORT}/g" "${DOCKER_DIR}/docker/docker-compose.yml"
-  (cd "${DOCKER_DIR}/docker" && docker compose up -d)
+  COMPOSE_FILE="${DOCKER_DIR}/docker-compose.yml"
+  cp -f "${DOCKER_DIR}/docker/docker-compose.yml" "$COMPOSE_FILE"
+  sed -i "s/MAM_PORT=80/MAM_PORT=${MAM_PORT}/g" "$COMPOSE_FILE"
+  if docker compose version >/dev/null 2>&1; then
+    (cd "${DOCKER_DIR}" && docker compose up -d)
+  elif command -v docker-compose >/dev/null 2>&1; then
+    if ! grep -q '^version:' "$COMPOSE_FILE"; then
+      sed -i '1i version: "3.8"' "$COMPOSE_FILE"
+    fi
+    (cd "${DOCKER_DIR}" && docker-compose up -d)
+  else
+    echo "❌ 未检测到 docker compose 或 docker-compose 命令，请先安装后重试。" >&2
+    exit 1
+  fi
   echo "=============================================================="
   echo "  ✅ m@m Gateway ${MAM_VERSION} Docker 版部署完成！"
   echo "  📂 数据目录: ${DOCKER_DIR}/data/"
@@ -275,7 +299,7 @@ if [[ ! -x /usr/local/bin/mosdns ]]; then
   MOS_URL="https://github.com/IrineSistiana/mosdns/releases/download/${MOS_TAG}/mosdns-linux-${ARCH}.zip"
   curl -fsSL -o "${TMP_DIR}/mosdns.zip" "$(gh_url "$MOS_URL")"
   unzip -qo "${TMP_DIR}/mosdns.zip" mosdns -d "$TMP_DIR"
-  install -m 0755 "${TMP_DIR}/mosdns" /usr/local/bin/mosdns
+  install_bin "${TMP_DIR}/mosdns" /usr/local/bin/mosdns
 fi
 
 if [[ ! -x /usr/local/bin/mihomo ]]; then
@@ -289,7 +313,7 @@ if [[ ! -x /usr/local/bin/mihomo ]]; then
   MIH_URL="https://github.com/MetaCubeX/mihomo/releases/download/${MIH_TAG}/${MIH_FILE}"
   curl -fsSL -o "${TMP_DIR}/mihomo.gz" "$(gh_url "$MIH_URL")"
   gzip -dc "${TMP_DIR}/mihomo.gz" > "${TMP_DIR}/mihomo"
-  install -m 0755 "${TMP_DIR}/mihomo" /usr/local/bin/mihomo
+  install_bin "${TMP_DIR}/mihomo" /usr/local/bin/mihomo
 fi
 
 if [[ "$SKIP_SINGBOX" != "1" && ! -x /usr/local/bin/sing-box ]]; then
@@ -300,7 +324,7 @@ if [[ "$SKIP_SINGBOX" != "1" && ! -x /usr/local/bin/sing-box ]]; then
   SB_URL="https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/${SB_NAME}.tar.gz"
   curl -fsSL -o "${TMP_DIR}/sing-box.tar.gz" "$(gh_url "$SB_URL")"
   tar -xzf "${TMP_DIR}/sing-box.tar.gz" -C "$TMP_DIR" "${SB_NAME}/sing-box"
-  install -m 0755 "${TMP_DIR}/${SB_NAME}/sing-box" /usr/local/bin/sing-box
+  install_bin "${TMP_DIR}/${SB_NAME}/sing-box" /usr/local/bin/sing-box
 fi
 
 echo "[5/7] 初始化默认配置与离线规则集（绝不覆盖已有配置）..."
