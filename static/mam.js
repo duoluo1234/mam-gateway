@@ -3454,6 +3454,7 @@
                 '<button type="button" class="wis-tab ' + (isSmart ? 'on' : '') + '" style="padding:4px 10px;font-size:12px" data-mg="' + esc(gName) + '" data-mv="smart">竞速</button>' +
               '</div>' +
               '<button type="button" class="wis-btn sm" data-test-g="' + esc(gName) + '">测速</button>' +
+              '<button type="button" class="wis-btn sm" style="color:var(--bad)" data-del-g="' + esc(gName) + '">删除</button>' +
             '</div>' +
           '</div>' +
           (br.length ? '<div class="wis-row" style="margin-top:8px;flex-wrap:wrap;gap:6px"><span class="wis-muted" style="font-size:11.5px">承接规则 (' + br.length + ')：</span>' + br.map(function (rn) { return '<span class="wis-pill acc" style="cursor:pointer" data-go-rules="1">' + esc(rn) + '</span>'; }).join('') + '</div>' : '') +
@@ -3466,6 +3467,18 @@
       root.querySelectorAll('[data-qsel]').forEach(function (sel) {
         sel.onchange = async function () {
           try { await api('/proxies/select', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group: sel.dataset.qsel, node: sel.value }) }); toast('已切换 ' + sel.dataset.qsel); loadGroups(); } catch (e) { toast(e.message, true); }
+        };
+      });
+      root.querySelectorAll('[data-del-g]').forEach(function (b) {
+        b.onclick = async function () {
+          var gn = b.dataset.delG;
+          if (!confirm('确认删除分组「' + gn + '」？（指向该组的分流规则将自动回退至 🚀 默认代理）')) return;
+          b.disabled = true;
+          try {
+            await api('/groups/' + encodeURIComponent(gn), { method: 'DELETE' });
+            toast('已删除分组「' + gn + '」');
+            loadGroups();
+          } catch (e) { toast('删除失败: ' + e.message, true); b.disabled = false; }
         };
       });
       root.querySelectorAll('[data-tog-grp]').forEach(function (hd) {
