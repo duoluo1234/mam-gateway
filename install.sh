@@ -434,7 +434,7 @@ if [[ "$MODE" == "docker" ]]; then
       fi
     fi
   fi
-  docker build --build-arg "TARGETARCH=${ARCH}" -f "${DOCKER_DIR}/docker/Dockerfile" -t mam-gateway:latest "${DOCKER_DIR}"
+  docker build --network host --build-arg "TARGETARCH=${ARCH}" -f "${DOCKER_DIR}/docker/Dockerfile" -t mam-gateway:latest "${DOCKER_DIR}"
 
   echo "[Docker 4/4] 启动 Docker Compose 服务 (Web :${MAM_PORT} / DNS :${MOSDNS_PORT})..."
   apply_deferred_dnsmasq_migration

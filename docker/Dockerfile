@@ -10,9 +10,13 @@ ARG TARGETARCH
 ENV TZ=Asia/Shanghai \
     MAM_PORT=80
 
-RUN apk add --no-cache \
+RUN (apk add --no-cache \
       bash ca-certificates curl openssl iproute2 iptables iptables-legacy ethtool \
-      wireguard-tools tzdata gcompat && \
+      wireguard-tools tzdata gcompat || \
+    (sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories && \
+     apk add --no-cache \
+      bash ca-certificates curl openssl iproute2 iptables iptables-legacy ethtool \
+      wireguard-tools tzdata gcompat)) && \
     ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
 # 容器内 systemd / journalctl 轻量兼容层（不使用 --chmod 以兼容未启用 BuildKit 的旧版 Docker）
