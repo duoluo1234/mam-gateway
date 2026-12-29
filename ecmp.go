@@ -434,7 +434,6 @@ func startECMPRuntime(it ECMPItem) (*ecmpRuntime, error) {
 		events:    make([]ECMPEvent, 0, 30),
 	}
 	target := net.JoinHostPort(it.TargetHost, strconv.Itoa(it.TargetPort))
-	bindIP := resolveECMPBindIP(it.BindIP)
 	race := it.RaceCount
 	if race < 1 {
 		race = 2
@@ -459,6 +458,16 @@ func startECMPRuntime(it ECMPItem) (*ecmpRuntime, error) {
 				defer client.Close()
 				if tc, ok := client.(*net.TCPConn); ok {
 					_ = tc.SetNoDelay(true)
+					_ = tc.SetKeepAlive(true)
+					_ = tc.SetKeepAlivePeriod(30 * time.Second)
+				}
+				// Dynamically resolve bindIP on dial so DHCP delay or IP changes never cause utun self-loop
+				bindIP := resolveECMPBindIP(it.BindIP)
+				if bindIP == "" {
+					if _, ierr := net.InterfaceByName("utun"); ierr == nil {
+						rt.recordFailure(fmt.Errorf("物理出口 IPv4 尚未就绪，已拒绝无绑定拨号以防 utun 自环"))
+						return
+					}
 				}
 				up, rtt, derr := ecmpRaceDial(ctx, target, bindIP, race, 3*time.Second)
 				if derr != nil {
@@ -466,6 +475,10 @@ func startECMPRuntime(it ECMPItem) (*ecmpRuntime, error) {
 					return
 				}
 				defer up.Close()
+				if utc, ok := up.(*net.TCPConn); ok {
+					_ = utc.SetKeepAlive(true)
+					_ = utc.SetKeepAlivePeriod(30 * time.Second)
+				}
 				rt.recordSuccess(rtt)
 				rt.activeConns.Add(1)
 				defer rt.activeConns.Add(-1)
@@ -478,6 +491,7 @@ func startECMPRuntime(it ECMPItem) (*ecmpRuntime, error) {
 					if tc, ok := dst.(*net.TCPConn); ok {
 						_ = tc.CloseWrite()
 					}
+					_ = dst.SetReadDeadline(time.Now().Add(30 * time.Second))
 				}
 				go copyHalf(client, up)
 				go copyHalf(up, client)
@@ -485,7 +499,11 @@ func startECMPRuntime(it ECMPItem) (*ecmpRuntime, error) {
 			}(c)
 		}
 	}()
-	log.Printf("[ECMP] 通道 %s 已启动：%s -> %s（并发=%d 路，快路<=%dms，绑定=%s）", it.Name, addr, target, race, it.FastMs, bindIP)
+	initBindIP := resolveECMPBindIP(it.BindIP)
+	if initBindIP == "" {
+		initBindIP = "auto"
+	}
+	log.Printf("[ECMP] 通道 %s 已启动：%s -> %s（并发=%d 路，快路<=%dms，绑定=%s）", it.Name, addr, target, race, it.FastMs, initBindIP)
 	return rt, nil
 }
 

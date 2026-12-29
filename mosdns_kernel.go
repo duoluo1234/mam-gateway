@@ -567,7 +567,7 @@ func syncQUICBlockToProxyConfig(enable bool, dnsMode string) error {
 	}
 	wantRule := enable && dnsMode != "" && dnsMode != "fakeip"
 	if wantRule {
-		block := quicBlockBeginMark + "\n  - AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((GEOIP,CN)))),REJECT\n" + quicBlockEndMark + "\n"
+		block := quicBlockBeginMark + "\n  - AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((GEOIP,PRIVATE,no-resolve))),(NOT,((GEOIP,CN,no-resolve)))),REJECT\n" + quicBlockEndMark + "\n"
 		if idx := strings.Index(cfgText, "\nrules:\n"); idx >= 0 {
 			ins := idx + len("\nrules:\n")
 			cfgText = cfgText[:ins] + block + cfgText[ins:]
@@ -612,6 +612,18 @@ func applyProxyQUICBlock(enable bool) error {
 				break
 			}
 		}
+	}
+	// 同步 rules-state.json 中的 block-quic 开关，避免两套 QUIC 开关分裂导致关不掉
+	rst := loadRulesState()
+	rChanged := false
+	for i := range rst.Items {
+		if rst.Items[i].ID == "block-quic" && rst.Items[i].Enabled != enable {
+			rst.Items[i].Enabled = enable
+			rChanged = true
+		}
+	}
+	if rChanged {
+		_ = saveRulesStateFile(rst)
 	}
 	// Real-IP 模式下同步代理内核非 CN UDP/443 规则（Fake-IP 下无变更不触发重载）
 	dnsCfg := loadMosDNSConfig()

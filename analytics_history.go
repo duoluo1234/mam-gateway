@@ -182,8 +182,8 @@ func recordLongTermAnalyticsSample(snap TrafficBarSnapshot) {
 	}
 	analyticsLastSampleT = now
 
-	upDelta := uint64(float64(snap.UpBps) * dtSec)
-	downDelta := uint64(float64(snap.DownBps) * dtSec)
+	upDelta := uint64(float64(snap.UpBps) * dtSec / 8.0)
+	downDelta := uint64(float64(snap.DownBps) * dtSec / 8.0)
 	var dnsDelta int64
 	if analyticsLastDNSTot > 0 {
 		if dnsTotal >= analyticsLastDNSTot {

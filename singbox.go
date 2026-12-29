@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -520,6 +523,7 @@ func parseMihomoGroups(cfgText string) []parsedMihomoGroup {
 		}
 		return out
 	}
+	listMode := "" // "" | "proxies" | "use"
 	for _, raw := range lines {
 		trim := strings.TrimSpace(raw)
 		if !strings.HasPrefix(raw, " ") && strings.HasSuffix(trim, ":") {
@@ -527,6 +531,7 @@ func parseMihomoGroups(cfgText string) []parsedMihomoGroup {
 				flush()
 			}
 			inGroups = (trim == "proxy-groups:")
+			listMode = ""
 			continue
 		}
 		if !inGroups || trim == "" || strings.HasPrefix(trim, "#") {
@@ -534,26 +539,96 @@ func parseMihomoGroups(cfgText string) []parsedMihomoGroup {
 		}
 		if strings.HasPrefix(raw, "  - name:") {
 			flush()
+			listMode = ""
 			name := strings.TrimSpace(strings.TrimPrefix(trim, "- name:"))
-			name = strings.Trim(name, `"'`)
+			if uq, err := strconv.Unquote(name); err == nil {
+				name = uq
+			} else {
+				name = strings.Trim(name, `"'`)
+			}
 			cur = &parsedMihomoGroup{Name: name, Type: "select"}
 			continue
 		}
 		if cur == nil {
 			continue
 		}
+		if strings.HasPrefix(trim, "- ") && listMode != "" {
+			val := strings.TrimSpace(strings.TrimPrefix(trim, "- "))
+			if uq, err := strconv.Unquote(val); err == nil {
+				val = uq
+			} else {
+				val = strings.Trim(val, `"'`)
+			}
+			if val != "" {
+				if listMode == "proxies" {
+					cur.Proxies = append(cur.Proxies, val)
+				} else if listMode == "use" {
+					cur.Use = append(cur.Use, val)
+				}
+			}
+			continue
+		}
+		listMode = ""
 		if strings.HasPrefix(trim, "type:") {
 			cur.Type = strings.Trim(strings.TrimSpace(strings.TrimPrefix(trim, "type:")), `"'`)
 		} else if strings.HasPrefix(trim, "proxies:") {
-			cur.Proxies = parseInlineList(strings.TrimPrefix(trim, "proxies:"))
+			rest := strings.TrimSpace(strings.TrimPrefix(trim, "proxies:"))
+			if rest == "" {
+				listMode = "proxies"
+			} else {
+				cur.Proxies = parseInlineList(rest)
+			}
 		} else if strings.HasPrefix(trim, "use:") {
-			cur.Use = parseInlineList(strings.TrimPrefix(trim, "use:"))
+			rest := strings.TrimSpace(strings.TrimPrefix(trim, "use:"))
+			if rest == "" {
+				listMode = "use"
+			} else {
+				cur.Use = parseInlineList(rest)
+			}
 		} else if strings.HasPrefix(trim, "filter:") {
-			cur.Filter = strings.Trim(strings.TrimSpace(strings.TrimPrefix(trim, "filter:")), `"'`)
+			fv := strings.TrimSpace(strings.TrimPrefix(trim, "filter:"))
+			if uq, err := strconv.Unquote(fv); err == nil {
+				cur.Filter = uq
+			} else {
+				cur.Filter = strings.Trim(fv, `"'`)
+			}
 		}
 	}
 	flush()
 	return groups
+}
+
+func collectEffectiveClientPoliciesForSingBox() map[string]string {
+	merged := loadClientPolicies()
+	st := loadDeviceGroupsState()
+	now := time.Now()
+	groupByID := map[string]DeviceGroupDef{}
+	for _, g := range st.Groups {
+		groupByID[g.ID] = g
+	}
+	macIPv6s := collectLiveMACToIPv6Map()
+	for _, mem := range st.Members {
+		g, ok := groupByID[mem.GroupID]
+		if !ok {
+			continue
+		}
+		tgt, _ := effectiveGroupTarget(g, now)
+		if ip := strings.TrimSpace(mem.LastIP); net.ParseIP(ip) != nil {
+			if tgt == "" {
+				delete(merged, ip)
+			} else {
+				merged[ip] = tgt
+			}
+		}
+		for _, v6 := range macIPv6s[normalizeMAC(mem.MAC)] {
+			if tgt == "" {
+				delete(merged, v6)
+			} else {
+				merged[v6] = tgt
+			}
+		}
+	}
+	return merged
 }
 
 func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
@@ -571,10 +646,24 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 	for k := range urls {
 		provNames = append(provNames, k)
 	}
+	sort.Strings(provNames)
 	byProv, allRaw, err := parseProviderProxies(cfgDir, provNames)
 	if err != nil {
 		rep.Error = err.Error()
 		return nil, rep, err
+	}
+	// Include static ECMP proxies from mihomo config.yaml
+	for _, line := range strings.Split(extractManagedBlock(cfgText, ecmpManagedProxiesBegin, ecmpManagedProxiesEnd), "\n") {
+		trim := strings.TrimSpace(line)
+		if !strings.HasPrefix(trim, "- {") {
+			continue
+		}
+		var rawNode map[string]any
+		if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(trim, "-"))), &rawNode) == nil {
+			if nm := strVal(rawNode, "name"); nm != "" {
+				allRaw = append(allRaw, rawNode)
+			}
+		}
 	}
 	rep.TotalNodes = len(allRaw)
 
@@ -637,7 +726,13 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 		}
 		var re *regexp.Regexp
 		if g.Filter != "" {
-			re, _ = regexp.Compile(g.Filter)
+			var rerr error
+			re, rerr = regexp.Compile(g.Filter)
+			if rerr != nil {
+				err := fmt.Errorf("代理组 %q 的过滤正则 %q 无效: %v", g.Name, g.Filter, rerr)
+				rep.Error = err.Error()
+				return nil, rep, err
+			}
 		}
 		for _, prov := range g.Use {
 			for _, raw := range byProv[prov] {
@@ -687,71 +782,60 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 	var ruleSets []map[string]any
 	seenRS := map[string]bool{}
 
-	// 1. Hijack DNS inbound (127.0.0.1:7874 for LocalDNS Fake-IP) & sniff
+	// Determine detour for remote .srs rule-sets so CN networks never fail fetching raw.githubusercontent.com
+	srsDetour := "DIRECT"
+	if groupNames["🚀 默认代理"] {
+		srsDetour = "🚀 默认代理"
+	} else if groupNames["🐟 漏网之鱼"] {
+		srsDetour = "🐟 漏网之鱼"
+	}
+
+	mosCfg := loadMosDNSConfig()
+	isRealIP := mosCfg.Mode != "" && mosCfg.Mode != "fakeip"
+
+	// 1. Hijack DNS inbound (127.0.0.1:7874 for LocalDNS Fake-IP), sniff, and block mixed-in SSRF to loopback/link-local
+	sniffRule := map[string]any{"action": "sniff"}
+	if isRealIP {
+		sniffRule["override_destination"] = true
+	}
 	routeRules = append(routeRules,
 		map[string]any{"inbound": "dns-in", "action": "hijack-dns"},
-		map[string]any{"action": "sniff"},
+		map[string]any{"inbound": "mixed-in", "ip_cidr": []string{"127.0.0.0/8", "::1/128", "169.254.0.0/16", "fe80::/10"}, "action": "reject"},
+		sniffRule,
 		map[string]any{"protocol": "dns", "action": "hijack-dns"},
 	)
-	// Sync QUIC UDP/443 block with managed rule "block-quic" (only when Target is REJECT)
-	st := loadRulesState()
-	blockQuic := false
-	blockQuicExcludeCN := false
-	for _, it := range st.Items {
-		if it.Enabled && strings.EqualFold(strings.TrimSpace(it.Target), "REJECT") &&
-			(it.ID == "block-quic" || (strings.Contains(it.Key, "DST-PORT,443") && strings.Contains(strings.ToLower(it.Key), "udp"))) {
-			blockQuic = true
-			if strings.Contains(strings.ToUpper(it.Key), "GEOIP,CN") {
-				blockQuicExcludeCN = true
-			}
-			break
+
+	// 1.5 Inject merged client policies & MAC device groups (including kids-bedtime REJECT)
+	if mergedPols := collectEffectiveClientPoliciesForSingBox(); len(mergedPols) > 0 {
+		pKeys := make([]string, 0, len(mergedPols))
+		for k := range mergedPols {
+			pKeys = append(pKeys, k)
 		}
-	}
-	if blockQuic {
-		if blockQuicExcludeCN {
-			// Pick a tag that cannot collide with a user-managed rule-set key.
-			cnTag := "__mam_geoip_cn"
-			for i := 1; seenRS[cnTag]; i++ {
-				cnTag = fmt.Sprintf("__mam_geoip_cn_%d", i)
+		sort.Strings(pKeys)
+		for _, ipStr := range pKeys {
+			tgt := strings.TrimSpace(mergedPols[ipStr])
+			if tgt == "" {
+				continue
 			}
-			seenRS[cnTag] = true
-			ruleSets = append(ruleSets, map[string]any{
-				"tag":             cnTag,
-				"type":            "remote",
-				"format":          "binary",
-				"url":             "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs",
-				"download_detour": "DIRECT",
-				"update_interval": "24h",
-			})
-			// Do NOT force global UDP/443 resolve through dns-local (223.5.5.5).
-			// For domain/Fake-IP traffic, match the CN domains maintained by
-			// MosDNS locally as well. This avoids both DNS leakage and the
-			// previous behaviour where IP-only conditions rejected every
-			// domain-based QUIC connection.
-			quicRules := []map[string]any{
-				{"network": "udp", "port": 443},
-				{"ip_is_private": true, "invert": true},
-				{"rule_set": []string{cnTag}, "invert": true},
+			cidr := ipStr
+			if !strings.Contains(cidr, "/") {
+				if parsed := net.ParseIP(cidr); parsed != nil {
+					if parsed.To4() != nil {
+						cidr += "/32"
+					} else {
+						cidr += "/128"
+					}
+				}
 			}
-			cnSuffixes, cnExact := loadCNRouteLists()
-			if len(cnSuffixes) > 0 {
-				quicRules = append(quicRules, map[string]any{"domain_suffix": cnSuffixes, "invert": true})
+			if strings.EqualFold(tgt, "REJECT") {
+				routeRules = append(routeRules, map[string]any{"source_ip_cidr": []string{cidr}, "action": "reject"})
+			} else if groupNames[tgt] || validNodeTags[tgt] {
+				routeRules = append(routeRules, map[string]any{"source_ip_cidr": []string{cidr}, "outbound": tgt})
 			}
-			if len(cnExact) > 0 {
-				quicRules = append(quicRules, map[string]any{"domain": cnExact, "invert": true})
-			}
-			routeRules = append(routeRules, map[string]any{
-				"type":   "logical",
-				"mode":   "and",
-				"rules":  quicRules,
-				"action": "reject",
-			})
-		} else {
-			routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "action": "reject"})
 		}
 	}
 
-	// 2. Custom direct / proxy domains
+	// 2. Custom direct / proxy domains (placed before QUIC block to match Mihomo priority)
 	if dirB, err := os.ReadFile(filepath.Join(*customDir, "custom-direct.yaml")); err == nil {
 		if doms := parsePayloadYAML(string(dirB)); len(doms) > 0 {
 			suffixes, exact := splitCustomDomains(doms)
@@ -779,17 +863,78 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 		}
 	}
 
+	// 2.5 Sync QUIC UDP/443 block with managed rule "block-quic" AND /etc/mam/quic-block.json
+	// Use binary geosite-cn.srs instead of inlining tens of thousands of CN domains into JSON.
+	st := loadRulesState()
+	blockQuic := isProxyQUICBlockConfigured()
+	blockQuicExcludeCN := true
+	for _, it := range st.Items {
+		if it.ID == "block-quic" {
+			blockQuic = it.Enabled && strings.EqualFold(strings.TrimSpace(it.Target), "REJECT")
+			blockQuicExcludeCN = strings.Contains(strings.ToUpper(it.Key), "GEOIP,CN")
+			break
+		}
+	}
+	if blockQuic {
+		if blockQuicExcludeCN {
+			cnIPTag := "__mam_geoip_cn"
+			for i := 1; seenRS[cnIPTag]; i++ {
+				cnIPTag = fmt.Sprintf("__mam_geoip_cn_%d", i)
+			}
+			seenRS[cnIPTag] = true
+			ruleSets = append(ruleSets, map[string]any{
+				"tag":             cnIPTag,
+				"type":            "remote",
+				"format":          "binary",
+				"url":             "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs",
+				"download_detour": srsDetour,
+				"update_interval": "24h",
+			})
+			cnSiteTag := "__mam_geosite_cn"
+			for i := 1; seenRS[cnSiteTag]; i++ {
+				cnSiteTag = fmt.Sprintf("__mam_geosite_cn_%d", i)
+			}
+			seenRS[cnSiteTag] = true
+			ruleSets = append(ruleSets, map[string]any{
+				"tag":             cnSiteTag,
+				"type":            "remote",
+				"format":          "binary",
+				"url":             "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.srs",
+				"download_detour": srsDetour,
+				"update_interval": "24h",
+			})
+			routeRules = append(routeRules, map[string]any{
+				"type": "logical",
+				"mode": "and",
+				"rules": []map[string]any{
+					{"network": "udp", "port": 443},
+					{"ip_is_private": true, "invert": true},
+					{"rule_set": []string{cnIPTag, cnSiteTag}, "invert": true},
+				},
+				"action": "reject",
+			})
+		} else {
+			routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "action": "reject"})
+		}
+	}
+
 	// 3. Managed rules from rules-state.json
 	for _, it := range st.Items {
-		if !it.Enabled {
+		if !it.Enabled || it.ID == "block-quic" {
 			continue
 		}
 		target := it.Target
 		isReject := (target == "REJECT")
 		if !isReject && !groupNames[target] {
-			target = "🚀 默认代理"
-			if !groupNames[target] {
-				target = "DIRECT"
+			if validNodeTags[target] {
+				// Direct leaf outbound tag is natively supported in sing-box
+			} else if groupNames["🎯 "+target] {
+				target = "🎯 " + target
+			} else {
+				target = "🚀 默认代理"
+				if !groupNames[target] {
+					target = "DIRECT"
+				}
 			}
 		}
 		switch it.Kind {
@@ -805,7 +950,7 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 					"type":            "remote",
 					"format":          "binary",
 					"url":             srsURL,
-					"download_detour": "DIRECT",
+					"download_detour": srsDetour,
 					"update_interval": "24h",
 				})
 			}
@@ -817,7 +962,7 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 			}
 			routeRules = append(routeRules, r)
 		case "yaml_classical", "yaml_domain", "yaml_ipcidr":
-			// Try reading cached Clash YAML/LIST ruleset file and converting rules inline for sing-box
+			// Split each matcher kind into separate sing-box route rules so they compose with OR semantics (not AND)
 			key := sanitizeKey(it.Key)
 			_, _, ext := resolveRuleProviderSpec(it)
 			cacheFile := filepath.Join(cfgDir, "ruleset", key+"."+ext)
@@ -834,7 +979,11 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 						continue
 					}
 					if it.Kind == "yaml_domain" {
-						sufs = append(sufs, strings.TrimPrefix(strings.TrimPrefix(t, "+."), "."))
+						if strings.HasPrefix(t, "+.") || strings.HasPrefix(t, ".") {
+							sufs = append(sufs, strings.TrimPrefix(strings.TrimPrefix(t, "+."), "."))
+						} else {
+							doms = append(doms, t)
+						}
 						continue
 					}
 					if it.Kind == "yaml_ipcidr" {
@@ -855,20 +1004,11 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 						}
 					}
 				}
-				if len(doms) > 0 || len(sufs) > 0 || len(kws) > 0 || len(cidrs) > 0 {
-					r := map[string]any{}
-					if len(doms) > 0 {
-						r["domain"] = doms
+				appendKindRule := func(field string, vals []string) {
+					if len(vals) == 0 {
+						return
 					}
-					if len(sufs) > 0 {
-						r["domain_suffix"] = sufs
-					}
-					if len(kws) > 0 {
-						r["domain_keyword"] = kws
-					}
-					if len(cidrs) > 0 {
-						r["ip_cidr"] = cidrs
-					}
+					r := map[string]any{field: vals}
 					if isReject {
 						r["action"] = "reject"
 					} else {
@@ -876,22 +1016,39 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 					}
 					routeRules = append(routeRules, r)
 				}
+				appendKindRule("domain", doms)
+				appendKindRule("domain_suffix", sufs)
+				appendKindRule("domain_keyword", kws)
+				appendKindRule("ip_cidr", cidrs)
 			}
 		case "custom":
-			parts := strings.SplitN(it.Key, ",", 2)
-			if len(parts) != 2 {
+			parts := strings.Split(it.Key, ",")
+			if len(parts) < 2 {
 				continue
 			}
+			val := strings.TrimSpace(parts[1])
 			r := map[string]any{}
 			switch strings.ToUpper(strings.TrimSpace(parts[0])) {
 			case "DOMAIN":
-				r["domain"] = []string{strings.TrimSpace(parts[1])}
+				r["domain"] = []string{val}
 			case "DOMAIN-SUFFIX":
-				r["domain_suffix"] = []string{strings.TrimSpace(parts[1])}
+				r["domain_suffix"] = []string{val}
 			case "DOMAIN-KEYWORD":
-				r["domain_keyword"] = []string{strings.TrimSpace(parts[1])}
+				r["domain_keyword"] = []string{val}
+			case "DOMAIN-REGEX":
+				r["domain_regex"] = []string{val}
 			case "IP-CIDR", "IP-CIDR6":
-				r["ip_cidr"] = []string{strings.TrimSpace(parts[1])}
+				r["ip_cidr"] = []string{val}
+			case "SRC-IP-CIDR":
+				r["source_ip_cidr"] = []string{val}
+			case "DST-PORT":
+				if p, perr := strconv.Atoi(val); perr == nil && p > 0 && p <= 65535 {
+					r["port"] = []int{p}
+				} else {
+					continue
+				}
+			case "NETWORK":
+				r["network"] = strings.ToLower(val)
 			default:
 				continue
 			}
@@ -953,12 +1110,12 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 				"auto_route":            true,
 				"strict_route":          false,
 				"stack":                 "system",
-				"route_exclude_address": []string{"192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "223.5.5.5/32", "223.6.6.6/32", "1.12.12.12/32", "119.29.29.29/32", "fe80::/10"},
+				"route_exclude_address": []string{"192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "100.64.0.0/10", "223.5.5.5/32", "223.6.6.6/32", "1.12.12.12/32", "119.29.29.29/32", "180.184.1.1/32", "120.53.53.53/32", "fe80::/10", "fd00::/8"},
 			},
 			{
 				"type":        "mixed",
 				"tag":         "mixed-in",
-				"listen":      "::",
+				"listen":      "127.0.0.1",
 				"listen_port": 7890,
 			},
 			{
@@ -1087,6 +1244,9 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
+
 	cur := getBackendInfo().Active
 	if target == "sing-box" {
 		cfgBytes, rep, err := compileSingBoxConfig()
@@ -1099,7 +1259,7 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = os.MkdirAll(filepath.Dir(singboxCfgPath), 0755)
-		if err := os.WriteFile(singboxCfgPath, cfgBytes, 0o600); err != nil {
+		if err := atomicWriteFile(singboxCfgPath, cfgBytes, 0o600); err != nil {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
@@ -1111,10 +1271,12 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 			_ = exec.Command("systemctl", "disable", singboxSvcName).Run()
 			if cur == "mihomo" {
 				_ = exec.Command("systemctl", "enable", "--now", mihomoSvcName).Run()
+				_ = atomicWriteFile("/etc/mihomo/.ldm-active-proxy", []byte("mihomo\n"), 0o644)
 			}
 			writeJSON(w, 500, map[string]any{"ok": false, "error": "sing-box 启动或 Clash API 探活失败，已自动回滚: " + strings.TrimSpace(string(out))})
 			return
 		}
+		_ = atomicWriteFile("/etc/mihomo/.ldm-active-proxy", []byte("sing-box\n"), 0o644)
 		invalidateBackendCache()
 		flushLocalDNSCache()
 		if policyMgr != nil {
@@ -1131,10 +1293,12 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 		_ = exec.Command("systemctl", "stop", mihomoSvcName).Run()
 		if cur == "sing-box" {
 			_ = exec.Command("systemctl", "enable", "--now", singboxSvcName).Run()
+			_ = atomicWriteFile("/etc/mihomo/.ldm-active-proxy", []byte("sing-box\n"), 0o644)
 		}
 		writeJSON(w, 500, map[string]any{"ok": false, "error": "mihomo 启动失败，已自动回滚: " + strings.TrimSpace(string(out))})
 		return
 	}
+	_ = atomicWriteFile("/etc/mihomo/.ldm-active-proxy", []byte("mihomo\n"), 0o644)
 	invalidateBackendCache()
 	flushLocalDNSCache()
 	writeJSON(w, 200, map[string]any{"ok": true, "active": "mihomo", "msg": "已无缝切换至 Mihomo 内核（已同步刷新 DNS 缓存）"})
@@ -1512,6 +1676,10 @@ func handleSingBoxKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 			expectedSHA = st.SHA256
 		}
 	} else {
+		if err := validateUpgradeURL(dlURL); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 		expectedSHA = githubAssetDigestSHA256(body.SHA256)
 		if expectedSHA == "" {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "自定义内核 URL 必须提供 64 位 SHA-256 校验值"})

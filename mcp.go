@@ -336,11 +336,18 @@ func handleMCPConfigAPI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	tokenOut := maskSecret(cfg.Token)
+	masked := true
+	if isAuthEnabledAndVerified(r) {
+		tokenOut = cfg.Token
+		masked = false
+	}
 	writeJSON(w, 200, map[string]any{
 		"ok":               true,
 		"enabled":          cfg.Enabled,
 		"allow_write":      cfg.AllowWrite,
-		"token":            cfg.Token,
+		"token":            tokenOut,
+		"token_masked":     masked,
 		"token_issued_at":  cfg.TokenIssuedAt,
 		"token_expires_at": mcpTokenExpiresAt(cfg),
 		"token_ttl_hours":  cfg.TokenTTLHours,

@@ -18,3 +18,5 @@ services:
       - ./data/sing-box:/etc/sing-box
       - ./data/wireguard:/etc/wireguard
       - ./data/mam:/etc/mam
+      - ./data/var-mam:/var/lib/mam
+      - ./data/snapshots:/var/lib/ldm/snapshots

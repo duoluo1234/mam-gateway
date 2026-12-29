@@ -44,7 +44,7 @@ const (
 func presetRuleCatalog() []RuleItem {
 	return []RuleItem{
 		// L1: 私有/拦截
-		{ID: "block-quic", Name: "🚫 禁用代理 QUIC (UDP/443)", Kind: "custom", Key: "AND,((DST-PORT,443),(NETWORK,udp),(NOT,((GEOIP,CN))))", Target: "REJECT", Enabled: true, Desc: "强制海外站点走 TCP（保留国内 HTTP/3 直连），消除跨境 UDP/QUIC 限速与断流"},
+		{ID: "block-quic", Name: "🚫 禁用代理 QUIC (UDP/443)", Kind: "custom", Key: "AND,((DST-PORT,443),(NETWORK,udp),(NOT,((GEOIP,PRIVATE,no-resolve))),(NOT,((GEOIP,CN,no-resolve))))", Target: "REJECT", Enabled: true, Desc: "强制海外站点走 TCP（保留国内与局域网 HTTP/3 直连），消除跨境 UDP/QUIC 限速与断流"},
 		{ID: "private-dom", Name: "🏠 私有域名直连 (Private)", Kind: "mrs_domain", Key: "mrs-private", URL: mrsDomainBase + "private.mrs", Target: "DIRECT", Enabled: true, Desc: "局域网 / .local / 路由器域名直连"},
 		{ID: "ads", Name: "🚫 广告拦截", Kind: "mrs_domain", Key: "mrs-ads", URL: mrsDomainBase + "category-ads-all.mrs", Target: "REJECT", Enabled: false, Desc: "常见广告与追踪域名"},
 		// L2: 游戏下载 / BT / 国内 AI 优先直连
@@ -450,7 +450,27 @@ func syncPinnedNodeGroups(cfgText string, st RulesState) (string, map[string]str
 	return cfgText, pinnedMap
 }
 
+func extractManagedBlock(text, beginMark, endMark string) string {
+	bIdx := strings.Index(text, beginMark)
+	if bIdx < 0 {
+		return ""
+	}
+	eIdx := strings.Index(text[bIdx:], endMark)
+	if eIdx < 0 {
+		return ""
+	}
+	endPos := bIdx + eIdx + len(endMark)
+	if endPos < len(text) && text[endPos] == '\n' {
+		endPos++
+	}
+	return text[bIdx:endPos]
+}
+
 func replaceRulesSectionInConfig(cfgText string, st RulesState) (string, error) {
+	// Preserve managed client-policy (device groups / kids block) and Real-IP QUIC blocks across rules rebuild
+	clientPolBlk := extractManagedBlock(cfgText, clientPolicyBeginMark, clientPolicyEndMark)
+	quicBlk := extractManagedBlock(cfgText, quicBlockBeginMark, quicBlockEndMark)
+
 	cfgText, pinnedMap := syncPinnedNodeGroups(cfgText, st)
 	idx := strings.Index(cfgText, "\nrule-providers:")
 	if idx < 0 {
@@ -466,6 +486,15 @@ func replaceRulesSectionInConfig(cfgText string, st RulesState) (string, error) 
 		idx++ // keep leading newline
 	}
 	out := cfgText[:idx] + buildRulesSectionYAMLWithPinned(st, pinnedMap)
+	if clientPolBlk != "" || quicBlk != "" {
+		if rIdx := strings.Index(out, "\nrules:\n"); rIdx >= 0 {
+			ins := rIdx + len("\nrules:\n")
+			out = out[:ins] + clientPolBlk + quicBlk + out[ins:]
+		}
+	}
+	lastAppliedGroupMapMu.Lock()
+	lastAppliedGroupInited = false
+	lastAppliedGroupMapMu.Unlock()
 	return syncCoreSelectorGroups(out), nil
 }
 
@@ -657,13 +686,16 @@ func applyConfigWithRollbackOpts(newCfg string, flushConns bool) error {
 			_ = atomicWriteFile(*mihomoCfgPath, oldBytes, 0o600)
 			return werr
 		}
-		if out, err := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); err != nil {
+		if out, err := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); err != nil || !waitClashAPIReady(8*time.Second) {
 			_ = atomicWriteFile(*mihomoCfgPath, oldBytes, 0o600)
 			if len(oldSB) > 0 {
 				_ = atomicWriteFile(singboxCfgPath, oldSB, 0o600)
 				_ = runCmd("systemctl", "restart", singboxSvcName)
 			}
-			return fmt.Errorf("sing-box 重启失败已回滚: %s (%w)", strings.TrimSpace(string(out)), err)
+			if err != nil {
+				return fmt.Errorf("sing-box 重启失败已回滚: %s (%w)", strings.TrimSpace(string(out)), err)
+			}
+			return fmt.Errorf("sing-box 重启后 Clash API 探活超时，已自动回滚")
 		}
 		flushLocalDNSCache()
 		return nil
@@ -1151,7 +1183,7 @@ func ghGetJSON(targetURL string) ([]byte, error) {
 		}
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
 		return nil, err
 	}

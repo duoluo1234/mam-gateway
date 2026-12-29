@@ -658,6 +658,33 @@ func selectSNICertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) 
 	return revFallbackCert, nil
 }
 
+func normalizeReverseProxyPath(rawPath string) (string, bool) {
+	lower := strings.ToLower(rawPath)
+	if strings.Contains(rawPath, "..") || strings.Contains(rawPath, "\\") ||
+		strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+		return "", false
+	}
+	if rawPath == "" {
+		return "/", true
+	}
+	cleaned := filepath.ToSlash(filepath.Clean("/" + rawPath))
+	if strings.HasSuffix(rawPath, "/") && cleaned != "/" {
+		cleaned += "/"
+	}
+	return cleaned, true
+}
+
+func pathMatchesPrefixBoundary(reqPath, pfx string) bool {
+	if pfx == "" || pfx == "/" {
+		return true
+	}
+	pfxClean := strings.TrimSuffix(filepath.ToSlash(filepath.Clean("/"+pfx)), "/")
+	if reqPath == pfxClean {
+		return true
+	}
+	return strings.HasPrefix(reqPath, pfxClean+"/")
+}
+
 func selectReverseProxyRule(rules []ReverseProxyRule, host, reqPath string) *ReverseProxyRule {
 	var matched *ReverseProxyRule
 	bestHostScore := 0
@@ -675,7 +702,7 @@ func selectReverseProxyRule(rules []ReverseProxyRule, host, reqPath string) *Rev
 		if pfx == "" {
 			pfx = "/"
 		}
-		if !strings.HasPrefix(reqPath, pfx) {
+		if !pathMatchesPrefixBoundary(reqPath, pfx) {
 			continue
 		}
 		if hScore > bestHostScore || (hScore == bestHostScore && len(pfx) > bestPrefixLen) {
@@ -688,20 +715,25 @@ func selectReverseProxyRule(rules []ReverseProxyRule, host, reqPath string) *Rev
 }
 
 func serveDynamicReverseProxy(w http.ResponseWriter, r *http.Request) {
+	normPath, ok := normalizeReverseProxyPath(r.URL.EscapedPath())
+	if !ok {
+		http.Error(w, "400 Bad Request: invalid path", http.StatusBadRequest)
+		return
+	}
 	externalAccessMu.RLock()
 	st := loadExternalAccessState()
 	rules := st.ReverseRules
 	externalAccessMu.RUnlock()
 
-	matched := selectReverseProxyRule(rules, r.Host, r.URL.Path)
+	matched := selectReverseProxyRule(rules, r.Host, normPath)
 	if matched == nil {
 		http.Error(w, "m@m Reverse Proxy: No matching domain/path rule", http.StatusNotFound)
 		return
 	}
 
 	// Optional CIDR access control
+	clientIPStr, _, _ := net.SplitHostPort(r.RemoteAddr)
 	if len(matched.AllowedCIDRs) > 0 {
-		clientIPStr, _, _ := net.SplitHostPort(r.RemoteAddr)
 		clientIP := net.ParseIP(clientIPStr)
 		allowed := false
 		for _, cidr := range matched.AllowedCIDRs {
@@ -741,6 +773,12 @@ func serveDynamicReverseProxy(w http.ResponseWriter, r *http.Request) {
 		origHost := req.Host
 		origDirector(req)
 		req.Host = u.Host
+		// Strip spoofable client forwarding headers before proxying upstream
+		req.Header.Del("CF-Connecting-IP")
+		req.Header.Del("X-Real-IP")
+		if clientIPStr != "" {
+			req.Header.Set("X-Real-IP", clientIPStr)
+		}
 		req.Header.Set("X-Forwarded-Host", origHost)
 		if inboundTLS {
 			req.Header.Set("X-Forwarded-Proto", "https")

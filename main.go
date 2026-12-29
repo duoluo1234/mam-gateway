@@ -1034,6 +1034,9 @@ func findLiveConnMatch(host string) (rule, rulePayload string, chains []string, 
 }
 
 func probeLiveProxyRuleMatch(host string) (rule, rulePayload string, chains []string, ok bool) {
+	if host == "" || hasUnsafeLineChars(host) || strings.ContainsAny(host, " \t/@?\\") {
+		return "", "", nil, false
+	}
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:7890", 2*time.Second)
 	if err != nil {
 		return "", "", nil, false
@@ -1087,8 +1090,17 @@ func handleRulesDryRun(w http.ResponseWriter, r *http.Request) {
 		rawHost = rawHost[:idx]
 	}
 	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
-	if host == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "请输入要探测的域名"})
+	if host == "" || len(host) > 253 || hasUnsafeLineChars(host) || strings.ContainsAny(host, " \t@\\") {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "请输入合法的域名或公网 IP"})
+		return
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if !isAllowedHostsProbeIP(ip) {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "禁止探测回环或内网私网地址"})
+			return
+		}
+	} else if !isSafeHostsDomain(host) {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "域名格式不合法"})
 		return
 	}
 
@@ -1192,7 +1204,8 @@ func handleRulesDryRun(w http.ResponseWriter, r *http.Request) {
 	dnsLayer := probeMosDNSLayer(host)
 	result["dns_layer"] = dnsLayer
 
-	if !result["matched"].(bool) && !dnsLayer.IsFakeIP && len(dnsLayer.IPs) > 0 {
+	mosMode := loadMosDNSConfig().Mode
+	if !result["matched"].(bool) && (mosMode == "" || mosMode == "fakeip") && !dnsLayer.IsFakeIP && len(dnsLayer.IPs) > 0 {
 		result["matched"] = true
 		result["ruleType"] = "MOSDNS-DIRECT"
 		result["rule"] = "MosDNS 返回国内真实 IP (" + strings.Join(dnsLayer.IPs, ", ") + ")"

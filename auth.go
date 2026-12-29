@@ -295,15 +295,22 @@ func clientRemoteIP(r *http.Request) string {
 		host = r.RemoteAddr
 	}
 	if isTrustedProxyIP(host) {
-		for _, header := range []string{"CF-Connecting-IP", "X-Real-IP"} {
-			if value := strings.TrimSpace(r.Header.Get(header)); net.ParseIP(value) != nil {
-				return value
+		// Walk X-Forwarded-For right-to-left skipping trusted proxies to resist spoofed left-most headers
+		if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
+			parts := strings.Split(forwarded, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand := strings.TrimSpace(parts[i])
+				if net.ParseIP(cand) == nil {
+					continue
+				}
+				if !isTrustedProxyIP(cand) {
+					return cand
+				}
 			}
 		}
-		if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
-			first := strings.TrimSpace(strings.Split(forwarded, ",")[0])
-			if net.ParseIP(first) != nil {
-				return first
+		for _, header := range []string{"X-Real-IP", "CF-Connecting-IP"} {
+			if value := strings.TrimSpace(r.Header.Get(header)); net.ParseIP(value) != nil {
+				return value
 			}
 		}
 	}

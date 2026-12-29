@@ -756,6 +756,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+UMask=0077
 ExecStart=/usr/local/bin/mosdns start -c /etc/mosdns/config.yaml
 Restart=always
 RestartSec=2s
@@ -773,6 +774,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+UMask=0077
 ExecStart=/usr/local/bin/mihomo -d /etc/mihomo -f /etc/mihomo/config.yaml
 Restart=always
 RestartSec=2s
@@ -790,6 +792,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+UMask=0077
 ExecStart=/usr/local/bin/sing-box run -c /etc/sing-box/config.json
 Restart=always
 RestartSec=2s
@@ -803,14 +806,16 @@ cat > /etc/systemd/system/mam-ecmp.service <<'UNIT'
 [Unit]
 Description=m@m Standalone ECMP Fast-Path Daemon
 After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-Environment="GOGC=60" "GOMEMLIMIT=128MiB"
+UMask=0077
+Environment="GOGC=60" "GOMEMLIMIT=256MiB"
 ExecStart=/usr/local/bin/mam-panel -ecmp-daemon
 Restart=always
 RestartSec=2s
-LimitNOFILE=65536
+LimitNOFILE=1048576
 
 [Install]
 WantedBy=multi-user.target
@@ -819,10 +824,12 @@ UNIT
 cat > /etc/systemd/system/mam-panel.service <<UNIT
 [Unit]
 Description=m@m Gateway Web Console & API
-After=network-online.target mosdns.service
+After=network-online.target mosdns.service mam-ecmp.service
+Wants=network-online.target
 
 [Service]
 Type=simple
+UMask=0077
 Environment="GOGC=60" "GOMEMLIMIT=192MiB"
 ExecStart=/usr/local/bin/mam-panel -listen :${MAM_PORT} -mosdns-api http://127.0.0.1:${MOSDNS_API_PORT} -mihomo-api http://127.0.0.1:${MIHOMO_API_PORT} -mihomo-config /etc/mihomo/config.yaml
 Restart=always
@@ -844,7 +851,8 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     [[ "$saved" == "sing-box" && -f /etc/sing-box/config.json ]] && ACTIVE_PROXY="sing-box"
   fi
   systemctl enable --now "${ACTIVE_PROXY}.service"
-  systemctl restart mam-panel.service mam-ecmp.service
+  systemctl restart mam-ecmp.service
+  systemctl restart mam-panel.service
   sleep 1.5
   BOOT_TOKEN=""
   for _ in 1 2 3 4 5 6; do

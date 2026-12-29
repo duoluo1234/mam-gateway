@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -188,9 +189,42 @@ func applyClientPoliciesToYAML(cfgText string, policies map[string]string) (stri
 	return cfgText[:insertAt] + block + cfgText[insertAt:], nil
 }
 
+func kickProxyConnectionsForIPs(ips []string) {
+	if len(ips) == 0 {
+		return
+	}
+	ipSet := map[string]bool{}
+	for _, ip := range ips {
+		if s := strings.TrimSpace(ip); s != "" {
+			ipSet[s] = true
+		}
+	}
+	b, code, err := mihomoReq("GET", "/connections", nil)
+	if err != nil || code != 200 {
+		return
+	}
+	var resp struct {
+		Connections []struct {
+			ID       string `json:"id"`
+			Metadata struct {
+				SourceIP string `json:"sourceIP"`
+			} `json:"metadata"`
+		} `json:"connections"`
+	}
+	if json.Unmarshal(b, &resp) != nil {
+		return
+	}
+	for _, c := range resp.Connections {
+		if c.ID != "" && ipSet[strings.TrimSpace(c.Metadata.SourceIP)] {
+			_, _, _ = mihomoReq("DELETE", "/connections/"+url.PathEscape(c.ID), nil)
+		}
+	}
+}
+
 // applyClientPoliciesToGateway runs one read-modify-apply transaction for the
 // managed client-policy block. Callers serialize policy mutations with
-// clientPolicyMu; this helper adds the Mihomo config transaction lock.
+// clientPolicyMu; this helper adds the Mihomo config transaction lock and avoids
+// flushing unrelated LAN connections by surgically closing only affected IPs.
 func applyClientPoliciesToGateway(policies map[string]string) error {
 	mihomoTxnMu.Lock()
 	defer mihomoTxnMu.Unlock()
@@ -205,7 +239,15 @@ func applyClientPoliciesToGateway(policies map[string]string) error {
 	if newCfg == string(rawCfg) {
 		return nil
 	}
-	return applyConfigWithRollback(newCfg)
+	if err := applyConfigWithRollbackOpts(newCfg, false); err != nil {
+		return err
+	}
+	affected := make([]string, 0, len(policies))
+	for ip := range policies {
+		affected = append(affected, ip)
+	}
+	go kickProxyConnectionsForIPs(affected)
+	return nil
 }
 
 func availableClientPolicyOptions() []string {
@@ -247,22 +289,24 @@ func handleClientPolicySave(w http.ResponseWriter, r *http.Request) {
 	req.IP = parsed.To4().String()
 
 	clientPolicyMu.Lock()
-	defer clientPolicyMu.Unlock()
-
 	policies := loadClientPolicies()
 	if req.Target == "" {
 		delete(policies, req.IP)
 	} else {
 		policies[req.IP] = req.Target
 	}
-
-	if err := applyClientPoliciesToGateway(policies); err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": "热重载失败: " + err.Error()})
-		return
-	}
 	if err := saveClientPolicies(policies); err != nil {
+		clientPolicyMu.Unlock()
 		writeJSON(w, 500, map[string]any{"ok": false, "error": "保存策略状态失败: " + err.Error()})
 		return
 	}
+	clientPolicyMu.Unlock()
+
+	// Reconcile merged manual + device-group policies so saving a single device never wipes group/kids rules
+	lastAppliedGroupMapMu.Lock()
+	lastAppliedGroupInited = false
+	lastAppliedGroupMapMu.Unlock()
+	reconcileDeviceGroupsAndForwards()
+	go kickProxyConnectionsForIPs([]string{req.IP})
 	writeJSON(w, 200, map[string]any{"ok": true, "ip": req.IP, "target": req.Target, "policies": policies})
 }

@@ -482,6 +482,14 @@ func renderMosDNSYAML(cfg MosDNSConfig) string {
 	// 5.6 强制境外真实 IP 子序列（realip_domains 命中时跳过 Fake-IP 直接查境外加密 DoH）
 	// 代理/境外域名始终屏蔽 Type64/65 (SVCB/HTTPS/ECH)，即使关闭类型屏蔽也不放行，防真实 IP 泄漏与 ECH 破坏嗅探
 	dropForeignV6 := cfg.IPv6Policy == "drop_foreign" || cfg.IPv6Policy == "drop_all" || (cfg.IPv6Policy == "" && cfg.DropForeignAAAA)
+	if cfg.CacheEnabled {
+		b.WriteString("  - tag: remote_cache\n")
+		b.WriteString("    type: cache\n")
+		b.WriteString("    args:\n")
+		b.WriteString("      size: 10000\n")
+		b.WriteString("      lazy_cache_ttl: 3600\n\n")
+	}
+
 	b.WriteString("  - tag: query_remote_realip\n")
 	b.WriteString("    type: sequence\n")
 	b.WriteString("    args:\n")
@@ -491,10 +499,15 @@ func renderMosDNSYAML(cfg MosDNSConfig) string {
 		b.WriteString("      - matches: qtype 28\n")
 		b.WriteString("        exec: reject 0\n")
 	}
+	if cfg.CacheEnabled {
+		b.WriteString("      - exec: $remote_cache\n")
+		b.WriteString("      - matches: has_resp\n")
+		b.WriteString("        exec: accept\n")
+	}
 	b.WriteString("      - exec: $forward_remote\n")
 	b.WriteString("      - exec: accept\n\n")
 
-	// 6. 境外解析子序列（Fake-IP 不入 MosDNS 缓存，防重启/切换内核后旧映射失效）
+	// 6. 境外解析子序列（Fake-IP 不入 MosDNS 缓存，防重启/切换内核后旧映射失效；Real-IP 模式走独立 remote_cache 降低海外首包延迟）
 	// 始终屏蔽 Type64/65 (SVCB/HTTPS/ECH)，避免客户端拿到真实 IPv4/IPv6 hint 绕过 Fake-IP
 	b.WriteString("  - tag: query_foreign\n")
 	b.WriteString("    type: sequence\n")
@@ -510,6 +523,11 @@ func renderMosDNSYAML(cfg MosDNSConfig) string {
 		b.WriteString("      - matches: \"!has_resp\"\n")
 		b.WriteString("        exec: $forward_remote\n")
 	} else {
+		if cfg.CacheEnabled {
+			b.WriteString("      - exec: $remote_cache\n")
+			b.WriteString("      - matches: has_resp\n")
+			b.WriteString("        exec: accept\n")
+		}
 		b.WriteString("      - exec: $forward_remote\n")
 	}
 	b.WriteString("\n")
@@ -519,12 +537,17 @@ func renderMosDNSYAML(cfg MosDNSConfig) string {
 	b.WriteString("    type: sequence\n")
 	b.WriteString("    args:\n")
 	if cfg.Mode == "realip-geoip" {
-		// Real-IP 智能分流模式（0 泄漏）：未知域名先查境外加密上游，非 CN IP 直接返回；若返回国内 IP 则切国内 DoH 获取最优 CDN
+		// Real-IP 智能分流模式（0 泄漏）：先查境外缓存，未命中则查境外加密上游，非 CN IP 直接返回；若返回国内 IP 则切国内 DoH 获取最优 CDN
 		b.WriteString("      - matches: qtype 64 65\n")
 		b.WriteString("        exec: reject 0\n")
 		if dropForeignV6 {
 			b.WriteString("      - matches: qtype 28\n")
 			b.WriteString("        exec: reject 0\n")
+		}
+		if cfg.CacheEnabled {
+			b.WriteString("      - exec: $remote_cache\n")
+			b.WriteString("      - matches: has_resp\n")
+			b.WriteString("        exec: accept\n")
 		}
 		b.WriteString("      - exec: $forward_remote\n")
 		b.WriteString("      - matches: \"!resp_ip $geoip_cn\"\n")
@@ -727,11 +750,13 @@ func saveAndApplyMosDNSConfig(cfg MosDNSConfig, restart bool) error {
 	return nil
 }
 
+// mosdnsMetricsClient 复用连接池抓取本机 MosDNS Prometheus 指标，避免高频新建 Client 导致 TIME_WAIT 堆积
+var mosdnsMetricsClient = &http.Client{Timeout: 2 * time.Second}
+
 // getMosDNSMetrics 从 http://127.0.0.1:9099/metrics 抓取并解析关键 Prometheus 指标
 func getMosDNSMetrics() MosDNSMetrics {
 	m := MosDNSMetrics{SampledAt: time.Now().Unix()}
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(strings.TrimRight(*mosdnsAPI, "/") + "/metrics")
+	resp, err := mosdnsMetricsClient.Get(strings.TrimRight(*mosdnsAPI, "/") + "/metrics")
 	if err != nil {
 		return m
 	}

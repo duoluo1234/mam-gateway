@@ -192,7 +192,7 @@ sysctl -w net.ipv4.conf.all.send_redirects=0 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.conf.default.send_redirects=0 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.conf.default.rp_filter=0 >/dev/null 2>&1 || true
-WAN_IF="$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')"
+WAN_IF="$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev" && $(i+1)!="utun") {print $(i+1); exit}}')"
 if [[ -n "${WAN_IF:-}" ]]; then
   echo "[init] 检测到出口网卡 ${WAN_IF}，启用 NAT MASQUERADE 与 QUIC Fast-Fallback 规则..."
   sysctl -w "net.ipv6.conf.${WAN_IF}.accept_ra=2" >/dev/null 2>&1 || true
@@ -207,8 +207,8 @@ iptables -C FORWARD -d 198.18.0.0/15 -p udp --dport 443 -j REJECT --reject-with 
 ensure_utun_forward() {
   iptables -C FORWARD -o utun -j ACCEPT >/dev/null 2>&1 || iptables -I FORWARD 2 -o utun -j ACCEPT >/dev/null 2>&1 || true
   iptables -C FORWARD -i utun -j ACCEPT >/dev/null 2>&1 || iptables -I FORWARD 2 -i utun -j ACCEPT >/dev/null 2>&1 || true
-  ip6tables -C FORWARD -o utun -j ACCEPT >/dev/null 2>&1 || ip6tables -I FORWARD 2 -o utun -j ACCEPT >/dev/null 2>&1 || true
-  ip6tables -C FORWARD -i utun -j ACCEPT >/dev/null 2>&1 || ip6tables -I FORWARD 2 -i utun -j ACCEPT >/dev/null 2>&1 || true
+  ip6tables -C FORWARD -o utun -j ACCEPT >/dev/null 2>&1 || ip6tables -I FORWARD 1 -o utun -j ACCEPT >/dev/null 2>&1 || true
+  ip6tables -C FORWARD -i utun -j ACCEPT >/dev/null 2>&1 || ip6tables -I FORWARD 1 -i utun -j ACCEPT >/dev/null 2>&1 || true
 }
 ensure_utun_forward
 

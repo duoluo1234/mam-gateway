@@ -1177,8 +1177,10 @@ func parseMihomoInboundConns(raw []byte, st InboundsState, nowUnix int64) []Inbo
 		k := sanitizeKey(it.ID)
 		if k != "" {
 			customByID[k] = it
+			customByID["home-"+k] = it
 		}
 		customByID[it.ID] = it
+		customByID["home-"+it.ID] = it
 		if it.Port > 0 {
 			customByPort[strconv.Itoa(it.Port)] = it
 		}

@@ -667,7 +667,7 @@
     syncResponsiveMode();
 
     // Screenshot Privacy / Anti-AI Irreversible Redaction Mode (一键抗 AI 还原强脱敏)
-    var PRIV_RE = /(\b(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2}|:\d+)?\b|(?:[0-9a-fA-F]{0,4}:){3,7}[0-9a-fA-F]{0,4}|\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b|(?:https?|vless|vmess|trojan|ss|socks5|hy2|hysteria2|tuic|wg):\/\/\S+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|pbk\s+[A-Za-z0-9_-]{6,}|sid\s+[0-9a-fA-F]{4,}|(?:^|[\s"':=])[A-Za-z0-9+/_-]{42,44}={1,2}(?:$|[\s"',;])|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:^|[\s"'(\[/@:,=])(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|xyz|cn|top|cc|me|io|de|jp|hk|tw|sg|uk|us|ru|tv|co|dev|app|site|online|cloud|vip|pro|info|biz|icu|ltd|fun|pub|ink|la|gg|to|ai|sh|im|pw|eu|fr|nl|au|ca|kr|in|br|ch|se|no|fi|pl|it|es|be|at|cz|dk|nz|za|mx|ar|cl|vn|th|id|my|ph|arpa)\b)/i;
+    var PRIV_RE = /(\bmam_[0-9a-f]{32,}\b|\b(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2}|:\d+)?\b|(?:[0-9a-fA-F]{0,4}:){3,7}[0-9a-fA-F]{0,4}|\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b|(?:https?|vless|vmess|trojan|ss|socks5|hy2|hysteria2|tuic|wg):\/\/\S+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|pbk\s+[A-Za-z0-9_-]{6,}|sid\s+[0-9a-fA-F]{4,}|(?:^|[\s"':=])[A-Za-z0-9+/_-]{42,44}={1,2}(?:$|[\s"',;])|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:^|[\s"'(\[/@:,=])(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|xyz|cn|top|cc|me|io|de|jp|hk|tw|sg|uk|us|ru|tv|co|dev|app|site|online|cloud|vip|pro|info|biz|icu|ltd|fun|pub|ink|la|gg|to|ai|sh|im|pw|eu|fr|nl|au|ca|kr|in|br|ch|se|no|fi|pl|it|es|be|at|cz|dk|nz|za|mx|ar|cl|vn|th|id|my|ph|arpa)\b)/i;
     var PRIV_INPUT_HINT_RE = /(host|domain|ep|endpoint|url|addr|ip|mac|pass|pwd|secret|token|key|pbk|sid|sni|uuid|sub|proxy|target|gateway|cert|crt)/i;
     var privOn = false;
     try { privOn = localStorage.getItem('ldm.privacy') === '1'; } catch (e) {}
@@ -6615,7 +6615,7 @@
                 '</div>' +
                 '<div>' +
                   '<div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">Bearer Token（已纳入截图脱敏保护）</div>' +
-                  '<div class="wis-row" style="gap:6px"><input class="wis-inp wis-mono" data-priv="1" readonly value="' + esc(token) + '" style="flex:1"><button type="button" class="wis-btn sm" id="mcp-cp-tok">复制</button><button type="button" class="wis-btn sm danger" id="mcp-rot">轮换</button></div>' +
+                  '<div class="wis-row" style="gap:6px"><input class="wis-inp wis-mono" data-ldm-sensitive="1" readonly value="' + esc(token) + '" style="flex:1"><button type="button" class="wis-btn sm" id="mcp-cp-tok">复制</button><button type="button" class="wis-btn sm danger" id="mcp-rot">轮换</button></div>' +
                 '</div>' +
                 '<div>' +
                   '<div class="wis-muted" style="font-size:11.5px;margin-bottom:4px">Token 有效期（天，1–365；到期自动轮换）</div>' +
@@ -6625,7 +6625,7 @@
             '</div>' +
             '<div class="wis-s6 wis-tile" style="padding:14px;display:flex;flex-direction:column;gap:8px">' +
               '<div class="wis-row" style="justify-content:space-between"><b>AI 客户端配置片段（Antigravity / Claude / Cursor）</b><button type="button" class="wis-btn sm pri" id="mcp-cp-json">一键复制 JSON</button></div>' +
-              '<pre class="wis-mono" data-priv="1" style="margin:0;padding:10px;border-radius:10px;background:rgba(0,0,0,.32);font-size:11.5px;overflow:auto;flex:1">' + esc(mcpJson) + '</pre>' +
+              '<pre class="wis-mono" data-ldm-sensitive="1" style="margin:0;padding:10px;border-radius:10px;background:rgba(0,0,0,.32);font-size:11.5px;overflow:auto;flex:1">' + esc(mcpJson) + '</pre>' +
             '</div>' +
           '</div>' +
           '<div style="margin-top:14px">' +
@@ -10157,7 +10157,7 @@
           root.querySelectorAll('[data-ext-pane]').forEach(function (p) {
             p.style.display = (p.getAttribute('data-ext-pane') === tid) ? 'flex' : 'none';
           });
-          if (typeof applyPrivacyMode === 'function' && document.body.classList.contains('wis-privacy')) {
+          if (typeof applyPrivacyMode === 'function' && document.body.classList.contains('ldm-privacy')) {
             try { applyPrivacyMode(true, true); } catch (_) {}
           }
         };

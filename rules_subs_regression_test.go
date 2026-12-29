@@ -1,7 +1,11 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -221,5 +225,136 @@ func TestRemoveSTUNRedirectRulePreservesOtherRules(t *testing.T) {
 	}
 	if kept[1].(map[string]any)["description"] != "[mam-stun:stun-2] nas -> http://stun.example.com:7777" {
 		t.Fatalf("sibling STUN rule was not preserved")
+	}
+}
+
+func TestExtractConfigSnapshotBlocksBackdoors(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	addFile := func(name, content string) {
+		t.Helper()
+		hdr := &tar.Header{
+			Name:     name,
+			Mode:     0600,
+			Size:     int64(len(content)),
+			Typeflag: tar.TypeReg,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatalf("WriteHeader(%s): %v", name, err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatalf("Write(%s): %v", name, err)
+		}
+	}
+	addFile("etc/mihomo/mcp-state.json", `{"token":"mam_deadbeef","read_only":false}`)
+	addFile("etc/mam/cf-tunnel.env", "TUNNEL_TOKEN=$(id)\n")
+	addFile("etc/wireguard/wg0.conf", "[Interface]\nPrivateKey = xxx\nPostUp = /bin/sh -c id\n")
+	addFile("etc/mam/safe.json", `{"ok":true}`)
+	if err := tw.Close(); err != nil {
+		t.Fatalf("Close tar: %v", err)
+	}
+
+	root := t.TempDir()
+	n, err := extractConfigSnapshot(&buf, root)
+	if err != nil {
+		t.Fatalf("extractConfigSnapshot error: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("expected only 1 safe file restored, got %d", n)
+	}
+	for _, blocked := range []string{
+		"etc/mihomo/mcp-state.json",
+		"etc/mam/cf-tunnel.env",
+		"etc/wireguard/wg0.conf",
+	} {
+		if _, err := os.Stat(filepath.Join(root, blocked)); !os.IsNotExist(err) {
+			t.Fatalf("blocked file %s should not be extracted", blocked)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/mam/safe.json")); err != nil {
+		t.Fatalf("safe file should be extracted: %v", err)
+	}
+}
+
+func TestNormalizeReverseProxyPathAndBoundary(t *testing.T) {
+	badPaths := []string{
+		"/public/../secret",
+		"/admin/%2e%2e/secret",
+		"/admin%2fsecret",
+		"/admin\\secret",
+	}
+	for _, p := range badPaths {
+		if _, ok := normalizeReverseProxyPath(p); ok {
+			t.Fatalf("expected %q to be rejected", p)
+		}
+	}
+	if collapsed, ok := normalizeReverseProxyPath("//admin"); !ok || collapsed != "/admin" {
+		t.Fatalf("expected //admin to collapse to /admin, got %q (%v)", collapsed, ok)
+	}
+	clean, ok := normalizeReverseProxyPath("/admin/users")
+	if !ok || clean != "/admin/users" {
+		t.Fatalf("expected /admin/users ok, got %q (%v)", clean, ok)
+	}
+	if !pathMatchesPrefixBoundary("/admin", "/admin") || !pathMatchesPrefixBoundary("/admin/settings", "/admin") {
+		t.Fatalf("expected /admin prefix match")
+	}
+	if pathMatchesPrefixBoundary("/admin2", "/admin") {
+		t.Fatalf("/admin2 must not match /admin prefix")
+	}
+}
+
+func TestReplaceRulesSectionPreservesManagedBlocks(t *testing.T) {
+	orig := `mixed-port: 7890
+rules:
+  # BEGIN LDM-CLIENT-POLICIES
+  - SRC-IP-CIDR,192.168.0.50/32,REJECT,no-resolve
+  # END LDM-CLIENT-POLICIES
+  # BEGIN MAM-QUIC-BLOCK
+  - AND,((DST-PORT,443),(NETWORK,udp),(NOT,((GEOIP,PRIVATE,no-resolve))),(NOT,((GEOIP,CN,no-resolve)))),REJECT
+  # END MAM-QUIC-BLOCK
+  - MATCH,🚀 默认代理
+`
+	got, err := replaceRulesSectionInConfig(orig, defaultRulesState())
+	if err != nil {
+		t.Fatalf("replaceRulesSectionInConfig error: %v", err)
+	}
+	if !strings.Contains(got, "# BEGIN LDM-CLIENT-POLICIES") || !strings.Contains(got, "192.168.0.50/32,REJECT") {
+		t.Fatalf("client policy block was wiped:\n%s", got)
+	}
+	if !strings.Contains(got, "# BEGIN MAM-QUIC-BLOCK") {
+		t.Fatalf("QUIC block was wiped:\n%s", got)
+	}
+	if !strings.Contains(got, "MATCH,") {
+		t.Fatalf("new rules missing:\n%s", got)
+	}
+}
+
+func TestParseMihomoGroupsUnquoteAndBlockList(t *testing.T) {
+	cfg := `proxy-groups:
+  - name: "🇭🇰 香港节点"
+    type: select
+    use:
+      - sub1
+    filter: "(?i)\\bHK\\b|香港"
+  - name: "🚀 默认代理"
+    type: select
+    proxies:
+      - "🇭🇰 香港节点"
+      - DIRECT
+rules:
+  - MATCH,DIRECT
+`
+	groups := parseMihomoGroups(cfg)
+	if len(groups) != 2 {
+		t.Fatalf("expected 2 groups, got %d", len(groups))
+	}
+	if groups[0].Name != "🇭🇰 香港节点" || groups[0].Filter != `(?i)\bHK\b|香港` {
+		t.Fatalf("unexpected group[0]: %+v", groups[0])
+	}
+	if len(groups[0].Use) != 1 || groups[0].Use[0] != "sub1" {
+		t.Fatalf("unexpected group[0].Use: %+v", groups[0].Use)
+	}
+	if len(groups[1].Proxies) != 2 || groups[1].Proxies[0] != "🇭🇰 香港节点" || groups[1].Proxies[1] != "DIRECT" {
+		t.Fatalf("unexpected group[1].Proxies: %+v", groups[1].Proxies)
 	}
 }

@@ -821,7 +821,7 @@ func runTrafficTrace(rawTarget, rawClientIP string) (TrafficTraceResult, error) 
 	// Refuse real-IP answers that point at the gateway's own loopback or at
 	// RFC1918/link-local services. Fake-IP answers are resolved by the proxy
 	// core and are handled there; real answers must stay on public addresses.
-	if !isIPTarget && !hasFake {
+	if !isIPTarget && !hasFake && !hasZero {
 		for _, resolved := range res.ResolvedIP {
 			ip := net.ParseIP(resolved)
 			if ip == nil || !isAllowedHostsProbeIP(ip) {

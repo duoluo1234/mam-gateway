@@ -232,8 +232,48 @@ func collectLiveMACToIPMap() map[string]string {
 	return m
 }
 
+// collectLiveMACToIPv6Map collects active global/ULA IPv6 neighbor addresses per MAC
+// so device groups and kids-bedtime REJECT rules also enforce on IPv6 traffic.
+func collectLiveMACToIPv6Map() map[string][]string {
+	res := map[string][]string{}
+	seen := map[string]map[string]bool{}
+	out := runCmd("ip", "-6", "neigh", "show")
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		if strings.Contains(line, "FAILED") || strings.Contains(line, "INCOMPLETE") {
+			continue
+		}
+		ipStr := fields[0]
+		ip := net.ParseIP(ipStr)
+		if ip == nil || ip.To4() != nil || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsLoopback() {
+			continue
+		}
+		for i := 0; i < len(fields)-1; i++ {
+			if fields[i] == "lladdr" {
+				mac := normalizeMAC(fields[i+1])
+				if mac != "" {
+					if seen[mac] == nil {
+						seen[mac] = map[string]bool{}
+					}
+					canon := ip.String()
+					if !seen[mac][canon] {
+						seen[mac][canon] = true
+						res[mac] = append(res[mac], canon)
+					}
+				}
+				break
+			}
+		}
+	}
+	return res
+}
+
 func reconcileDeviceGroupsAndForwards() {
 	macIPs := collectLiveMACToIPMap()
+	macIPv6s := collectLiveMACToIPv6Map()
 	reconcileMACPortForwardsWithMap(macIPs)
 
 	deviceGroupsMu.Lock()
@@ -312,24 +352,40 @@ func reconcileDeviceGroupsAndForwards() {
 			continue
 		}
 		tgt, _ := effectiveGroupTarget(g, now)
+		mac := normalizeMAC(mem.MAC)
 		ip := strings.TrimSpace(mem.LastIP)
 		parsedIP := net.ParseIP(ip)
-		// MAC-based router full-network block (OpenWrt / iKuai) works even if gateway ARP has no IP yet
-		if strings.EqualFold(tgt, "REJECT") && (normalizeMAC(mem.MAC) != "" || parsedIP != nil) {
+		v6List := macIPv6s[mac]
+		// MAC-based router full-network block (OpenWrt / iKuai) + IPv4/IPv6 RouterOS block
+		if strings.EqualFold(tgt, "REJECT") && (mac != "" || parsedIP != nil || len(v6List) > 0) {
 			routerBlocks = append(routerBlocks, RouterBlockTarget{
-				MAC:   normalizeMAC(mem.MAC),
+				MAC:   mac,
 				IP:    ip,
 				Name:  mem.Name,
 				Group: g.Name,
 			})
+			for _, v6 := range v6List {
+				routerBlocks = append(routerBlocks, RouterBlockTarget{
+					MAC:   mac,
+					IP:    v6,
+					Name:  mem.Name + "-v6",
+					Group: g.Name,
+				})
+			}
 		}
-		if parsedIP == nil {
-			continue
+		if parsedIP != nil {
+			if tgt == "" {
+				delete(merged, ip)
+			} else {
+				merged[ip] = tgt
+			}
 		}
-		if tgt == "" {
-			delete(merged, ip)
-		} else {
-			merged[ip] = tgt
+		for _, v6 := range v6List {
+			if tgt == "" {
+				delete(merged, v6)
+			} else {
+				merged[v6] = tgt
+			}
 		}
 	}
 

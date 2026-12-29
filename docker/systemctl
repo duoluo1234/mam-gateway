@@ -14,12 +14,25 @@ pidfile() { echo "${PID_DIR}/${1}.pid"; }
 logfile() { echo "${LOG_DIR}/${1}.log"; }
 
 is_running() {
+  local s="$1"
   local pf
-  pf="$(pidfile "$1")"
+  pf="$(pidfile "$s")"
   [[ -f "$pf" ]] || return 1
   local pid
   pid="$(cat "$pf" 2>/dev/null || true)"
-  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null || return 1
+  if [[ -r "/proc/${pid}/cmdline" ]]; then
+    local cmd
+    cmd="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+    case "$s" in
+      mosdns) [[ "$cmd" == *mosdns* ]] || return 1 ;;
+      mihomo) [[ "$cmd" == *mihomo* ]] || return 1 ;;
+      sing-box) [[ "$cmd" == *sing-box* ]] || return 1 ;;
+      mam-panel|mam-ecmp) [[ "$cmd" == *mam-panel* ]] || return 1 ;;
+      mam-cloudflared) [[ "$cmd" == *cloudflared* ]] || return 1 ;;
+    esac
+  fi
+  return 0
 }
 
 start_svc() {
@@ -60,19 +73,12 @@ start_svc() {
       ;;
     mam-cloudflared)
       if [[ -x /usr/local/bin/cloudflared && -f /etc/mam/cf-tunnel.env ]]; then
-        local exec_cmd=""
-        if [[ -f /etc/systemd/system/mam-cloudflared.service ]]; then
-          exec_cmd="$(sed -n 's/^ExecStart=//p' /etc/systemd/system/mam-cloudflared.service | head -n 1)"
+        local cf_tok
+        cf_tok="$(awk -F= '/^TUNNEL_TOKEN=/{v=substr($0, index($0, "=")+1); gsub(/[\r\n"'\'' ]/, "", v); print v; exit}' /etc/mam/cf-tunnel.env)"
+        if [[ -n "$cf_tok" ]]; then
+          TUNNEL_TOKEN="$cf_tok" nohup /usr/local/bin/cloudflared tunnel --no-autoupdate --protocol http2 run >>"$lf" 2>&1 </dev/null &
+          echo $! >"$pf"
         fi
-        [[ -n "$exec_cmd" ]] || exec_cmd="/usr/local/bin/cloudflared tunnel --no-autoupdate --protocol http2 run"
-        (
-          set -a
-          # shellcheck disable=SC1091
-          source /etc/mam/cf-tunnel.env
-          set +a
-          exec $exec_cmd
-        ) >>"$lf" 2>&1 </dev/null &
-        echo $! >"$pf"
       fi
       ;;
     *)

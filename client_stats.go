@@ -211,9 +211,14 @@ type liveClientConnAgg struct {
 	ActiveProxyConns int
 }
 
+var clientTrafficSampleMu sync.Mutex
+
 // sampleClientProxyTrafficOnce tracks per-connection byte deltas across polls so
 // short-lived / closed connections never lose bytes and DIRECT traffic is never mixed into proxy traffic.
 func sampleClientProxyTrafficOnce() map[string]liveClientConnAgg {
+	clientTrafficSampleMu.Lock()
+	defer clientTrafficSampleMu.Unlock()
+
 	liveAgg := map[string]liveClientConnAgg{}
 	raw, code, err := mihomoReq("GET", "/connections", nil)
 	if err != nil || code != 200 {
@@ -234,6 +239,7 @@ func sampleClientProxyTrafficOnce() map[string]liveClientConnAgg {
 		return liveAgg
 	}
 
+	_ = isGatewaySelfIP("127.0.0.1") // 确保本机网卡 IP 缓存已刷新（避免在持锁期间重入）
 	nowUnix := time.Now().Unix()
 	clientStatsMgr.mu.Lock()
 	defer clientStatsMgr.mu.Unlock()

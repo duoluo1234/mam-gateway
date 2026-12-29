@@ -307,11 +307,25 @@ func validateAndSwapMihomo(tmpBin string) (string, error) {
 	return "", fmt.Errorf("新内核启动探活超时，且自动回滚旧版内核失败，请人工检查 %s", mihomoBinPath)
 }
 
+func safeUpgradeCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return fmt.Errorf("下载重定向次数过多")
+	}
+	if err := validateUpgradeURL(req.URL.String()); err != nil {
+		return fmt.Errorf("下载重定向目标被安全拦截: %w", err)
+	}
+	return nil
+}
+
 func downloadViaProxy(targetURL string) (*http.Response, error) {
+	if err := validateUpgradeURL(targetURL); err != nil {
+		return nil, err
+	}
 	proxyURL, _ := url.Parse("http://127.0.0.1:7890")
 	cli := &http.Client{
-		Timeout:   90 * time.Second,
-		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+		Timeout:       90 * time.Second,
+		Transport:     &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+		CheckRedirect: safeUpgradeCheckRedirect,
 	}
 	req, err := http.NewRequest("GET", targetURL, nil)
 	if err != nil {
@@ -320,7 +334,10 @@ func downloadViaProxy(targetURL string) (*http.Response, error) {
 	req.Header.Set("User-Agent", "mam-panel")
 	resp, err := cli.Do(req)
 	if err != nil {
-		cliDirect := &http.Client{Timeout: 60 * time.Second}
+		cliDirect := &http.Client{
+			Timeout:       60 * time.Second,
+			CheckRedirect: safeUpgradeCheckRedirect,
+		}
 		resp, err = cliDirect.Do(req)
 	}
 	return resp, err
@@ -392,6 +409,10 @@ func handleKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 			expectedSHA = stable.SHA256
 		}
 	} else {
+		if err := validateUpgradeURL(dlURL); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 		expectedSHA = githubAssetDigestSHA256(body.SHA256)
 		if expectedSHA == "" {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "自定义内核 URL 必须提供 64 位 SHA-256 校验值"})

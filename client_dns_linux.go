@@ -28,7 +28,7 @@ func htons16(v uint16) uint16 {
 	return (v << 8) | (v >> 8)
 }
 
-func attachIPv4Port53BPF(fd int) {
+func attachIPv4Port53BPF(fd int) error {
 	// Classic cBPF for L3 IPv4 packet (AF_PACKET + SOCK_DGRAM):
 	// Pass only: (UDP && dst port 53) || (TCP && dst port 53 && SYN), truncate to 64 bytes.
 	prog := []sockFilter{
@@ -51,7 +51,7 @@ func attachIPv4Port53BPF(fd int) {
 		Len:    uint16(len(prog)),
 		Filter: &prog[0],
 	}
-	_, _, _ = syscall.Syscall6(
+	_, _, errno := syscall.Syscall6(
 		syscall.SYS_SETSOCKOPT,
 		uintptr(fd),
 		uintptr(syscall.SOL_SOCKET),
@@ -60,9 +60,14 @@ func attachIPv4Port53BPF(fd int) {
 		unsafe.Sizeof(fp),
 		0,
 	)
+	if errno != 0 {
+		return errno
+	}
+	_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 2<<20)
+	return nil
 }
 
-func attachIPv6Port53BPF(fd int) {
+func attachIPv6Port53BPF(fd int) error {
 	// Classic cBPF for L3 IPv6 packet (fixed 40-byte header):
 	// Pass only: (UDP && dst port 53) || (TCP && dst port 53 && SYN), truncate to 80 bytes.
 	prog := []sockFilter{
@@ -82,7 +87,7 @@ func attachIPv6Port53BPF(fd int) {
 		Len:    uint16(len(prog)),
 		Filter: &prog[0],
 	}
-	_, _, _ = syscall.Syscall6(
+	_, _, errno := syscall.Syscall6(
 		syscall.SYS_SETSOCKOPT,
 		uintptr(fd),
 		uintptr(syscall.SOL_SOCKET),
@@ -91,6 +96,11 @@ func attachIPv6Port53BPF(fd int) {
 		unsafe.Sizeof(fp),
 		0,
 	)
+	if errno != 0 {
+		return errno
+	}
+	_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 2<<20)
+	return nil
 }
 
 func startClientDNSSniffer() {
@@ -106,7 +116,9 @@ func runIPv4DNSSniffer() {
 		return
 	}
 	defer syscall.Close(fd)
-	attachIPv4Port53BPF(fd)
+	if err := attachIPv4Port53BPF(fd); err != nil {
+		return
+	}
 
 	buf := make([]byte, 128)
 	for {
@@ -161,7 +173,9 @@ func runIPv6DNSSniffer() {
 		return
 	}
 	defer syscall.Close(fd)
-	attachIPv6Port53BPF(fd)
+	if err := attachIPv6Port53BPF(fd); err != nil {
+		return
+	}
 
 	buf := make([]byte, 160)
 	for {

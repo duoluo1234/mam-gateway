@@ -489,22 +489,25 @@ func ikuaiLogin(cfg RouterAdapterConfig) (*http.Client, string, string, error) {
 	if err != nil {
 		return nil, "", "", err
 	}
-	// 爱快 4.0 默认 HTTP -> HTTPS 301/302/307/308 重定向，自动切换 HTTPS 重新 POST
+	// 爱快 4.0 默认 HTTP -> HTTPS 301/302/307/308 重定向，仅允许同主机协议升级，严禁重定向到第三方主机泄露密码
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		loc := resp.Header.Get("Location")
 		_ = resp.Body.Close()
+		origURL, _ := url.Parse(base)
+		nextBase := base
 		if strings.HasPrefix(loc, "https://") {
-			if idx := strings.Index(loc, "/Action/"); idx > 0 {
-				base = loc[:idx]
+			if locURL, perr := url.Parse(loc); perr == nil && origURL != nil && strings.EqualFold(locURL.Hostname(), origURL.Hostname()) {
+				nextBase = "https://" + locURL.Host
 			} else {
-				base = strings.Replace(base, "http://", "https://", 1)
+				return nil, "", "", fmt.Errorf("爱快重定向目标主机不匹配，已拒绝转发凭据")
 			}
 		} else if strings.HasPrefix(base, "http://") {
-			base = strings.Replace(base, "http://", "https://", 1)
+			nextBase = strings.Replace(base, "http://", "https://", 1)
 		}
-		if verr := validateRouterBaseURL(base); verr != nil {
+		if verr := validateRouterBaseURL(nextBase); verr != nil {
 			return nil, "", "", fmt.Errorf("爱快重定向目标被安全拦截: %w", verr)
 		}
+		base = nextBase
 		resp, err = cli.Post(base+"/Action/login", "application/json", bytes.NewReader(b))
 		if err != nil {
 			return nil, "", "", err

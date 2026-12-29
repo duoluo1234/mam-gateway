@@ -227,7 +227,8 @@ func buildWGClientConfig(st WGState, p WGPeer, endpoint string, extPort int, hom
 	}
 	allowed := fmt.Sprintf("%s, %s", netCIDR, homeCIDR)
 	if mode == "home_proxy" {
-		allowed = "0.0.0.0/0, ::/0"
+		// Server tunnel is IPv4-only; advertising ::/0 without IPv6 server subnet causes client IPv6 blackhole
+		allowed = "0.0.0.0/0"
 	}
 	var b strings.Builder
 	b.WriteString("[Interface]\n")

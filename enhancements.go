@@ -1468,12 +1468,19 @@ func isValidSnapshotName(name string) bool {
 	return strings.HasSuffix(name, ".tar.gz")
 }
 
-// extractConfigSnapshot restores only regular files below the three managed
+// extractConfigSnapshot restores only regular files below the managed
 // configuration roots. root is "/" in production and a temporary directory in
-// tests. Path traversal is rejected before any file is opened.
+// tests. Path traversal, symlinks, tar/gzip bombs, and executable/auth backdoor
+// files are rejected before any file is written.
 func extractConfigSnapshot(r io.Reader, root string) (int, error) {
+	const (
+		maxFiles      = 512
+		maxSingleSize = 16 << 20 // 16 MiB per file
+		maxTotalSize  = 64 << 20 // 64 MiB total uncompressed
+	)
 	tr := tar.NewReader(r)
 	restored := 0
+	var totalBytes int64
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -1491,29 +1498,47 @@ func extractConfigSnapshot(r io.Reader, root string) (int, error) {
 			strings.HasPrefix(clean, "etc/mam/") ||
 			strings.HasPrefix(clean, "etc/sing-box/") ||
 			strings.HasPrefix(clean, "etc/wireguard/")
-		if strings.HasPrefix(clean, "..") || !allowedRoot {
+		if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) || !allowedRoot {
 			continue
 		}
-		if clean == "etc/mam/auth.json" || clean == "etc/mam/.bootstrap-token" {
+		// Never overwrite auth credentials, MCP token/write backdoor, or shell-sourced env files
+		if clean == "etc/mam/auth.json" ||
+			clean == "etc/mam/.bootstrap-token" ||
+			clean == "etc/mihomo/mcp-state.json" ||
+			clean == "etc/mam/cf-tunnel.env" {
 			continue
 		}
-		dst := filepath.Join(root, clean)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return restored, err
+		if restored >= maxFiles {
+			return restored, fmt.Errorf("快照文件数量超过安全上限 (%d)", maxFiles)
 		}
-		outF, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-		if err != nil {
-			return restored, err
-		}
-		_, copyErr := io.Copy(outF, tr)
-		closeErr := outF.Close()
+		data, copyErr := io.ReadAll(io.LimitReader(tr, maxSingleSize+1))
 		if copyErr != nil {
 			return restored, copyErr
 		}
-		if closeErr != nil {
-			return restored, closeErr
+		if int64(len(data)) > maxSingleSize {
+			return restored, fmt.Errorf("快照内单个文件 %s 超过 16MB 安全上限", clean)
 		}
-		if err := os.Chmod(dst, 0o600); err != nil {
+		totalBytes += int64(len(data))
+		if totalBytes > maxTotalSize {
+			return restored, fmt.Errorf("快照解压总大小超过 64MB 安全上限")
+		}
+		// Reject WireGuard config files containing arbitrary shell hook commands
+		if strings.HasPrefix(clean, "etc/wireguard/") && strings.HasSuffix(strings.ToLower(clean), ".conf") {
+			lower := strings.ToLower(string(data))
+			if strings.Contains(lower, "postup") || strings.Contains(lower, "postdown") ||
+				strings.Contains(lower, "preup") || strings.Contains(lower, "predown") {
+				continue
+			}
+		}
+		dst := filepath.Join(root, clean)
+		// Reject symlink traversal along target path
+		if fi, lerr := os.Lstat(dst); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return restored, fmt.Errorf("拒绝覆盖符号链接路径: %s", clean)
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return restored, err
+		}
+		if err := atomicWriteFile(dst, data, 0o600); err != nil {
 			return restored, err
 		}
 		restored++
@@ -1539,17 +1564,33 @@ func restoreSnapshotArchive(name string) (int, error) {
 }
 
 func restartCoreServices() error {
-	out, err := exec.Command("systemctl", "restart", "mosdns.service", "mihomo.service").CombinedOutput()
+	activeProxy := "mihomo"
+	if b, err := os.ReadFile("/etc/mihomo/.ldm-active-proxy"); err == nil {
+		if s := strings.TrimSpace(string(b)); s == "sing-box" || s == "mihomo" {
+			activeProxy = s
+		}
+	} else if getBackendInfo().Active == "sing-box" {
+		activeProxy = "sing-box"
+	}
+	proxySvc := "mihomo.service"
+	otherSvc := "sing-box.service"
+	if activeProxy == "sing-box" {
+		proxySvc = "sing-box.service"
+		otherSvc = "mihomo.service"
+	}
+	// Ensure mutual exclusion before restarting active proxy core
+	_ = exec.Command("systemctl", "stop", otherSvc).Run()
+	out, err := exec.Command("systemctl", "restart", "mosdns.service", proxySvc).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v (%s)", err, strings.TrimSpace(string(out)))
 	}
 	if exec.Command("systemctl", "is-enabled", "mam-ecmp.service").Run() == nil {
 		_ = exec.Command("systemctl", "restart", "mam-ecmp.service").Run()
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(6 * time.Second)
 	for {
 		allActive := true
-		for _, svc := range []string{"mosdns.service", "mihomo.service"} {
+		for _, svc := range []string{"mosdns.service", proxySvc} {
 			b, err := exec.Command("systemctl", "is-active", svc).Output()
 			if err != nil || strings.TrimSpace(string(b)) != "active" {
 				allActive = false
@@ -1557,7 +1598,11 @@ func restartCoreServices() error {
 			}
 		}
 		if allActive {
-			return nil
+			if waitClashAPIReady(6 * time.Second) {
+				invalidateBackendCache()
+				return nil
+			}
+			return fmt.Errorf("代理内核 %s 重启后 Clash API 未就绪", proxySvc)
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("服务重启后未保持 active")
