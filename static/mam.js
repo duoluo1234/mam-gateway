@@ -9913,9 +9913,10 @@
                   '<td><input type="checkbox" data-stun-en="' + si + '" ' + (sr.enabled ? 'checked' : '') + '></td>' +
                   '<td><b>' + esc(sr.name || 'STUN穿透') + '</b>' + syncBadge + '</td>' +
                   '<td class="wis-mono" style="font-size:11.5px"><span class="wis-pill acc">' + esc((sr.protocol || 'tcp').toUpperCase()) + '</span> :' + sr.listen_port + ' → ' + esc(sr.target_addr) + '</td>' +
-                  '<td><input class="wis-inp wis-mono" data-stun-host="' + si + '" list="stun-ddns-list" value="' + esc(sr.public_host || '') + '" placeholder="留空自动匹配 DDNS" style="font-size:11.5px;min-width:160px;width:100%;box-sizing:border-box" />' +
-                    '<label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;margin-top:4px;color:var(--w-muted)"><input type="checkbox" data-stun-synca="' + si + '" ' + (sr.sync_dns_a ? 'checked' : '') + '> 自动同步 A 记录</label>' +
-                  '</td>' +
+                  '<td><div style="display:flex;align-items:center;gap:8px;flex-wrap:nowrap">' +
+                    '<input class="wis-inp wis-mono" data-stun-host="' + si + '" list="stun-ddns-list" value="' + esc(sr.public_host || '') + '" placeholder="留空自动匹配 DDNS" style="font-size:11.5px;min-width:150px;flex:1;box-sizing:border-box" />' +
+                    '<label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;white-space:nowrap;color:var(--w-muted);cursor:pointer" title="打洞出新公网 IP 时自动更新该域名的 Cloudflare A 记录"><input type="checkbox" data-stun-synca="' + si + '" ' + (sr.sync_dns_a ? 'checked' : '') + '> 同步 A 记录</label>' +
+                  '</div></td>' +
                   '<td>' + pubHtml + '</td>' +
                   '<td class="wis-muted wis-mono" style="font-size:11px">' + esc(meta.join(' · ')) + '</td>' +
                   '<td style="text-align:right;white-space:nowrap">' +
