@@ -36,11 +36,12 @@ const (
 )
 
 type CFTunnelConfig struct {
-	Enabled  bool   `json:"enabled"`
-	Token    string `json:"token"`
-	APIToken string `json:"api_token,omitempty"`
-	Protocol string `json:"protocol"` // "http2" | "auto" | "quic"
-	EdgeIP   string `json:"edge_ip"`  // "auto" | "4" | "6"
+	Enabled        bool            `json:"enabled"`
+	Token          string          `json:"token"`
+	APIToken       string          `json:"api_token,omitempty"`
+	Protocol       string          `json:"protocol"` // "http2" | "auto" | "quic"
+	EdgeIP         string          `json:"edge_ip"`  // "auto" | "4" | "6"
+	DisabledRoutes []CFTunnelRoute `json:"disabled_routes,omitempty"`
 }
 
 var (
@@ -291,6 +292,7 @@ type CFTunnelRoute struct {
 	Hostname    string `json:"hostname"`
 	Service     string `json:"service"`
 	NoTLSVerify bool   `json:"no_tls_verify,omitempty"`
+	Disabled    bool   `json:"disabled,omitempty"`
 }
 
 func parseCFTunnelTokenMeta(tok string) (accountID, tunnelID string, err error) {
@@ -660,6 +662,20 @@ func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string)
 		if routes == nil {
 			routes = []CFTunnelRoute{}
 		}
+		if len(cfg.DisabledRoutes) > 0 {
+			liveSet := map[string]bool{}
+			for _, r0 := range routes {
+				liveSet[strings.ToLower(strings.TrimSpace(r0.Hostname))] = true
+			}
+			for _, dr := range cfg.DisabledRoutes {
+				hk := strings.ToLower(strings.TrimSpace(dr.Hostname))
+				if hk == "" || liveSet[hk] {
+					continue
+				}
+				dr.Disabled = true
+				routes = append(routes, dr)
+			}
+		}
 		connected := active && sum.Connected
 		cfg.Token = ""
 		if hasTok {
@@ -725,6 +741,7 @@ func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string)
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "启用 Cloudflare Tunnel 必须填写 Tunnel Token"})
 			return
 		}
+		req.DisabledRoutes = prev.DisabledRoutes
 		if err := saveCFTunnelConfig(req); err != nil {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -772,6 +789,33 @@ func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string)
 		cfTunnelMu.Lock()
 		cfg := loadCFTunnelConfig()
 		cfTunnelMu.Unlock()
+		if req.Disabled {
+			cfTunnelMu.Lock()
+			cfg = loadCFTunnelConfig()
+			updated := false
+			for i := range cfg.DisabledRoutes {
+				if strings.EqualFold(strings.TrimSpace(cfg.DisabledRoutes[i].Hostname), h) {
+					cfg.DisabledRoutes[i].Service = svc
+					cfg.DisabledRoutes[i].NoTLSVerify = req.NoTLSVerify
+					cfg.DisabledRoutes[i].Disabled = true
+					updated = true
+					break
+				}
+			}
+			if !updated {
+				cfg.DisabledRoutes = append(cfg.DisabledRoutes, CFTunnelRoute{
+					Hostname: h, Service: svc, NoTLSVerify: req.NoTLSVerify, Disabled: true,
+				})
+			}
+			serr := saveCFTunnelConfig(cfg)
+			cfTunnelMu.Unlock()
+			if serr != nil {
+				writeJSON(w, 500, map[string]any{"ok": false, "error": serr.Error()})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "hostname": h, "service": svc, "message": "已保存（当前路由处于停用状态）"})
+			return
+		}
 		if strings.TrimSpace(cfg.APIToken) == "" {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "请先填写并保存 Cloudflare API Token（需 Tunnel:Edit + DNS:Edit 权限）"})
 			return
@@ -831,7 +875,180 @@ func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string)
 		if derr := cfUpsertTunnelCNAME(cfg.APIToken, h, tunID); derr != nil {
 			dnsMsg = "Tunnel 路由已更新，但 DNS CNAME 同步提示: " + derr.Error()
 		}
+		cfTunnelMu.Lock()
+		curCfg := loadCFTunnelConfig()
+		var keptDisabled []CFTunnelRoute
+		for _, dr := range curCfg.DisabledRoutes {
+			if !strings.EqualFold(strings.TrimSpace(dr.Hostname), h) {
+				keptDisabled = append(keptDisabled, dr)
+			}
+		}
+		if len(keptDisabled) != len(curCfg.DisabledRoutes) {
+			curCfg.DisabledRoutes = keptDisabled
+			_ = saveCFTunnelConfig(curCfg)
+		}
+		cfTunnelMu.Unlock()
 		writeJSON(w, 200, map[string]any{"ok": true, "hostname": h, "service": svc, "message": dnsMsg})
+
+	case action == "routes/toggle" && r.Method == http.MethodPost:
+		var req struct {
+			Hostname string `json:"hostname"`
+			Enabled  bool   `json:"enabled"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "JSON 格式错误"})
+			return
+		}
+		h := strings.ToLower(strings.TrimSpace(req.Hostname))
+		if h == "" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "缺少目标域名"})
+			return
+		}
+		cfTunnelRouteMu.Lock()
+		defer cfTunnelRouteMu.Unlock()
+		cfTunnelMu.Lock()
+		cfg := loadCFTunnelConfig()
+		cfTunnelMu.Unlock()
+		if strings.TrimSpace(cfg.APIToken) == "" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "请先配置 Cloudflare API Token"})
+			return
+		}
+		accID, tunID, perr := parseCFTunnelTokenMeta(cfg.Token)
+		if perr != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": perr.Error()})
+			return
+		}
+		liveRoutes, cfgMap, ferr := cfFetchTunnelRoutesViaAPI(cfg.APIToken, accID, tunID)
+		if ferr != nil {
+			writeJSON(w, 502, map[string]any{"ok": false, "error": ferr.Error()})
+			return
+		}
+		if !req.Enabled {
+			// Pause route: remove from Cloudflare ingress (keep CNAME) and stash locally
+			var stashed *CFTunnelRoute
+			for _, lr := range liveRoutes {
+				if strings.EqualFold(strings.TrimSpace(lr.Hostname), h) {
+					cp := lr
+					cp.Disabled = true
+					stashed = &cp
+					break
+				}
+			}
+			var newIngress []any
+			var catchAll any
+			if ingRaw, ok := cfgMap["ingress"].([]any); ok {
+				for _, item := range ingRaw {
+					m, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					ih, _ := m["hostname"].(string)
+					if strings.TrimSpace(ih) == "" {
+						catchAll = item
+						continue
+					}
+					if strings.EqualFold(strings.TrimSpace(ih), h) {
+						continue
+					}
+					newIngress = append(newIngress, item)
+				}
+			}
+			if catchAll == nil {
+				catchAll = map[string]any{"service": "http_status:404"}
+			}
+			newIngress = append(newIngress, catchAll)
+			cfgMap["ingress"] = newIngress
+			if _, uerr := cfTunnelAPIRequest(cfg.APIToken, http.MethodPut, fmt.Sprintf("/accounts/%s/cfd_tunnel/%s/configurations", accID, tunID), map[string]any{"config": cfgMap}); uerr != nil {
+				writeJSON(w, 502, map[string]any{"ok": false, "error": uerr.Error()})
+				return
+			}
+			if stashed != nil {
+				cfTunnelMu.Lock()
+				curCfg := loadCFTunnelConfig()
+				found := false
+				for i := range curCfg.DisabledRoutes {
+					if strings.EqualFold(strings.TrimSpace(curCfg.DisabledRoutes[i].Hostname), h) {
+						curCfg.DisabledRoutes[i] = *stashed
+						found = true
+						break
+					}
+				}
+				if !found {
+					curCfg.DisabledRoutes = append(curCfg.DisabledRoutes, *stashed)
+				}
+				_ = saveCFTunnelConfig(curCfg)
+				cfTunnelMu.Unlock()
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "hostname": h, "enabled": false, "message": "已停用该域名转发（配置已保留，可随时一键恢复）"})
+			return
+		}
+		// Resume route: restore from local DisabledRoutes back into Cloudflare ingress
+		var target *CFTunnelRoute
+		for _, dr := range cfg.DisabledRoutes {
+			if strings.EqualFold(strings.TrimSpace(dr.Hostname), h) {
+				cp := dr
+				target = &cp
+				break
+			}
+		}
+		if target == nil {
+			writeJSON(w, 404, map[string]any{"ok": false, "error": "未找到已停用的路由配置: " + h})
+			return
+		}
+		newEntry := map[string]any{
+			"hostname": target.Hostname,
+			"service":  target.Service,
+		}
+		if target.NoTLSVerify {
+			newEntry["originRequest"] = map[string]any{"noTLSVerify": true}
+		}
+		var newIngress []any
+		var catchAll any
+		replaced := false
+		if ingRaw, ok := cfgMap["ingress"].([]any); ok {
+			for _, item := range ingRaw {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				ih, _ := m["hostname"].(string)
+				if strings.TrimSpace(ih) == "" {
+					catchAll = item
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(ih), h) {
+					newIngress = append(newIngress, newEntry)
+					replaced = true
+				} else {
+					newIngress = append(newIngress, item)
+				}
+			}
+		}
+		if !replaced {
+			newIngress = append(newIngress, newEntry)
+		}
+		if catchAll == nil {
+			catchAll = map[string]any{"service": "http_status:404"}
+		}
+		newIngress = append(newIngress, catchAll)
+		cfgMap["ingress"] = newIngress
+		if _, uerr := cfTunnelAPIRequest(cfg.APIToken, http.MethodPut, fmt.Sprintf("/accounts/%s/cfd_tunnel/%s/configurations", accID, tunID), map[string]any{"config": cfgMap}); uerr != nil {
+			writeJSON(w, 502, map[string]any{"ok": false, "error": uerr.Error()})
+			return
+		}
+		_ = cfUpsertTunnelCNAME(cfg.APIToken, target.Hostname, tunID)
+		cfTunnelMu.Lock()
+		curCfg := loadCFTunnelConfig()
+		var kept []CFTunnelRoute
+		for _, dr := range curCfg.DisabledRoutes {
+			if !strings.EqualFold(strings.TrimSpace(dr.Hostname), h) {
+				kept = append(kept, dr)
+			}
+		}
+		curCfg.DisabledRoutes = kept
+		_ = saveCFTunnelConfig(curCfg)
+		cfTunnelMu.Unlock()
+		writeJSON(w, 200, map[string]any{"ok": true, "hostname": h, "enabled": true, "message": "已恢复该域名在线转发"})
 
 	case action == "routes" && r.Method == http.MethodDelete:
 		var req struct {
@@ -894,6 +1111,19 @@ func handleCFTunnelSubAPI(w http.ResponseWriter, r *http.Request, action string)
 			return
 		}
 		cfDeleteTunnelCNAME(cfg.APIToken, h, tunID)
+		cfTunnelMu.Lock()
+		curCfg := loadCFTunnelConfig()
+		var kept []CFTunnelRoute
+		for _, dr := range curCfg.DisabledRoutes {
+			if !strings.EqualFold(strings.TrimSpace(dr.Hostname), h) {
+				kept = append(kept, dr)
+			}
+		}
+		if len(kept) != len(curCfg.DisabledRoutes) {
+			curCfg.DisabledRoutes = kept
+			_ = saveCFTunnelConfig(curCfg)
+		}
+		cfTunnelMu.Unlock()
 		writeJSON(w, 200, map[string]any{"ok": true, "hostname": h})
 
 	default:
