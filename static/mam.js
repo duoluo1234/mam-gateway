@@ -9892,6 +9892,7 @@
               '<input id="stun-server" class="wis-inp wis-mono" placeholder="可选：自建 STUN (如 IP:3478)" style="width:190px" title="留空使用内置公共 STUN；填写自建 RFC 5389 STUN 地址 (IP:端口 或 域名:端口) 后仅走自建不回退">' +
               '<input id="stun-webhook" class="wis-inp wis-mono" placeholder="可选：端口变动 Webhook URL" style="flex:1;min-width:170px">' +
               '<button type="button" class="wis-btn sm pri" id="stun-add">+ 添加穿透</button>' +
+              '<button type="button" class="wis-btn sm" id="stun-cancel-edit" style="display:none">取消</button>' +
             '</div>' +
             '<datalist id="stun-ddns-list">' + (ddns || []).map(function (d) {
               var dom = String((d && d.domain) || '').trim();
@@ -9917,7 +9918,7 @@
                 var syncBadge = sr.router_synced
                   ? ('<span class="wis-pill ok" style="font-size:10.5px;white-space:nowrap" title="已联动主路由放行 (' + esc(sr.router_synced_type || 'Router') + ' · ' + esc(sr.router_synced_at || '') + ')">主路由已放行 ✓</span>')
                   : '<span class="wis-pill warn" style="font-size:10.5px;white-space:nowrap" title="旁路由部署请点击上方「联动主路由放行」下发 DNAT 与防火墙放行">待放行</span>';
-                return '<tr>' +
+                return '<tr data-stun-row="' + si + '" style="cursor:pointer" title="点击此行回显到上方表单进行修改">' +
                   '<td><input type="checkbox" data-stun-en="' + si + '" ' + (sr.enabled ? 'checked' : '') + '></td>' +
                   '<td><div style="display:flex;flex-direction:column;align-items:flex-start;gap:4px"><b>' + esc(sr.name || 'STUN穿透') + '</b>' + syncBadge + '</div></td>' +
                   '<td class="wis-mono" style="font-size:11.5px;white-space:nowrap"><div style="display:flex;flex-direction:column;align-items:flex-start;gap:3px">' +
@@ -10408,7 +10409,48 @@
           }
         };
       }
+      var stunEditingIdx = -1;
       var stunAdd = document.getElementById('stun-add');
+      var stunCancelEdit = document.getElementById('stun-cancel-edit');
+      function resetSTUNForm() {
+        stunEditingIdx = -1;
+        var el;
+        if ((el = document.getElementById('stun-name'))) el.value = '';
+        if ((el = document.getElementById('stun-proto'))) el.value = 'tcp';
+        if ((el = document.getElementById('stun-lport'))) el.value = '15556';
+        if ((el = document.getElementById('stun-target'))) el.value = '';
+        if ((el = document.getElementById('stun-host'))) el.value = '';
+        if ((el = document.getElementById('stun-sync-a'))) el.checked = false;
+        if ((el = document.getElementById('stun-server'))) el.value = '';
+        if ((el = document.getElementById('stun-webhook'))) el.value = '';
+        if (stunAdd) stunAdd.textContent = '+ 添加穿透';
+        if (stunCancelEdit) stunCancelEdit.style.display = 'none';
+        root.querySelectorAll('tr[data-stun-row]').forEach(function (tr) { tr.style.background = ''; });
+      }
+      if (stunCancelEdit) stunCancelEdit.onclick = resetSTUNForm;
+      root.querySelectorAll('tr[data-stun-row]').forEach(function (tr) {
+        tr.onclick = function (ev) {
+          if (ev.target && ev.target.closest('input,button,select,label,[data-stun-cp]')) return;
+          var idx = Number(tr.getAttribute('data-stun-row'));
+          var r0 = stunList[idx];
+          if (!r0) return;
+          stunEditingIdx = idx;
+          root.querySelectorAll('tr[data-stun-row]').forEach(function (row) {
+            row.style.background = (row === tr) ? 'rgba(56,189,248,.14)' : '';
+          });
+          var el;
+          if ((el = document.getElementById('stun-name'))) el.value = r0.name || '';
+          if ((el = document.getElementById('stun-proto'))) el.value = (r0.protocol || 'tcp').toLowerCase();
+          if ((el = document.getElementById('stun-lport'))) el.value = String(r0.listen_port || '');
+          if ((el = document.getElementById('stun-target'))) el.value = r0.target_addr || '';
+          if ((el = document.getElementById('stun-host'))) el.value = r0.public_host || '';
+          if ((el = document.getElementById('stun-sync-a'))) el.checked = !!r0.sync_dns_a;
+          if ((el = document.getElementById('stun-server'))) el.value = r0.stun_server || '';
+          if ((el = document.getElementById('stun-webhook'))) el.value = r0.webhook_url || '';
+          if (stunAdd) stunAdd.textContent = '💾 保存修改';
+          if (stunCancelEdit) stunCancelEdit.style.display = '';
+        };
+      });
       if (stunAdd) {
         stunAdd.onclick = async function () {
           var lp = Number(document.getElementById('stun-lport').value);
@@ -10417,12 +10459,35 @@
           var syncA = !!(document.getElementById('stun-sync-a') && document.getElementById('stun-sync-a').checked);
           var stunSrv = (document.getElementById('stun-server') && document.getElementById('stun-server').value || '').trim();
           var wh = document.getElementById('stun-webhook').value.trim();
+          var proto = document.getElementById('stun-proto').value;
+          var name = document.getElementById('stun-name').value.trim() || ('STUN-' + lp);
           if (!lp || !tgt) { toast('请填写本机源端口与内网目标地址 (IP:端口)', true); return; }
+          var autoSync = !!(stunAutoSyncChk && stunAutoSyncChk.checked);
+          if (stunEditingIdx >= 0 && stunList[stunEditingIdx]) {
+            var old = stunList[stunEditingIdx];
+            var portOrProtoChanged = (Number(old.listen_port) !== lp || String(old.protocol || 'tcp').toLowerCase() !== proto);
+            stunList[stunEditingIdx] = Object.assign({}, old, {
+              name: name,
+              protocol: proto,
+              listen_port: lp,
+              target_addr: tgt,
+              public_host: host,
+              sync_dns_a: syncA,
+              stun_server: stunSrv,
+              webhook_url: wh,
+              router_synced: portOrProtoChanged ? false : !!old.router_synced
+            });
+            var needSync = autoSync && stunList[stunEditingIdx].enabled && !stunList[stunEditingIdx].router_synced;
+            stunEditingIdx = -1;
+            await saveExtState('STUN 穿透规则已更新');
+            if (needSync) runSTUNRouterSync(true);
+            return;
+          }
           stunList.push({
             id: 'stun-' + Date.now(),
-            name: document.getElementById('stun-name').value.trim() || ('STUN-' + lp),
+            name: name,
             enabled: true,
-            protocol: document.getElementById('stun-proto').value,
+            protocol: proto,
             listen_port: lp,
             target_addr: tgt,
             public_host: host,
@@ -10431,7 +10496,6 @@
             keepalive_sec: 25,
             webhook_url: wh
           });
-          var autoSync = !!(stunAutoSyncChk && stunAutoSyncChk.checked);
           await saveExtState('STUN 穿透规则已启动');
           if (autoSync) runSTUNRouterSync(true);
         };
