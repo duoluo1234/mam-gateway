@@ -503,9 +503,7 @@ func syncCoreSelectorGroups(cfgText string) string {
 			}
 		}
 	}
-	if len(allGroups) == 0 {
-		return cfgText
-	}
+	// 即使没有任何地区/业务组（allGroups 为空），也要继续同步，清理 🚀 默认代理 / 🐟 漏网之鱼 中已删除组的悬空引用
 	provMap := extractProviderURLs(cfgText)
 	var provNames []string
 	for k := range provMap {
