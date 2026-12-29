@@ -777,7 +777,36 @@ func deleteProviderFromConfig(cfgText, name string) (string, error) {
 		res = reEmptyProv.ReplaceAllString(res, "proxy-providers: {}\n")
 	}
 	res = updateRegionUseList(res, name, false, fallback)
+	if len(urls) <= 1 {
+		// 若某地区组在删光订阅后 use: [] 且无 proxies: 行，则补齐 proxies: [DIRECT] 防止 Mihomo 校验报错
+		res = ensureNonEmptyGroups(res)
+	}
 	return res, nil
+}
+
+func ensureNonEmptyGroups(cfgText string) string {
+	lines := strings.Split(cfgText, "\n")
+	var out []string
+	for i := 0; i < len(lines); i++ {
+		out = append(out, lines[i])
+		if strings.TrimSpace(lines[i]) == "use: []" {
+			hasProxies := false
+			for j := i + 1; j < len(lines); j++ {
+				t := strings.TrimSpace(lines[j])
+				if strings.HasPrefix(lines[j], "  - name:") || (!strings.HasPrefix(lines[j], " ") && t != "") {
+					break
+				}
+				if strings.HasPrefix(t, "proxies:") {
+					hasProxies = true
+					break
+				}
+			}
+			if !hasProxies {
+				out = append(out, "    proxies: [DIRECT]")
+			}
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 func updateRegionUseList(cfgText, name string, add bool, fallback string) string {
@@ -1332,7 +1361,7 @@ func addAutoRegionGroupsToConfig(cfgText string, nodeNames []string) (string, []
 		if !matched {
 			continue
 		}
-		fmt.Fprintf(&blocks, "  - name: %q\n    type: select\n    use: [%s]\n    filter: %q\n    proxies: [DIRECT]\n",
+		fmt.Fprintf(&blocks, "  - name: %q\n    type: select\n    use: [%s]\n    filter: %q\n",
 			spec.Name, strings.Join(providers, ", "), spec.Pattern)
 		added = append(added, spec.Name)
 	}
