@@ -162,9 +162,11 @@ fi
 
 echo "=============================================================="
 echo "  m@m Gateway (MosDNS v5 + Mihomo / sing-box Dual Core)"
-echo "  Web 控制台: :${MAM_PORT} | MosDNS: :${MOSDNS_PORT} / :${MOSDNS_API_PORT} | Mihomo API: :${MIHOMO_API_PORT}"
+echo "  生效端口: Web=:${MAM_PORT} | MosDNS=:${MOSDNS_PORT} (API:${MOSDNS_API_PORT}) | Mihomo API=:${MIHOMO_API_PORT} | Mixed=:${MIHOMO_MIXED_PORT}"
+echo "  配置目录: /etc/mosdns | /etc/mihomo | /etc/sing-box | /etc/mam"
 echo "=============================================================="
 
+echo "[init] 配置内核转发参数 (ip_forward / accept_ra / rp_filter)..."
 sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
 sysctl -w net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1 || true
 sysctl -w net.ipv6.conf.all.accept_ra=2 >/dev/null 2>&1 || true
@@ -175,6 +177,7 @@ sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.conf.default.rp_filter=0 >/dev/null 2>&1 || true
 WAN_IF="$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')"
 if [[ -n "${WAN_IF:-}" ]]; then
+  echo "[init] 检测到出口网卡 ${WAN_IF}，启用 NAT MASQUERADE 与 QUIC Fast-Fallback 规则..."
   sysctl -w "net.ipv6.conf.${WAN_IF}.accept_ra=2" >/dev/null 2>&1 || true
   iptables -t nat -C POSTROUTING -o "$WAN_IF" -j MASQUERADE >/dev/null 2>&1 || \
     iptables -t nat -A POSTROUTING -o "$WAN_IF" -j MASQUERADE >/dev/null 2>&1 || true
@@ -184,7 +187,17 @@ fi
 iptables -C FORWARD -d 198.18.0.0/15 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable >/dev/null 2>&1 || \
   iptables -I FORWARD 1 -d 198.18.0.0/15 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable >/dev/null 2>&1 || true
 
-systemctl start mosdns.service
+start_and_log() {
+  local svc="$1"
+  systemctl start "${svc}.service" || true
+  if systemctl is-active --quiet "${svc}.service" 2>/dev/null; then
+    echo "[start] ✅ ${svc} 已启动"
+  else
+    echo "[start] ⚠️ ${svc} 启动异常（请检查 /var/log/mam/${svc}.log）"
+  fi
+}
+
+start_and_log mosdns
 
 ACTIVE_PROXY="mihomo"
 if [[ -f /etc/mihomo/.ldm-active-proxy ]]; then
@@ -193,11 +206,11 @@ if [[ -f /etc/mihomo/.ldm-active-proxy ]]; then
     ACTIVE_PROXY="sing-box"
   fi
 fi
-systemctl start "${ACTIVE_PROXY}.service"
-systemctl start mam-ecmp.service
-systemctl start mam-panel.service
+start_and_log "${ACTIVE_PROXY}"
+start_and_log mam-ecmp
+start_and_log mam-panel
 if [[ -f /etc/mam/cf-tunnel.env && -x /usr/local/bin/cloudflared ]]; then
-  systemctl start mam-cloudflared.service || true
+  start_and_log mam-cloudflared
 fi
 
 cleanup() {

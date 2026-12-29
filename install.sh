@@ -198,14 +198,19 @@ prompt_tty() {
 }
 
 DEFER_MOVE_DNSMASQ=0
+DNSMASQ_CHANGED=0
 
 apply_deferred_dnsmasq_migration() {
   if [[ "${DEFER_MOVE_DNSMASQ:-0}" == "1" ]]; then
-    echo "🔄 正在将 OpenWrt dnsmasq 端口迁移至 5353 以释放 :53 给 MosDNS..."
+    echo "--------------------------------------------------------------"
+    echo "  🔄 [系统变更] OpenWrt dnsmasq 端口迁移: :53 -> :5353"
+    echo "     执行: uci set dhcp.@dnsmasq[0].port='5353' && uci commit dhcp && /etc/init.d/dnsmasq restart"
     uci set dhcp.@dnsmasq[0].port='5353'
     uci commit dhcp
     /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
-    echo "   ✅ OpenWrt dnsmasq 已切换至 :5353，:53 已释放。"
+    DNSMASQ_CHANGED=1
+    echo "     ✅ 已完成迁移，:53 已释放给 MosDNS（还原命令: uci delete dhcp.@dnsmasq[0].port && uci commit dhcp && /etc/init.d/dnsmasq restart）"
+    echo "--------------------------------------------------------------"
   fi
 }
 
@@ -363,12 +368,28 @@ if [[ "$MODE" == "docker" ]]; then
     sleep 1
   done
   HEALTH="$(curl -fsS "http://127.0.0.1:${MAM_PORT}/api/mam/healthz" 2>/dev/null || true)"
+  SVC_SUMMARY=""
+  for svc in mosdns mihomo mam-ecmp mam-panel; do
+    if docker exec mam-gateway systemctl is-active --quiet "${svc}.service" 2>/dev/null; then
+      SVC_SUMMARY="${SVC_SUMMARY} ${svc}:✅"
+    else
+      SVC_SUMMARY="${SVC_SUMMARY} ${svc}:⚠️"
+    fi
+  done
   echo "=============================================================="
   echo "  ✅ m@m Gateway ${MAM_VERSION} Docker 版部署完成！"
   echo "  🌐 面板地址: http://${LOCAL_IP}$([[ "$MAM_PORT" != "80" ]] && echo ":${MAM_PORT}")/"
   echo "  🩺 健康探活: ${HEALTH:-starting}"
-  echo "  📡 端口汇总: Web=:${MAM_PORT} | MosDNS=:${MOSDNS_PORT} (API:${MOSDNS_API_PORT}) | Mihomo API=:${MIHOMO_API_PORT} | Mixed=:${MIHOMO_MIXED_PORT}"
-  echo "  📂 数据目录: ${DOCKER_DIR}/data/"
+  echo "  🚀 服务状态:${SVC_SUMMARY}"
+  echo "  📋 本次变更:"
+  if [[ "${DNSMASQ_CHANGED:-0}" == "1" ]]; then
+    echo "     - OpenWrt dnsmasq 端口: :53 -> :5353（已释放 :53 给 MosDNS）"
+  else
+    echo "     - 宿主机 DNS: 未修改"
+  fi
+  echo "     - 生效端口: Web=:${MAM_PORT} | MosDNS=:${MOSDNS_PORT} (API:${MOSDNS_API_PORT}) | Mihomo API=:${MIHOMO_API_PORT} | Mixed=:${MIHOMO_MIXED_PORT}"
+  echo "     - 配置文件: ${COMPOSE_FILE}"
+  echo "     - 数据目录: ${DOCKER_DIR}/data/"
   if [[ -n "$BOOT_TOKEN" ]]; then
     echo "  🔑 首次开箱引导码: ${BOOT_TOKEN}"
   elif [[ -f "${DOCKER_DIR}/data/mam/auth.json" ]]; then
