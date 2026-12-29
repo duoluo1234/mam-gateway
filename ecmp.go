@@ -13,6 +13,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -692,6 +693,43 @@ func isFakeIPv4(ip net.IP) bool {
 	return v4 != nil && v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)
 }
 
+func resolveIPv4ViaDoH(host string) string {
+	client := &http.Client{Timeout: 2500 * time.Millisecond}
+	endpoints := []string{
+		"https://223.5.5.5/resolve?name=" + url.QueryEscape(host) + "&type=1",
+		"https://1.12.12.12/resolve?name=" + url.QueryEscape(host) + "&type=1",
+	}
+	for _, ep := range endpoints {
+		req, err := http.NewRequest("GET", ep, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Accept", "application/dns-json")
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		var body struct {
+			Answer []struct {
+				Type int    `json:"type"`
+				Data string `json:"data"`
+			} `json:"Answer"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&body)
+		resp.Body.Close()
+		for _, ans := range body.Answer {
+			if ans.Type == 1 {
+				if ip := net.ParseIP(strings.TrimSpace(ans.Data)); ip != nil {
+					if v4 := ip.To4(); v4 != nil && !isFakeIPv4(v4) {
+						return v4.String()
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func resolveIPv4Host(host string) string {
 	if ip := net.ParseIP(host); ip != nil {
 		if v4 := ip.To4(); v4 != nil && !isFakeIPv4(v4) {
@@ -699,7 +737,11 @@ func resolveIPv4Host(host string) string {
 		}
 		return ""
 	}
-	// 优先直连公共 DNS，避免 Fake-IP 模式下系统默认 DNS 返回 198.18.0.0/15
+	// 1. 优先走直连 IP 的 DoH JSON（223.5.5.5 / 1.12.12.12），彻底免疫 Mihomo TUN 对 UDP/53 的 Fake-IP 劫持
+	if ip4 := resolveIPv4ViaDoH(host); ip4 != "" {
+		return ip4
+	}
+	// 2. 回退直连公共 UDP DNS，过滤 Fake-IP 段
 	for _, dnsServer := range []string{"223.5.5.5:53", "119.29.29.29:53", "8.8.8.8:53"} {
 		resolver := &net.Resolver{
 			PreferGo: true,
@@ -719,7 +761,7 @@ func resolveIPv4Host(host string) string {
 			}
 		}
 	}
-	// 兜底尝试系统解析（仍严格剔除 Fake-IP 段）
+	// 3. 兜底尝试系统解析（仍严格剔除 Fake-IP 段）
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
