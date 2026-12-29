@@ -9654,7 +9654,8 @@
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
     var loadToken = beginViewLoad();
-    if (!silent) {
+    var alreadyRendered = !!root.querySelector('#ext-subtabs');
+    if (!silent && !alreadyRendered) {
       root.innerHTML = '<div class="wis-card"><div class="wis-muted">正在加载外网入口套件（DDNS · 证书 · 反向代理 · 跟随 MAC 端口映射）…</div></div>';
     }
     try {
@@ -9707,7 +9708,7 @@
             });
             if (saved && saved.revision) extRevision = saved.revision;
             toast(msg || '外网入口配置已生效');
-            if (curSection === 'inbounds' && curTab === 'external') await loadExternalAccessPage();
+            if (curSection === 'inbounds' && curTab === 'external') await loadExternalAccessPage(true);
           } catch (e) {
             if (e.code === 'revision_conflict') {
               extSaveBlocked = true;
