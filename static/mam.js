@@ -10450,6 +10450,7 @@
         };
       });
       root.querySelectorAll('[data-stun-host]').forEach(function (inp) {
+        inp.onkeydown = function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); inp.blur(); } };
         inp.onchange = function () {
           var idx = Number(inp.getAttribute('data-stun-host'));
           if (!stunList[idx]) return;
@@ -10458,6 +10459,7 @@
         };
       });
       root.querySelectorAll('[data-stun-srv]').forEach(function (inp) {
+        inp.onkeydown = function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); inp.blur(); } };
         inp.onchange = function () {
           var idx = Number(inp.getAttribute('data-stun-srv'));
           if (!stunList[idx]) return;
