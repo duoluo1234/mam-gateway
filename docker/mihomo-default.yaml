@@ -57,31 +57,6 @@ proxy-groups:
     use: []
     proxies:
       - DIRECT
-  - name: "🇯🇵 日本节点"
-    type: select
-    use: []
-    proxies:
-      - DIRECT
-  - name: "🇭🇰 香港节点"
-    type: select
-    use: []
-    proxies:
-      - DIRECT
-  - name: "🇸🇬 新加坡节点"
-    type: select
-    use: []
-    proxies:
-      - DIRECT
-  - name: "🇹🇼 台湾节点"
-    type: select
-    use: []
-    proxies:
-      - DIRECT
-  - name: "🇺🇸 美国节点"
-    type: select
-    use: []
-    proxies:
-      - DIRECT
   - name: "🐟 漏网之鱼"
     type: select
     proxies:

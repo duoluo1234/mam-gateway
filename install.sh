@@ -328,8 +328,9 @@ if [[ "$MODE" == "docker" ]]; then
     curl -fsSL -o "${DOCKER_DIR}/data/mihomo/geoip.metadb" "$(gh_url "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb")" 2>/dev/null || true
   fi
 
-  # Docker 版默认跳过 sing-box（可省 71MB 镜像体积，面板内可随时一键按需安装；设置 SKIP_SINGBOX=0 可内置双核）
-  if [[ "${SKIP_SINGBOX_EXPLICIT:-0}" == "1" && "$SKIP_SINGBOX" == "0" ]]; then
+  # Docker 版默认同时内置 sing-box 双核（设置 SKIP_SINGBOX=1 可跳过）
+  if [[ "$SKIP_SINGBOX" != "1" ]]; then
+    echo "  -> 下载 sing-box (${ARCH})..."
     SB_TAG="$(get_latest_tag "SagerNet/sing-box")"
     SB_VER="${SB_TAG#v}"
     SB_NAME="sing-box-${SB_VER}-linux-${ARCH}"

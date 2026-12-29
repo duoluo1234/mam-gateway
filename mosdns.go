@@ -211,13 +211,16 @@ func defaultMosDNSConfig() MosDNSConfig {
 		CNUpstreams: []MosDNSUpstream{
 			{Tag: "alidns-doh", Addr: "https://223.5.5.5/dns-query", Label: "阿里 DoH（防53劫持）", Enabled: true},
 			{Tag: "dnspod-doh", Addr: "https://1.12.12.12/dns-query", Label: "腾讯 DoH（防53劫持）", Enabled: true},
-			{Tag: "alidns-udp", Addr: "udp://223.5.5.5:53", Label: "阿里 UDP 223（需豁免53劫持）", Enabled: false},
-			{Tag: "dnspod-udp", Addr: "udp://119.29.29.29:53", Label: "腾讯 UDP 119（需豁免53劫持）", Enabled: false},
+			{Tag: "alidns-dot", Addr: "tls://223.6.6.6:853", Label: "阿里 DoT（备用加密）", Enabled: false},
+			{Tag: "dnspod-dot", Addr: "tls://120.53.53.53:853", Label: "腾讯 DoT（备用加密）", Enabled: false},
+			{Tag: "360-doh", Addr: "https://doh.360.cn/dns-query", Label: "360 DoH（备用加密）", Enabled: false},
 		},
 		ForeignUpstreams: []MosDNSUpstream{
 			{Tag: "cloudflare-doh", Addr: "https://1.1.1.1/dns-query", Label: "Cloudflare DoH", Enabled: true, UseProxy: true},
 			{Tag: "google-doh", Addr: "https://8.8.8.8/dns-query", Label: "Google DoH", Enabled: true, UseProxy: true},
 			{Tag: "quad9-dot", Addr: "tls://9.9.9.9:853", Label: "Quad9 DoT", Enabled: false, UseProxy: true},
+			{Tag: "adguard-doh", Addr: "https://dns.adguard-dns.com/dns-query", Label: "AdGuard DoH", Enabled: false, UseProxy: true},
+			{Tag: "opendns-doh", Addr: "https://doh.opendns.com/dns-query", Label: "OpenDNS DoH", Enabled: false, UseProxy: true},
 		},
 		UpdatedAt: time.Now().Unix(),
 	}

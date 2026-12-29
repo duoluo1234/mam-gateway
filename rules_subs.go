@@ -55,43 +55,43 @@ func presetRuleCatalog() []RuleItem {
 		{ID: "ai-cn", Name: "🤖 国内 AI 服务直连", Kind: "mrs_domain", Key: "mrs-ai-cn", URL: mrsDomainBase + "category-ai-cn.mrs", Target: "DIRECT", Enabled: true, Desc: "DeepSeek / Kimi / 豆包等国内 AI 直连"},
 		{ID: "microsoft-cn", Name: "Ⓜ️ 微软国内直连 (Microsoft@CN)", Kind: "mrs_domain", Key: "mrs-microsoft-cn", URL: mrsDomainBase + "microsoft@cn.mrs", Target: "DIRECT", Enabled: false, Desc: "Windows Update / Office 国内 CDN 直连"},
 		{ID: "apple-update", Name: "🍎 Apple 系统更新直连", Kind: "mrs_domain", Key: "mrs-apple-update", URL: mrsDomainBase + "apple-update.mrs", Target: "DIRECT", Enabled: false, Desc: "iOS / macOS 系统更新包直连加速"},
-		// L2: AI 全家桶 -> 新加坡
-		{ID: "openai", Name: "🤖 OpenAI / ChatGPT", Kind: "mrs_domain", Key: "mrs-openai", URL: mrsDomainBase + "openai.mrs", Target: "🇸🇬 新加坡节点", Enabled: true, Desc: "ChatGPT、OpenAI API"},
-		{ID: "anthropic", Name: "🤖 Claude / Anthropic", Kind: "mrs_domain", Key: "mrs-anthropic", URL: mrsDomainBase + "anthropic.mrs", Target: "🇸🇬 新加坡节点", Enabled: true, Desc: "Claude Web 与 API"},
-		{ID: "gemini", Name: "✨ Google Gemini", Kind: "mrs_domain", Key: "mrs-gemini", URL: mrsDomainBase + "google-gemini.mrs", Target: "🇸🇬 新加坡节点", Enabled: true, Desc: "Gemini 与 AI Studio"},
-		{ID: "xai", Name: "🤖 Grok / xAI", Kind: "mrs_domain", Key: "mrs-xai", URL: mrsDomainBase + "xai.mrs", Target: "🇸🇬 新加坡节点", Enabled: true, Desc: "xAI / Grok"},
-		{ID: "perplexity", Name: "🧠 Perplexity AI", Kind: "mrs_domain", Key: "mrs-perplexity", URL: mrsDomainBase + "perplexity.mrs", Target: "🇸🇬 新加坡节点", Enabled: false, Desc: "Perplexity 独立 AI 规则"},
-		{ID: "bing", Name: "🤖 Copilot / Bing", Kind: "mrs_domain", Key: "mrs-bing", URL: mrsDomainBase + "bing.mrs", Target: "🇸🇬 新加坡节点", Enabled: false, Desc: "Bing 与 Microsoft Copilot"},
-		{ID: "ai-other", Name: "🧠 AI 综合（非国内）", Kind: "mrs_domain", Key: "mrs-ai-noncn", URL: mrsDomainBase + "category-ai-!cn.mrs", Target: "🇸🇬 新加坡节点", Enabled: true, Desc: "Perplexity、Cursor 等海外 AI"},
-		// L2: 通讯与社交 -> 香港
-		{ID: "zoom", Name: "📹 Zoom 视频会议", Kind: "mrs_domain", Key: "mrs-zoom", URL: mrsDomainBase + "zoom.mrs", Target: "🇭🇰 香港节点", Enabled: false, Desc: "Zoom 会议"},
-		{ID: "talkatone", Name: "📞 Talkatone", Kind: "mrs_domain", Key: "mrs-talkatone", URL: mrsDomainBase + "talkatone.mrs", Target: "🇺🇸 美国节点", Enabled: false, Desc: "Talkatone 美区通话"},
-		{ID: "telegram-dom", Name: "📨 Telegram 域名", Kind: "mrs_domain", Key: "mrs-telegram", URL: mrsDomainBase + "telegram.mrs", Target: "🇭🇰 香港节点", Enabled: true, Desc: "Telegram 网页与域名"},
-		{ID: "discord", Name: "🎧 Discord", Kind: "mrs_domain", Key: "mrs-discord", URL: mrsDomainBase + "discord.mrs", Target: "🇭🇰 香港节点", Enabled: true, Desc: "Discord 语音与文字"},
-		{ID: "communication", Name: "💬 即时通讯综合", Kind: "mrs_domain", Key: "mrs-comm", URL: mrsDomainBase + "category-communication.mrs", Target: "🇭🇰 香港节点", Enabled: false, Desc: "WhatsApp / LINE / Signal 等"},
-		{ID: "whatsapp", Name: "💬 WhatsApp", Kind: "mrs_domain", Key: "mrs-whatsapp", URL: mrsDomainBase + "whatsapp.mrs", Target: "🇭🇰 香港节点", Enabled: false, Desc: "WhatsApp 即时通讯"},
-		{ID: "line", Name: "💬 LINE", Kind: "mrs_domain", Key: "mrs-line", URL: mrsDomainBase + "line.mrs", Target: "🇭🇰 香港节点", Enabled: false, Desc: "LINE 即时通讯"},
-		{ID: "twitter", Name: "🐦 Twitter / X", Kind: "mrs_domain", Key: "mrs-twitter", URL: mrsDomainBase + "twitter.mrs", Target: "🇭🇰 香港节点", Enabled: true, Desc: "X / Twitter 社交"},
-		{ID: "instagram", Name: "📸 Instagram", Kind: "mrs_domain", Key: "mrs-instagram", URL: mrsDomainBase + "instagram.mrs", Target: "🇭🇰 香港节点", Enabled: false, Desc: "Instagram 独立精细规则"},
-		{ID: "facebook", Name: "📘 Facebook", Kind: "mrs_domain", Key: "mrs-facebook", URL: mrsDomainBase + "facebook.mrs", Target: "🇭🇰 香港节点", Enabled: false, Desc: "Facebook / Meta 独立规则"},
-		{ID: "tiktok", Name: "🎶 TikTok", Kind: "mrs_domain", Key: "mrs-tiktok", URL: mrsDomainBase + "tiktok.mrs", Target: "🇸🇬 新加坡节点", Enabled: true, Desc: "TikTok 海外版"},
-		{ID: "social-noncn", Name: "🌐 海外社交媒体综合", Kind: "mrs_domain", Key: "mrs-social-noncn", URL: mrsDomainBase + "category-social-media-!cn.mrs", Target: "🇭🇰 香港节点", Enabled: true, Desc: "Facebook / Instagram / Reddit / X 等"},
+		// L2: AI 全家桶
+		{ID: "openai", Name: "🤖 OpenAI / ChatGPT", Kind: "mrs_domain", Key: "mrs-openai", URL: mrsDomainBase + "openai.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "ChatGPT、OpenAI API"},
+		{ID: "anthropic", Name: "🤖 Claude / Anthropic", Kind: "mrs_domain", Key: "mrs-anthropic", URL: mrsDomainBase + "anthropic.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "Claude Web 与 API"},
+		{ID: "gemini", Name: "✨ Google Gemini", Kind: "mrs_domain", Key: "mrs-gemini", URL: mrsDomainBase + "google-gemini.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "Gemini 与 AI Studio"},
+		{ID: "xai", Name: "🤖 Grok / xAI", Kind: "mrs_domain", Key: "mrs-xai", URL: mrsDomainBase + "xai.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "xAI / Grok"},
+		{ID: "perplexity", Name: "🧠 Perplexity AI", Kind: "mrs_domain", Key: "mrs-perplexity", URL: mrsDomainBase + "perplexity.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "Perplexity 独立 AI 规则"},
+		{ID: "bing", Name: "🤖 Copilot / Bing", Kind: "mrs_domain", Key: "mrs-bing", URL: mrsDomainBase + "bing.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "Bing 与 Microsoft Copilot"},
+		{ID: "ai-other", Name: "🧠 AI 综合（非国内）", Kind: "mrs_domain", Key: "mrs-ai-noncn", URL: mrsDomainBase + "category-ai-!cn.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "Perplexity、Cursor 等海外 AI"},
+		// L2: 通讯与社交
+		{ID: "zoom", Name: "📹 Zoom 视频会议", Kind: "mrs_domain", Key: "mrs-zoom", URL: mrsDomainBase + "zoom.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "Zoom 会议"},
+		{ID: "talkatone", Name: "📞 Talkatone", Kind: "mrs_domain", Key: "mrs-talkatone", URL: mrsDomainBase + "talkatone.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "Talkatone 美区通话"},
+		{ID: "telegram-dom", Name: "📨 Telegram 域名", Kind: "mrs_domain", Key: "mrs-telegram", URL: mrsDomainBase + "telegram.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "Telegram 网页与域名"},
+		{ID: "discord", Name: "🎧 Discord", Kind: "mrs_domain", Key: "mrs-discord", URL: mrsDomainBase + "discord.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "Discord 语音与文字"},
+		{ID: "communication", Name: "💬 即时通讯综合", Kind: "mrs_domain", Key: "mrs-comm", URL: mrsDomainBase + "category-communication.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "WhatsApp / LINE / Signal 等"},
+		{ID: "whatsapp", Name: "💬 WhatsApp", Kind: "mrs_domain", Key: "mrs-whatsapp", URL: mrsDomainBase + "whatsapp.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "WhatsApp 即时通讯"},
+		{ID: "line", Name: "💬 LINE", Kind: "mrs_domain", Key: "mrs-line", URL: mrsDomainBase + "line.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "LINE 即时通讯"},
+		{ID: "twitter", Name: "🐦 Twitter / X", Kind: "mrs_domain", Key: "mrs-twitter", URL: mrsDomainBase + "twitter.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "X / Twitter 社交"},
+		{ID: "instagram", Name: "📸 Instagram", Kind: "mrs_domain", Key: "mrs-instagram", URL: mrsDomainBase + "instagram.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "Instagram 独立精细规则"},
+		{ID: "facebook", Name: "📘 Facebook", Kind: "mrs_domain", Key: "mrs-facebook", URL: mrsDomainBase + "facebook.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "Facebook / Meta 独立规则"},
+		{ID: "tiktok", Name: "🎶 TikTok", Kind: "mrs_domain", Key: "mrs-tiktok", URL: mrsDomainBase + "tiktok.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "TikTok 海外版"},
+		{ID: "social-noncn", Name: "🌐 海外社交媒体综合", Kind: "mrs_domain", Key: "mrs-social-noncn", URL: mrsDomainBase + "category-social-media-!cn.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "Facebook / Instagram / Reddit / X 等"},
 		{ID: "reddit", Name: "👽 Reddit", Kind: "mrs_domain", Key: "mrs-reddit", URL: mrsDomainBase + "reddit.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "Reddit 社区"},
-		// L2: 流媒体与影音 -> 日本
-		{ID: "youtube", Name: "📹 YouTube", Kind: "mrs_domain", Key: "mrs-youtube", URL: mrsDomainBase + "youtube.mrs", Target: "🇯🇵 日本节点", Enabled: true, Desc: "YouTube 视频与播放资源"},
-		{ID: "netflix", Name: "🎥 Netflix", Kind: "mrs_domain", Key: "mrs-netflix", URL: mrsDomainBase + "netflix.mrs", Target: "🇯🇵 日本节点", Enabled: true, Desc: "Netflix 流媒体"},
-		{ID: "disney", Name: "🎥 Disney+", Kind: "mrs_domain", Key: "mrs-disney", URL: mrsDomainBase + "disney.mrs", Target: "🇯🇵 日本节点", Enabled: true, Desc: "Disney+ 流媒体"},
-		{ID: "spotify", Name: "🎻 Spotify", Kind: "mrs_domain", Key: "mrs-spotify", URL: mrsDomainBase + "spotify.mrs", Target: "🇯🇵 日本节点", Enabled: true, Desc: "Spotify 音乐"},
-		{ID: "apple-tvplus", Name: "🎥 Apple TV+", Kind: "mrs_domain", Key: "mrs-apple-tvplus", URL: mrsDomainBase + "apple-tvplus.mrs", Target: "🇯🇵 日本节点", Enabled: false, Desc: "Apple TV+ 流媒体"},
-		{ID: "hbo", Name: "🎥 HBO / Max", Kind: "mrs_domain", Key: "mrs-hbo", URL: mrsDomainBase + "hbo.mrs", Target: "🇯🇵 日本节点", Enabled: false, Desc: "HBO / Max 流媒体"},
-		{ID: "primevideo", Name: "🎥 Amazon Prime Video", Kind: "mrs_domain", Key: "mrs-primevideo", URL: mrsDomainBase + "primevideo.mrs", Target: "🇯🇵 日本节点", Enabled: false, Desc: "亚马逊流媒体"},
-		{ID: "emby", Name: "🎬 Emby 海外服", Kind: "mrs_domain", Key: "mrs-emby", URL: mrsDomainBase + "category-emby.mrs", Target: "🇯🇵 日本节点", Enabled: false, Desc: "常见 Emby 公益/机场服"},
-		{ID: "twitch", Name: "📺 Twitch", Kind: "mrs_domain", Key: "mrs-twitch", URL: mrsDomainBase + "twitch.mrs", Target: "🇯🇵 日本节点", Enabled: false, Desc: "Twitch 直播"},
-		{ID: "bahamut", Name: "📺 巴哈姆特动画疯", Kind: "mrs_domain", Key: "mrs-bahamut", URL: mrsDomainBase + "bahamut.mrs", Target: "🇹🇼 台湾节点", Enabled: false, Desc: "台湾动画疯 / 巴哈姆特（仅限 TW）"},
-		{ID: "kktv", Name: "📺 KKTV (台湾)", Kind: "mrs_domain", Key: "mrs-kktv", URL: mrsDomainBase + "kktv.mrs", Target: "🇹🇼 台湾节点", Enabled: false, Desc: "台湾 KKTV（仅限 TW）"},
-		{ID: "viu", Name: "📺 Viu (港台)", Kind: "mrs_domain", Key: "mrs-viu", URL: mrsDomainBase + "viu.mrs", Target: "🇭🇰 香港节点", Enabled: false, Desc: "香港/新加坡 Viu 流媒体"},
-		{ID: "abema", Name: "📺 ABEMA (日本)", Kind: "mrs_domain", Key: "mrs-abema", URL: mrsDomainBase + "abema.mrs", Target: "🇯🇵 日本节点", Enabled: false, Desc: "日本 ABEMA 直播与点播（仅限 JP）"},
-		{ID: "dmm", Name: "📺 DMM TV (日本)", Kind: "mrs_domain", Key: "mrs-dmm", URL: mrsDomainBase + "dmm.mrs", Target: "🇯🇵 日本节点", Enabled: false, Desc: "日本 DMM（仅限 JP）"},
+		// L2: 流媒体与影音
+		{ID: "youtube", Name: "📹 YouTube", Kind: "mrs_domain", Key: "mrs-youtube", URL: mrsDomainBase + "youtube.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "YouTube 视频与播放资源"},
+		{ID: "netflix", Name: "🎥 Netflix", Kind: "mrs_domain", Key: "mrs-netflix", URL: mrsDomainBase + "netflix.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "Netflix 流媒体"},
+		{ID: "disney", Name: "🎥 Disney+", Kind: "mrs_domain", Key: "mrs-disney", URL: mrsDomainBase + "disney.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "Disney+ 流媒体"},
+		{ID: "spotify", Name: "🎻 Spotify", Kind: "mrs_domain", Key: "mrs-spotify", URL: mrsDomainBase + "spotify.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "Spotify 音乐"},
+		{ID: "apple-tvplus", Name: "🎥 Apple TV+", Kind: "mrs_domain", Key: "mrs-apple-tvplus", URL: mrsDomainBase + "apple-tvplus.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "Apple TV+ 流媒体"},
+		{ID: "hbo", Name: "🎥 HBO / Max", Kind: "mrs_domain", Key: "mrs-hbo", URL: mrsDomainBase + "hbo.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "HBO / Max 流媒体"},
+		{ID: "primevideo", Name: "🎥 Amazon Prime Video", Kind: "mrs_domain", Key: "mrs-primevideo", URL: mrsDomainBase + "primevideo.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "亚马逊流媒体"},
+		{ID: "emby", Name: "🎬 Emby 海外服", Kind: "mrs_domain", Key: "mrs-emby", URL: mrsDomainBase + "category-emby.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "常见 Emby 公益/机场服"},
+		{ID: "twitch", Name: "📺 Twitch", Kind: "mrs_domain", Key: "mrs-twitch", URL: mrsDomainBase + "twitch.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "Twitch 直播"},
+		{ID: "bahamut", Name: "📺 巴哈姆特动画疯", Kind: "mrs_domain", Key: "mrs-bahamut", URL: mrsDomainBase + "bahamut.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "台湾动画疯 / 巴哈姆特（仅限 TW）"},
+		{ID: "kktv", Name: "📺 KKTV (台湾)", Kind: "mrs_domain", Key: "mrs-kktv", URL: mrsDomainBase + "kktv.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "台湾 KKTV（仅限 TW）"},
+		{ID: "viu", Name: "📺 Viu (港台)", Kind: "mrs_domain", Key: "mrs-viu", URL: mrsDomainBase + "viu.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "香港/新加坡 Viu 流媒体"},
+		{ID: "abema", Name: "📺 ABEMA (日本)", Kind: "mrs_domain", Key: "mrs-abema", URL: mrsDomainBase + "abema.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "日本 ABEMA 直播与点播（仅限 JP）"},
+		{ID: "dmm", Name: "📺 DMM TV (日本)", Kind: "mrs_domain", Key: "mrs-dmm", URL: mrsDomainBase + "dmm.mrs", Target: "🚀 默认代理", Enabled: false, Desc: "日本 DMM（仅限 JP）"},
 		{ID: "bilibili", Name: "📺 Bilibili", Kind: "mrs_domain", Key: "mrs-bilibili", URL: mrsDomainBase + "bilibili.mrs", Target: "DIRECT", Enabled: false, Desc: "B站（可切港澳台解番剧）"},
 		// L2: 开发 / 容器 / 学术 / 金融
 		{ID: "github", Name: "🚀 GitHub", Kind: "mrs_domain", Key: "mrs-github", URL: mrsDomainBase + "github.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "GitHub 代码与 Release 下载"},
@@ -739,9 +739,6 @@ func deleteProviderFromConfig(cfgText, name string) (string, error) {
 	if _, ok := urls[name]; !ok {
 		return "", fmt.Errorf("订阅 %q 不存在", name)
 	}
-	if len(urls) <= 1 {
-		return "", fmt.Errorf("至少需保留 1 个订阅源，不能全部删除")
-	}
 	fallback := ""
 	for k := range urls {
 		if k != name {
@@ -774,6 +771,11 @@ func deleteProviderFromConfig(cfgText, name string) (string, error) {
 		out = append(out, raw)
 	}
 	res := strings.Join(out, "\n")
+	if len(urls) <= 1 {
+		// 删光所有订阅时，将空的 proxy-providers: 规整为 proxy-providers: {}，避免 YAML 解析为空值
+		reEmptyProv := regexp.MustCompile(`(?m)^proxy-providers:\s*\n(?=[a-zA-Z0-9_-]+:|\z)`)
+		res = reEmptyProv.ReplaceAllString(res, "proxy-providers: {}\n")
+	}
 	res = updateRegionUseList(res, name, false, fallback)
 	return res, nil
 }
@@ -1211,13 +1213,8 @@ func handleMRSCatalog(w http.ResponseWriter, r *http.Request) {
 // --- Business Proxy Group Add / Delete (Bi-directional sync with rules) ---
 
 var protectedGroups = map[string]bool{
-	"🚀 默认代理":   true,
-	"🐟 漏网之鱼":   true,
-	"🇯🇵 日本节点":  true,
-	"🇭🇰 香港节点":  true,
-	"🇸🇬 新加坡节点": true,
-	"🇹🇼 台湾节点":  true,
-	"🇺🇸 美国节点":  true,
+	"🚀 默认代理": true,
+	"🐟 漏网之鱼": true,
 }
 
 func addBusinessGroupToConfig(cfgText, name string, members []string) (string, error) {
@@ -1228,8 +1225,13 @@ func addBusinessGroupToConfig(cfgText, name string, members []string) (string, e
 	if strings.Contains(cfgText, fmt.Sprintf(`name: %q`, name)) {
 		return "", fmt.Errorf("策略组 %q 已存在", name)
 	}
+	var useProviders []string
 	if len(members) == 0 {
-		members = []string{"🇯🇵 日本节点", "🇭🇰 香港节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇺🇸 美国节点", "DIRECT"}
+		for p := range extractProviderURLs(cfgText) {
+			useProviders = append(useProviders, p)
+		}
+		sort.Strings(useProviders)
+		members = []string{"DIRECT"}
 	}
 	var quoted []string
 	for _, m := range members {
@@ -1242,7 +1244,13 @@ func addBusinessGroupToConfig(cfgText, name string, members []string) (string, e
 		}
 		quoted = append(quoted, fmt.Sprintf(`%q`, m))
 	}
-	block := fmt.Sprintf("  - name: %q\n    type: select\n    proxies: [%s]\n", name, strings.Join(quoted, ", "))
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "  - name: %q\n    type: select\n", name)
+	if len(useProviders) > 0 {
+		fmt.Fprintf(&sb, "    use: [%s]\n", strings.Join(useProviders, ", "))
+	}
+	fmt.Fprintf(&sb, "    proxies: [%s]\n", strings.Join(quoted, ", "))
+	block := sb.String()
 	anchor := "  - name: \"🐟 漏网之鱼\""
 	idx := strings.Index(cfgText, anchor)
 	if idx < 0 {
@@ -1253,6 +1261,151 @@ func addBusinessGroupToConfig(cfgText, name string, members []string) (string, e
 		return syncCoreSelectorGroups(cfgText[:idx] + "\n" + strings.TrimRight(block, "\n") + cfgText[idx:]), nil
 	}
 	return syncCoreSelectorGroups(cfgText[:idx] + block + cfgText[idx:]), nil
+}
+
+type globalRegionSpec struct {
+	Name    string
+	Pattern string
+}
+
+var globalRegionSpecs = []globalRegionSpec{
+	{Name: "🇭🇰 香港节点", Pattern: `(?i)🇭🇰|香港|Hong\s*Kong|\bHK\b|HKG|HKT|HGC`},
+	{Name: "🇯🇵 日本节点", Pattern: `(?i)🇯🇵|日本|东京|大阪|Tokyo|Osaka|Japan|\bJP\b`},
+	{Name: "🇸🇬 新加坡节点", Pattern: `(?i)🇸🇬|新加坡|狮城|Singapore|\bSG\b|SGP`},
+	{Name: "🇹🇼 台湾节点", Pattern: `(?i)🇹🇼|台湾|台北|新北|彰化|Taiwan|Taipei|\bTW\b`},
+	{Name: "🇺🇸 美国节点", Pattern: `(?i)🇺🇸|美国|洛杉矶|圣何塞|硅谷|西雅图|纽约|芝加哥|达拉斯|United\s*States|America|\bUS\b|USA`},
+	{Name: "🇰🇷 韩国节点", Pattern: `(?i)🇰🇷|韩国|首尔|春川|Korea|Seoul|\bKR\b`},
+	{Name: "🇬🇧 英国节点", Pattern: `(?i)🇬🇧|英国|伦敦|United\s*Kingdom|Britain|London|\bUK\b|\bGB\b`},
+	{Name: "🇩🇪 德国节点", Pattern: `(?i)🇩🇪|德国|法兰克福|柏林|Germany|Frankfurt|\bDE\b`},
+	{Name: "🇳🇱 荷兰节点", Pattern: `(?i)🇳🇱|荷兰|阿姆斯特丹|Netherlands|Holland|Amsterdam|\bNL\b`},
+	{Name: "🇳🇴 挪威节点", Pattern: `(?i)🇳🇴|挪威|奥斯陆|Norway|Oslo|\bNO\b`},
+	{Name: "🇫🇷 法国节点", Pattern: `(?i)🇫🇷|法国|巴黎|France|Paris|\bFR\b`},
+	{Name: "🇦🇹 奥地利节点", Pattern: `(?i)🇦🇹|奥地利|维也纳|Austria|Vienna|\bAT\b`},
+	{Name: "🇨🇭 瑞士节点", Pattern: `(?i)🇨🇭|瑞士|苏黎世|Switzerland|Zurich|\bCH\b`},
+	{Name: "🇸🇪 瑞典节点", Pattern: `(?i)🇸🇪|瑞典|斯德哥尔摩|Sweden|Stockholm|\bSE\b`},
+	{Name: "🇫🇮 芬兰节点", Pattern: `(?i)🇫🇮|芬兰|赫尔辛基|Finland|Helsinki|\bFI\b`},
+	{Name: "🇮🇪 爱尔兰节点", Pattern: `(?i)🇮🇪|爱尔兰|都柏林|Ireland|Dublin|\bIE\b`},
+	{Name: "🇵🇱 波兰节点", Pattern: `(?i)🇵🇱|波兰|华沙|Poland|Warsaw|\bPL\b`},
+	{Name: "🇮🇹 意大利节点", Pattern: `(?i)🇮🇹|意大利|米兰|罗马|Italy|Milan|\bIT\b`},
+	{Name: "🇪🇸 西班牙节点", Pattern: `(?i)🇪🇸|西班牙|马德里|Spain|Madrid|\bES\b`},
+	{Name: "🇷🇺 俄罗斯节点", Pattern: `(?i)🇷🇺|俄罗斯|莫斯科|圣彼得堡|Russia|Moscow|\bRU\b`},
+	{Name: "🇹🇷 土耳其节点", Pattern: `(?i)🇹🇷|土耳其|伊斯坦布尔|Turkey|Istanbul|\bTR\b`},
+	{Name: "🇨🇦 加拿大节点", Pattern: `(?i)🇨🇦|加拿大|多伦多|温哥华|蒙特利尔|Canada|Toronto|Vancouver|\bCA\b`},
+	{Name: "🇦🇺 澳大利亚节点", Pattern: `(?i)🇦🇺|澳大利亚|澳洲|悉尼|墨尔本|Australia|Sydney|\bAU\b`},
+	{Name: "🇮🇳 印度节点", Pattern: `(?i)🇮🇳|印度|孟买|德里|India|Mumbai|\bIN\b`},
+	{Name: "🇦🇷 阿根廷节点", Pattern: `(?i)🇦🇷|阿根廷|布宜诺斯艾利斯|Argentina|\bAR\b`},
+	{Name: "🇧🇷 巴西节点", Pattern: `(?i)🇧🇷|巴西|圣保罗|Brazil|Sao\s*Paulo|\bBR\b`},
+	{Name: "🇻🇳 越南节点", Pattern: `(?i)🇻🇳|越南|胡志明|河内|Vietnam|\bVN\b`},
+	{Name: "🇹🇭 泰国节点", Pattern: `(?i)🇹🇭|泰国|曼谷|Thailand|Bangkok|\bTH\b`},
+	{Name: "🇲🇾 马来西亚节点", Pattern: `(?i)🇲🇾|马来西亚|吉隆坡|Malaysia|\bMY\b`},
+	{Name: "🇵🇭 菲律宾节点", Pattern: `(?i)🇵🇭|菲律宾|马尼拉|Philippines|\bPH\b`},
+	{Name: "🇮🇩 印尼节点", Pattern: `(?i)🇮🇩|印度尼西亚|印尼|雅加达|Indonesia|\bID\b`},
+	{Name: "🇦🇪 阿联酋节点", Pattern: `(?i)🇦🇪|阿联酋|迪拜|Dubai|UAE|\bAE\b`},
+}
+
+func addAutoRegionGroupsToConfig(cfgText string, nodeNames []string) (string, []string, error) {
+	var providers []string
+	for p := range extractProviderURLs(cfgText) {
+		providers = append(providers, p)
+	}
+	sort.Strings(providers)
+	if len(providers) == 0 {
+		return cfgText, nil, fmt.Errorf("当前没有可用的订阅源，请先添加订阅后再自动生成地区组")
+	}
+	var added []string
+	var blocks strings.Builder
+	for _, spec := range globalRegionSpecs {
+		if strings.Contains(cfgText, fmt.Sprintf(`name: %q`, spec.Name)) {
+			continue
+		}
+		re, err := regexp.Compile(spec.Pattern)
+		if err != nil {
+			continue
+		}
+		matched := false
+		for _, nm := range nodeNames {
+			if re.MatchString(nm) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		fmt.Fprintf(&blocks, "  - name: %q\n    type: select\n    use: [%s]\n    filter: %q\n    proxies: [DIRECT]\n",
+			spec.Name, strings.Join(providers, ", "), spec.Pattern)
+		added = append(added, spec.Name)
+	}
+	if len(added) == 0 {
+		return cfgText, nil, nil
+	}
+	anchor := "  - name: \"🐟 漏网之鱼\""
+	idx := strings.Index(cfgText, anchor)
+	if idx < 0 {
+		idx = strings.Index(cfgText, "\nrule-providers:")
+		if idx < 0 {
+			return cfgText, nil, fmt.Errorf("proxy-groups insertion anchor not found")
+		}
+		return syncCoreSelectorGroups(cfgText[:idx] + "\n" + strings.TrimRight(blocks.String(), "\n") + cfgText[idx:]), added, nil
+	}
+	return syncCoreSelectorGroups(cfgText[:idx] + blocks.String() + cfgText[idx:]), added, nil
+}
+
+func handleGroupsAutoRegions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
+		return
+	}
+	mihomoTxnMu.Lock()
+	defer mihomoTxnMu.Unlock()
+
+	// 收集当前所有已加载的真实节点名称
+	nodeSet := map[string]bool{}
+	if body, _, err := mihomoReq("GET", "/providers/proxies", nil); err == nil {
+		var resp struct {
+			Providers map[string]struct {
+				Proxies []struct {
+					Name string `json:"name"`
+				} `json:"proxies"`
+			} `json:"providers"`
+		}
+		if json.Unmarshal(body, &resp) == nil {
+			for _, pv := range resp.Providers {
+				for _, p := range pv.Proxies {
+					if p.Name != "" {
+						nodeSet[p.Name] = true
+					}
+				}
+			}
+		}
+	}
+	var nodeNames []string
+	for nm := range nodeSet {
+		nodeNames = append(nodeNames, nm)
+	}
+	if len(nodeNames) == 0 {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "未扫描到任何订阅节点，请先添加并刷新订阅"})
+		return
+	}
+	raw, err := os.ReadFile(*mihomoCfgPath)
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	updated, added, err := addAutoRegionGroupsToConfig(string(raw), nodeNames)
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if len(added) == 0 {
+		writeJSON(w, 200, map[string]any{"ok": true, "added": []string{}, "message": "当前节点对应的地区组已全部存在，无需重复创建"})
+		return
+	}
+	if err := applyConfigWithRollback(updated); err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "added": added, "message": fmt.Sprintf("已根据订阅节点自动生成 %d 个地区组", len(added))})
 }
 
 func deleteBusinessGroupFromConfig(cfgText, name string) (string, error) {

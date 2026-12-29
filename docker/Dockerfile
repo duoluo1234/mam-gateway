@@ -11,7 +11,7 @@ ENV TZ=Asia/Shanghai \
     MAM_PORT=80
 
 RUN apk add --no-cache \
-      bash ca-certificates curl openssl iproute2 iptables ethtool \
+      bash ca-certificates curl openssl iproute2 iptables iptables-legacy ethtool \
       wireguard-tools tzdata && \
     ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 

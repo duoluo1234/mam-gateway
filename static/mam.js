@@ -404,6 +404,7 @@
             '<button class="wis-btn sm" id="wis-btn-exp">全部展开</button>' +
             '<button class="wis-btn sm" id="wis-btn-col">全部收起</button>' +
             '<button class="wis-btn sm pri" id="wis-btn-eval">全组优先级测速</button>' +
+            '<button class="wis-btn sm" id="wis-btn-autoreg">🌍 自动识别地区组</button>' +
             '<button class="wis-btn sm" id="wis-btn-addgrp">＋ 新建分组</button>' +
           '</div>';
         }
@@ -429,6 +430,17 @@
             loadGroups();
           } catch (e) { toast('评估失败: ' + e.message, true); }
           finally { bEval.disabled = false; bEval.textContent = '全组优先级测速'; }
+        };
+        var bAutoReg = document.getElementById('wis-btn-autoreg');
+        if (bAutoReg) bAutoReg.onclick = async function () {
+          bAutoReg.disabled = true; bAutoReg.textContent = '识别中…';
+          try {
+            var res = await api('/groups/auto-regions', { method: 'POST' });
+            var added = (res && res.added) || [];
+            toast(added.length ? ('已生成 ' + added.length + ' 个地区组: ' + added.join('、')) : ((res && res.message) || '无新增地区组'));
+            loadGroups();
+          } catch (e) { toast('生成失败: ' + e.message, true); }
+          finally { bAutoReg.disabled = false; bAutoReg.textContent = '🌍 自动识别地区组'; }
         };
         var bAddGrp = document.getElementById('wis-btn-addgrp');
         if (bAddGrp) bAddGrp.onclick = openAddGroupModal;

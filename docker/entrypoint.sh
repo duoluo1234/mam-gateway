@@ -166,6 +166,23 @@ echo "  生效端口: Web=:${MAM_PORT} | MosDNS=:${MOSDNS_PORT} (API:${MOSDNS_AP
 echo "  配置目录: /etc/mosdns | /etc/mihomo | /etc/sing-box | /etc/mam"
 echo "=============================================================="
 
+echo "[init] 探测内核 iptables 后端..."
+if ! iptables -t nat -S POSTROUTING >/dev/null 2>&1; then
+  if command -v iptables-legacy >/dev/null 2>&1 && iptables-legacy -t nat -S POSTROUTING >/dev/null 2>&1; then
+    LEG_V4="$(command -v iptables-legacy)"
+    LEG_V6="$(command -v ip6tables-legacy || true)"
+    for p in /sbin/iptables /usr/sbin/iptables; do
+      [[ -e "$p" || -L "$p" ]] && ln -sf "$LEG_V4" "$p"
+    done
+    if [[ -n "$LEG_V6" ]]; then
+      for p in /sbin/ip6tables /usr/sbin/ip6tables; do
+        [[ -e "$p" || -L "$p" ]] && ln -sf "$LEG_V6" "$p"
+      done
+    fi
+    echo "[init] ✅ 检测到旧内核不支持 nf_tables，已自动切换至 iptables-legacy 后端"
+  fi
+fi
+
 echo "[init] 配置内核转发参数 (ip_forward / accept_ra / rp_filter)..."
 sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
 sysctl -w net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1 || true

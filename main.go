@@ -169,7 +169,7 @@ func readMemInfo() (totalMB, usedMB int) {
 	if err != nil {
 		return 0, 0
 	}
-	var totalKB, availKB int
+	var totalKB, freeKB, availKB, buffersKB, cachedKB, sreclaimKB int
 	for _, line := range strings.Split(string(b), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 2 {
@@ -179,11 +179,27 @@ func readMemInfo() (totalMB, usedMB int) {
 		switch fields[0] {
 		case "MemTotal:":
 			totalKB = v
+		case "MemFree:":
+			freeKB = v
 		case "MemAvailable:":
 			availKB = v
+		case "Buffers:":
+			buffersKB = v
+		case "Cached:":
+			cachedKB = v
+		case "SReclaimable:":
+			sreclaimKB = v
 		}
 	}
-	return totalKB / 1024, (totalKB - availKB) / 1024
+	// 采用与 free 命令一致的真实应用已用口径，避免 ARM/嵌入式 CMA 保留区与 PageCache 导致 MemTotal-MemAvailable 虚高
+	usedKB := totalKB - freeKB - buffersKB - cachedKB - sreclaimKB
+	if freeKB == 0 || usedKB < 0 {
+		usedKB = totalKB - availKB
+		if usedKB < 0 {
+			usedKB = 0
+		}
+	}
+	return totalKB / 1024, usedKB / 1024
 }
 
 var panelStartUnix = time.Now().Unix()
@@ -1455,6 +1471,7 @@ func main() {
 	mux.HandleFunc("/api/mam/proxies/select", handleProxySelect)
 	mux.HandleFunc("/api/mam/proxies/delay", handleProxyDelay)
 	mux.HandleFunc("/api/mam/groups/add", handleGroupAdd)
+	mux.HandleFunc("/api/mam/groups/auto-regions", handleGroupsAutoRegions)
 	mux.HandleFunc("/api/mam/groups/", handleGroupDelete)
 	mux.HandleFunc("/api/mam/policy", handlePolicyGet)
 	mux.HandleFunc("/api/mam/policy/group", handlePolicyGroup)

@@ -224,6 +224,9 @@ func inspectNetOpt(tierOverride string) NetOptStatus {
 	iface := detectPrimaryIface()
 	totalMB, _ := readMemInfo()
 	recTier := recommendBufferTier(totalMB)
+	if isContainer && runtime.GOARCH == "arm64" && recTier == "turbo" {
+		recTier = "balanced"
+	}
 	tier := tierOverride
 	if tier != "lite" && tier != "balanced" && tier != "turbo" {
 		tier = recTier
@@ -308,6 +311,9 @@ func inspectNetOpt(tierOverride string) NetOptStatus {
 		}
 		if st == "readonly" && cur == "" {
 			cur = "宿主机托管"
+		}
+		if spec.key == "net.ipv4.tcp_congestion_control" && !bbrOK && st == "warn" {
+			st = "readonly"
 		}
 		items = append(items, NetOptCheckItem{
 			Key:         spec.key,
@@ -638,7 +644,21 @@ func hasMasqRule(v6 bool, iface string) bool {
 	if _, err := exec.LookPath(bin); err != nil {
 		return false
 	}
-	return exec.Command(bin, "-t", "nat", "-C", "POSTROUTING", "-o", iface, "-j", "MASQUERADE").Run() == nil
+	if exec.Command(bin, "-t", "nat", "-C", "POSTROUTING", "-o", iface, "-j", "MASQUERADE").Run() == nil {
+		return true
+	}
+	// 兼容 OpenWrt fw3 架构（POSTROUTING -> zone_wan_postrouting -> MASQUERADE）
+	if out, err := exec.Command(bin, "-t", "nat", "-S", "POSTROUTING").Output(); err == nil {
+		s := string(out)
+		if strings.Contains(s, "-o "+iface) && strings.Contains(s, "zone_wan_postrouting") {
+			if zout, err := exec.Command(bin, "-t", "nat", "-S", "zone_wan_postrouting").Output(); err == nil {
+				if strings.Contains(string(zout), "MASQUERADE") {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func ensureMasqRules(iface string) []string {

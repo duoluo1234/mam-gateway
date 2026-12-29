@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -467,23 +466,8 @@ func doctorCheckSysResources() DoctorCheckItem {
 		diskFreePct = float64(availBytes) * 100.0 / float64(totalBytes)
 	}
 	memUsedPct := 0.0
-	if raw, err := os.ReadFile("/proc/meminfo"); err == nil {
-		var memTotal, memAvail uint64
-		for _, line := range strings.Split(string(raw), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) < 2 {
-				continue
-			}
-			v, _ := strconv.ParseUint(fields[1], 10, 64)
-			if fields[0] == "MemTotal:" {
-				memTotal = v
-			} else if fields[0] == "MemAvailable:" {
-				memAvail = v
-			}
-		}
-		if memTotal > 0 && memAvail <= memTotal {
-			memUsedPct = float64(memTotal-memAvail) * 100.0 / float64(memTotal)
-		}
+	if memTotalMB, memUsedMB := readMemInfo(); memTotalMB > 0 {
+		memUsedPct = float64(memUsedMB) * 100.0 / float64(memTotalMB)
 	}
 	status := "ok"
 	if diskFreePct < 5 {

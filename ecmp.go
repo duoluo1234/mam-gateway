@@ -687,20 +687,51 @@ func discoverProviderNodes() []ecmpCandidateNode {
 	return out
 }
 
+func isFakeIPv4(ip net.IP) bool {
+	v4 := ip.To4()
+	return v4 != nil && v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)
+}
+
 func resolveIPv4Host(host string) string {
 	if ip := net.ParseIP(host); ip != nil {
-		if v4 := ip.To4(); v4 != nil {
+		if v4 := ip.To4(); v4 != nil && !isFakeIPv4(v4) {
 			return v4.String()
 		}
 		return ""
 	}
+	// 优先直连公共 DNS，避免 Fake-IP 模式下系统默认 DNS 返回 198.18.0.0/15
+	for _, dnsServer := range []string{"223.5.5.5:53", "119.29.29.29:53", "8.8.8.8:53"} {
+		resolver := &net.Resolver{
+			PreferGo: true,
+			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+				d := net.Dialer{Timeout: 1500 * time.Millisecond}
+				return d.DialContext(ctx, "udp", dnsServer)
+			},
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ips, err := resolver.LookupIP(ctx, "ip4", host)
+		cancel()
+		if err == nil {
+			for _, ip := range ips {
+				if v4 := ip.To4(); v4 != nil && !isFakeIPv4(v4) {
+					return v4.String()
+				}
+			}
+		}
+	}
+	// 兜底尝试系统解析（仍严格剔除 Fake-IP 段）
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
-	if err != nil || len(ips) == 0 {
+	if err != nil {
 		return ""
 	}
-	return ips[0].String()
+	for _, ip := range ips {
+		if v4 := ip.To4(); v4 != nil && !isFakeIPv4(v4) {
+			return v4.String()
+		}
+	}
+	return ""
 }
 
 func probeNodeECMP(node ecmpCandidateNode, bindIP string, rounds int) ECMPProbeResult {
