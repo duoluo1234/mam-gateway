@@ -1205,6 +1205,18 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			incoming.STUNTunnels[i].PublicHost = stunHost
+			if srv := strings.TrimSpace(incoming.STUNTunnels[i].STUNServer); srv != "" {
+				if !strings.Contains(srv, ":") {
+					srv += ":3478"
+				}
+				sh, sp, serr := net.SplitHostPort(srv)
+				if serr != nil || strings.TrimSpace(sh) == "" || strings.TrimSpace(sp) == "" {
+					externalAccessMu.Unlock()
+					writeJSON(w, 400, map[string]any{"ok": false, "error": "自定义 STUN 服务器格式必须为 域名:端口 或 IP:端口（如 1.2.3.4:3478）"})
+					return
+				}
+				incoming.STUNTunnels[i].STUNServer = srv
+			}
 			if err := validateSTUNWebhookURL(incoming.STUNTunnels[i].WebhookURL); err != nil {
 				externalAccessMu.Unlock()
 				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})

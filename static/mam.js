@@ -9886,9 +9886,10 @@
               '<select id="stun-proto" class="wis-sel" style="width:92px"><option value="tcp">TCP</option><option value="udp">UDP</option></select>' +
               '<input id="stun-lport" type="number" class="wis-inp wis-mono" placeholder="本机源端口" value="15556" style="width:105px">' +
               '<input id="stun-target" class="wis-inp wis-mono" placeholder="内网目标 (如 127.0.0.1:55556)" style="width:205px">' +
-              '<input id="stun-host" class="wis-inp wis-mono" list="stun-ddns-list" placeholder="对外域名（可选，导出/A记录联动）" style="width:220px">' +
+              '<input id="stun-host" class="wis-inp wis-mono" list="stun-ddns-list" placeholder="对外域名（可选，导出/A记录联动）" style="width:205px">' +
               '<label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap" title="打洞出新公网 IP 时，自动复用双栈 DDNS 中的 Cloudflare Token 更新该域名的 A 记录（建议使用独立子域名防与主 DDNS 冲突）"><input id="stun-sync-a" type="checkbox"> 自动同步 A 记录</label>' +
-              '<input id="stun-webhook" class="wis-inp wis-mono" placeholder="可选：端口变动 Webhook URL" style="flex:1;min-width:180px">' +
+              '<input id="stun-server" class="wis-inp wis-mono" placeholder="可选：自建 STUN (如 IP:3478)" style="width:190px" title="留空使用内置公共 STUN；填写自建 RFC 5389 STUN 地址 (IP:端口 或 域名:端口) 后仅走自建不回退">' +
+              '<input id="stun-webhook" class="wis-inp wis-mono" placeholder="可选：端口变动 Webhook URL" style="flex:1;min-width:170px">' +
               '<button type="button" class="wis-btn sm pri" id="stun-add">+ 添加穿透</button>' +
             '</div>' +
             '<datalist id="stun-ddns-list">' + (ddns || []).map(function (d) {
@@ -9921,6 +9922,7 @@
                   '<td class="wis-mono" style="font-size:11.5px;white-space:nowrap"><div style="display:flex;flex-direction:column;align-items:flex-start;gap:3px">' +
                     '<div><span class="wis-pill acc">' + esc((sr.protocol || 'tcp').toUpperCase()) + '</span> :' + sr.listen_port + '</div>' +
                     '<div class="wis-muted" style="font-size:11px">→ ' + esc(sr.target_addr) + '</div>' +
+                    '<input class="wis-inp wis-mono" data-stun-srv="' + si + '" value="' + esc(sr.stun_server || '') + '" placeholder="默认 STUN（可填自建）" title="自定义 STUN 服务器 (IP:端口 或 域名:端口)，留空使用内置公共 STUN" style="font-size:10.5px;padding:2px 6px;height:22px;width:165px;box-sizing:border-box;opacity:.9" />' +
                   '</div></td>' +
                   '<td><div style="display:flex;align-items:center;gap:8px;flex-wrap:nowrap">' +
                     '<input class="wis-inp wis-mono" data-stun-host="' + si + '" list="stun-ddns-list" value="' + esc(sr.public_host || '') + '" placeholder="留空自动匹配 DDNS" style="font-size:11.5px;min-width:150px;max-width:200px;flex:1;box-sizing:border-box" />' +
@@ -10412,6 +10414,7 @@
           var tgt = document.getElementById('stun-target').value.trim();
           var host = document.getElementById('stun-host').value.trim();
           var syncA = !!(document.getElementById('stun-sync-a') && document.getElementById('stun-sync-a').checked);
+          var stunSrv = (document.getElementById('stun-server') && document.getElementById('stun-server').value || '').trim();
           var wh = document.getElementById('stun-webhook').value.trim();
           if (!lp || !tgt) { toast('请填写本机源端口与内网目标地址 (IP:端口)', true); return; }
           stunList.push({
@@ -10423,6 +10426,7 @@
             target_addr: tgt,
             public_host: host,
             sync_dns_a: syncA,
+            stun_server: stunSrv,
             keepalive_sec: 25,
             webhook_url: wh
           });
@@ -10450,6 +10454,14 @@
           if (!stunList[idx]) return;
           stunList[idx].public_host = inp.value.trim();
           saveExtState('STUN 对外域名已保存');
+        };
+      });
+      root.querySelectorAll('[data-stun-srv]').forEach(function (inp) {
+        inp.onchange = function () {
+          var idx = Number(inp.getAttribute('data-stun-srv'));
+          if (!stunList[idx]) return;
+          stunList[idx].stun_server = inp.value.trim();
+          saveExtState(stunList[idx].stun_server ? ('已切换自定义 STUN：' + stunList[idx].stun_server) : '已恢复使用默认公共 STUN');
         };
       });
       root.querySelectorAll('[data-stun-synca]').forEach(function (cb) {

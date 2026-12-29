@@ -595,7 +595,7 @@ func collectSTUNLogs() []string {
 	return out
 }
 
-func (rn *stunRunner) updateMapping(ip string, port int) {
+func (rn *stunRunner) updateMapping(ip string, port int, viaServer string) {
 	now := time.Now().Format("15:04:05")
 	rn.mu.Lock()
 	prevAddr := ""
@@ -616,10 +616,14 @@ func (rn *stunRunner) updateMapping(ip string, port int) {
 
 	if changed {
 		newAddr := fmt.Sprintf("%s:%d", ip, port)
+		viaTag := ""
+		if strings.TrimSpace(viaServer) != "" {
+			viaTag = "（经 " + strings.TrimSpace(viaServer) + "）"
+		}
 		if prevAddr == "" {
-			appendSTUNLog(rule.Name, fmt.Sprintf("打洞成功：%s:%d → 公网 %s", strings.ToUpper(rule.Protocol), rule.ListenPort, newAddr))
+			appendSTUNLog(rule.Name, fmt.Sprintf("打洞成功：%s:%d → 公网 %s%s", strings.ToUpper(rule.Protocol), rule.ListenPort, newAddr, viaTag))
 		} else {
-			appendSTUNLog(rule.Name, fmt.Sprintf("公网映射变更：%s → %s", prevAddr, newAddr))
+			appendSTUNLog(rule.Name, fmt.Sprintf("公网映射变更：%s → %s%s", prevAddr, newAddr, viaTag))
 		}
 	}
 
@@ -787,8 +791,10 @@ func startSTUNRunner(rule STUNTunnelRule) *stunRunner {
 		var servers []string
 		if custom := strings.TrimSpace(rule.STUNServer); custom != "" {
 			servers = append(servers, custom)
+		} else {
+			servers = append(servers, defaultTCPSTUNServers...)
 		}
-		servers = append(servers, defaultTCPSTUNServers...)
+		curServer := ""
 
 		doProbe := func() {
 			// Reuse existing live keepalive TCP connection first to avoid sending FIN and tearing down CGNAT hole
@@ -797,7 +803,7 @@ func startSTUNRunner(rule STUNTunnelRule) *stunRunner {
 			rn.mu.RUnlock()
 			if kc != nil {
 				if ip, port, perr := stunQueryOnTCPConn(kc); perr == nil && ip != nil && port > 0 {
-					rn.updateMapping(ip.String(), port)
+					rn.updateMapping(ip.String(), port, curServer)
 					return
 				}
 				rn.mu.Lock()
@@ -817,7 +823,8 @@ func startSTUNRunner(rule STUNTunnelRule) *stunRunner {
 					}
 					rn.keepConn = newConn
 					rn.mu.Unlock()
-					rn.updateMapping(ip.String(), port)
+					curServer = srv
+					rn.updateMapping(ip.String(), port, srv)
 					return
 				}
 				lastErr = perr
@@ -849,8 +856,9 @@ func (rn *stunRunner) serveUDP(ctx context.Context, pc net.PacketConn, customSrv
 	var servers []string
 	if customSrv != "" {
 		servers = append(servers, customSrv)
+	} else {
+		servers = append(servers, defaultUDPSTUNServers...)
 	}
-	servers = append(servers, defaultUDPSTUNServers...)
 
 	// Create a dedicated physical-IP UDP socket on the same listen_port (SO_REUSEADDR+SO_REUSEPORT)
 	// so outbound STUN keepalive packets bypass local Mihomo/sing-box utun (from 0.0.0.0 iif lo lookup 2022).
@@ -881,7 +889,7 @@ func (rn *stunRunner) serveUDP(ctx context.Context, pc net.PacketConn, customSrv
 						txMu.Unlock()
 						if known {
 							if ip, port, perr := parseSTUNBindingResponse(sbuf[:sn], tid); perr == nil && ip != nil && port > 0 {
-								rn.updateMapping(ip.String(), port)
+								rn.updateMapping(ip.String(), port, customSrv)
 							}
 						}
 					}
@@ -993,7 +1001,7 @@ func (rn *stunRunner) serveUDP(ctx context.Context, pc net.PacketConn, customSrv
 			txMu.Unlock()
 			if matchedTx {
 				if ip, port, perr := parseSTUNBindingResponse(pkt, respTx); perr == nil {
-					rn.updateMapping(ip.String(), port)
+					rn.updateMapping(ip.String(), port, customSrv)
 					continue
 				}
 			}
