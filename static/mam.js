@@ -9890,35 +9890,41 @@
               return dom ? '<option value="' + esc(dom) + '"></option>' : '';
             }).join('') + '</datalist>' +
             '<div style="overflow-x:auto"><table class="wis-tbl" style="width:100%">' +
-              '<thead><tr><th>启用</th><th>名称</th><th>协议 / 源端口 → 目标</th><th>对外域名（导出用）</th><th>实时公网映射地址</th><th>保活 / Webhook / 流量</th><th style="text-align:right">操作</th></tr></thead>' +
+              '<thead><tr><th>启用</th><th>名称</th><th>协议 / 源端口 → 目标</th><th>对外域名 / A 记录</th><th>实时公网映射地址</th><th>保活 / 同步 / 流量</th><th style="text-align:right">操作</th></tr></thead>' +
               '<tbody>' + (stunList.length ? stunList.map(function (sr, si) {
                 var ss = stunStats[sr.id] || {};
                 var pubHostClean = String(sr.public_host || '').trim();
                 var pubDomainAddr = (pubHostClean && ss.public_port) ? (pubHostClean + ':' + ss.public_port) : '';
                 var pubHtml = ss.public_addr
                   ? ('<div style="display:flex;flex-direction:column;align-items:flex-start;gap:4px">' +
-                      '<span class="wis-pill ok wis-mono" style="cursor:pointer" data-stun-cp="' + esc(ss.public_addr) + '" title="点击复制公网 IP:端口">' + esc(ss.public_addr) + ' 📋</span>' +
-                      (pubDomainAddr ? ('<span class="wis-pill acc wis-mono" style="cursor:pointer" data-stun-cp="' + esc(pubDomainAddr) + '" title="点击复制域名:端口">' + esc(pubDomainAddr) + ' 📋</span>') : '') +
+                      '<span class="wis-pill ok wis-mono" style="cursor:pointer;white-space:nowrap" data-stun-cp="' + esc(ss.public_addr) + '" title="点击复制公网 IP:端口">' + esc(ss.public_addr) + ' 📋</span>' +
+                      (pubDomainAddr ? ('<span class="wis-pill acc wis-mono" style="cursor:pointer;white-space:nowrap" data-stun-cp="' + esc(pubDomainAddr) + '" title="点击复制域名:端口">' + esc(pubDomainAddr) + ' 📋</span>') : '') +
                     '</div>')
                   : (ss.last_error ? ('<span class="wis-pill bad" title="' + esc(ss.last_error) + '">异常: ' + esc(ss.last_error.slice(0, 26)) + '</span>') : '<span class="wis-muted">打洞探测中…</span>');
-                var meta = [];
-                if (ss.last_beat_at) meta.push('心跳 ' + ss.last_beat_at);
-                if (ss.last_dns_sync) meta.push('DNS: ' + ss.last_dns_sync);
-                if (ss.last_webhook) meta.push('Hook: ' + ss.last_webhook);
-                meta.push((ss.active_conns || 0) + ' 连接 · ↓' + fmtBytes(ss.rx_bytes || 0) + ' / ↑' + fmtBytes(ss.tx_bytes || 0));
+                var statusLine = [];
+                if (ss.last_beat_at) statusLine.push('心跳 ' + ss.last_beat_at);
+                if (ss.last_dns_sync) statusLine.push('DNS ' + ss.last_dns_sync);
+                if (ss.last_webhook) statusLine.push('Hook ' + ss.last_webhook);
+                var trafficLine = (ss.active_conns || 0) + ' 连接 · ↓' + fmtBytes(ss.rx_bytes || 0) + ' / ↑' + fmtBytes(ss.tx_bytes || 0);
                 var syncBadge = sr.router_synced
-                  ? ('<span class="wis-pill ok" style="margin-left:4px;font-size:10.5px" title="已联动主路由放行 (' + esc(sr.router_synced_type || 'Router') + ' · ' + esc(sr.router_synced_at || '') + ')">主路由已放行 ✓</span>')
-                  : '<span class="wis-pill warn" style="margin-left:4px;font-size:10.5px" title="旁路由部署请点击上方「联动主路由放行」下发 DNAT 与防火墙放行">待放行</span>';
+                  ? ('<span class="wis-pill ok" style="font-size:10.5px;white-space:nowrap" title="已联动主路由放行 (' + esc(sr.router_synced_type || 'Router') + ' · ' + esc(sr.router_synced_at || '') + ')">主路由已放行 ✓</span>')
+                  : '<span class="wis-pill warn" style="font-size:10.5px;white-space:nowrap" title="旁路由部署请点击上方「联动主路由放行」下发 DNAT 与防火墙放行">待放行</span>';
                 return '<tr>' +
                   '<td><input type="checkbox" data-stun-en="' + si + '" ' + (sr.enabled ? 'checked' : '') + '></td>' +
-                  '<td><b>' + esc(sr.name || 'STUN穿透') + '</b>' + syncBadge + '</td>' +
-                  '<td class="wis-mono" style="font-size:11.5px"><span class="wis-pill acc">' + esc((sr.protocol || 'tcp').toUpperCase()) + '</span> :' + sr.listen_port + ' → ' + esc(sr.target_addr) + '</td>' +
+                  '<td><div style="display:flex;flex-direction:column;align-items:flex-start;gap:4px"><b>' + esc(sr.name || 'STUN穿透') + '</b>' + syncBadge + '</div></td>' +
+                  '<td class="wis-mono" style="font-size:11.5px;white-space:nowrap"><div style="display:flex;flex-direction:column;align-items:flex-start;gap:3px">' +
+                    '<div><span class="wis-pill acc">' + esc((sr.protocol || 'tcp').toUpperCase()) + '</span> :' + sr.listen_port + '</div>' +
+                    '<div class="wis-muted" style="font-size:11px">→ ' + esc(sr.target_addr) + '</div>' +
+                  '</div></td>' +
                   '<td><div style="display:flex;align-items:center;gap:8px;flex-wrap:nowrap">' +
-                    '<input class="wis-inp wis-mono" data-stun-host="' + si + '" list="stun-ddns-list" value="' + esc(sr.public_host || '') + '" placeholder="留空自动匹配 DDNS" style="font-size:11.5px;min-width:150px;flex:1;box-sizing:border-box" />' +
+                    '<input class="wis-inp wis-mono" data-stun-host="' + si + '" list="stun-ddns-list" value="' + esc(sr.public_host || '') + '" placeholder="留空自动匹配 DDNS" style="font-size:11.5px;min-width:150px;max-width:200px;flex:1;box-sizing:border-box" />' +
                     '<label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;white-space:nowrap;color:var(--w-muted);cursor:pointer" title="打洞出新公网 IP 时自动更新该域名的 Cloudflare A 记录"><input type="checkbox" data-stun-synca="' + si + '" ' + (sr.sync_dns_a ? 'checked' : '') + '> 同步 A 记录</label>' +
                   '</div></td>' +
                   '<td>' + pubHtml + '</td>' +
-                  '<td class="wis-muted wis-mono" style="font-size:11px">' + esc(meta.join(' · ')) + '</td>' +
+                  '<td class="wis-muted wis-mono" style="font-size:11px;white-space:nowrap"><div style="display:flex;flex-direction:column;align-items:flex-start;gap:3px">' +
+                    (statusLine.length ? ('<div>' + esc(statusLine.join(' · ')) + '</div>') : '') +
+                    '<div>' + esc(trafficLine) + '</div>' +
+                  '</div></td>' +
                   '<td style="text-align:right;white-space:nowrap">' +
                     (sr.webhook_url ? ('<button type="button" class="wis-btn sm" data-stun-wh="' + si + '" style="margin-right:4px">测试Hook</button>') : '') +
                     '<button type="button" class="wis-btn sm" data-stun-del="' + si + '" style="color:#f87171">删除</button>' +
