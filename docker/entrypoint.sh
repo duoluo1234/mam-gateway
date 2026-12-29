@@ -203,6 +203,14 @@ if [[ -n "${WAN_IF:-}" ]]; then
 fi
 iptables -C FORWARD -d 198.18.0.0/15 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable >/dev/null 2>&1 || \
   iptables -I FORWARD 1 -d 198.18.0.0/15 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable >/dev/null 2>&1 || true
+# 放行 utun 透明代理网卡转发（兼容 OpenWrt fw3/fw4 或 Docker 默认 FORWARD DROP/REJECT 策略）
+ensure_utun_forward() {
+  iptables -C FORWARD -o utun -j ACCEPT >/dev/null 2>&1 || iptables -I FORWARD 2 -o utun -j ACCEPT >/dev/null 2>&1 || true
+  iptables -C FORWARD -i utun -j ACCEPT >/dev/null 2>&1 || iptables -I FORWARD 2 -i utun -j ACCEPT >/dev/null 2>&1 || true
+  ip6tables -C FORWARD -o utun -j ACCEPT >/dev/null 2>&1 || ip6tables -I FORWARD 2 -o utun -j ACCEPT >/dev/null 2>&1 || true
+  ip6tables -C FORWARD -i utun -j ACCEPT >/dev/null 2>&1 || ip6tables -I FORWARD 2 -i utun -j ACCEPT >/dev/null 2>&1 || true
+}
+ensure_utun_forward
 
 start_and_log() {
   local svc="$1"
@@ -248,6 +256,7 @@ trap cleanup SIGTERM SIGINT
 
 while true; do
   sleep 5
+  ensure_utun_forward
   systemctl is-active --quiet mosdns.service 2>/dev/null || systemctl start mosdns.service || true
   CUR_PROXY="mihomo"
   if [[ -f /etc/mihomo/.ldm-active-proxy ]]; then
