@@ -788,10 +788,10 @@
         if (realBtn) realBtn.disabled = true;
         if (fakeBtn) fakeBtn.disabled = true;
         try {
-          var cur = await api('/mosdns/config');
+          var cur = await api('/dns/config');
           var cfg = (cur && cur.config) || {};
           cfg.mode = targetMode;
-          await api('/mosdns/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
+          await api('/dns/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
           toast('已切换分流解析模式为 ' + (targetMode === 'fakeip' ? 'Fake-IP' : 'Real-IP') + ' 并同步生效');
           if (typeof refreshHeader === 'function') refreshHeader();
           if (window._activeSection === 'dns' && typeof loadCurrentSection === 'function') loadCurrentSection();
