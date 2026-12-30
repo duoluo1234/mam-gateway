@@ -788,6 +788,20 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 			rep.Error = err.Error()
 			return nil, rep, err
 		}
+		// 非直连策略组若同时包含代理节点与 DIRECT，将 DIRECT 置尾，避免切换至 sing-box 后默认选中 DIRECT 导致代理失效
+		if len(members) > 1 && !strings.Contains(g.Name, "直连") && !strings.Contains(strings.ToUpper(g.Name), "DIRECT") {
+			var nonDirect, directs []string
+			for _, m := range members {
+				if m == "DIRECT" {
+					directs = append(directs, m)
+				} else {
+					nonDirect = append(nonDirect, m)
+				}
+			}
+			if len(nonDirect) > 0 && len(directs) > 0 {
+				members = append(nonDirect, directs...)
+			}
+		}
 		groupOutbounds = append(groupOutbounds, map[string]any{
 			"type":      "selector",
 			"tag":       g.Name,
