@@ -9548,7 +9548,9 @@
               '<td class="wis-mono wis-muted" style="font-size:11.5px">' + esc(cd.last_seen || '-') + '</td>' +
               '<td style="text-align:right">' + (isEx
                 ? '<button type="button" class="wis-btn sm" data-cf-unexcl="' + esc(dom) + '">恢复优选</button>'
-                : '<button type="button" class="wis-btn sm" data-cf-excl="' + esc(dom) + '" style="color:#fbbf24">排除 / 走代理</button>') + '</td>' +
+                : (isProxyBlocked
+                  ? '<button type="button" class="wis-btn sm" data-cf-force-direct="' + esc(dom) + '" style="color:#34d399" title="覆盖自动判定，强制绑定 CF 优选 IP 并走直连">强制直连</button>'
+                  : '<button type="button" class="wis-btn sm" data-cf-excl="' + esc(dom) + '" style="color:#fbbf24">排除 / 走代理</button>')) + '</td>' +
             '</tr>';
           }).join('') : '<tr><td colspan="7" class="wis-muted" style="text-align:center;padding:16px">暂未识别到 CF CDN 网站，开启上方开关或点击「🔍 立即扫描 CF 网站」即可自动整理。</td></tr>';
         }
@@ -9607,10 +9609,29 @@
           try { await saveState(); toast('已排除 ' + d + '，已移出托管 Hosts 与直连（走原分流/代理）'); loadDNSHostsOptPage(); } catch (e) { toast(e.message, true); }
           return;
         }
+        var btnFD = ev.target && ev.target.closest ? ev.target.closest('[data-cf-force-direct]') : null;
+        if (btnFD) {
+          var d3 = String(btnFD.getAttribute('data-cf-force-direct') || '').toLowerCase();
+          cfExcl = cfExcl.filter(function (x) { return String(x || '').toLowerCase() !== d3; });
+          cfDisc.forEach(function (item) {
+            if (String(item.domain || '').toLowerCase() === d3) {
+              item.route_mode = 'direct';
+              item.route_reason = '手工强制直连';
+            }
+          });
+          try { await saveState(); toast('已将 ' + d3 + ' 切换为强制直连优选并同步 MosDNS / 代理内核'); loadDNSHostsOptPage(); } catch (e) { toast(e.message, true); }
+          return;
+        }
         var btnUn = ev.target && ev.target.closest ? ev.target.closest('[data-cf-unexcl]') : null;
         if (btnUn) {
           var d2 = String(btnUn.getAttribute('data-cf-unexcl') || '').toLowerCase();
           cfExcl = cfExcl.filter(function (x) { return String(x || '').toLowerCase() !== d2; });
+          cfDisc.forEach(function (item) {
+            if (String(item.domain || '').toLowerCase() === d2) {
+              item.route_mode = 'direct';
+              item.route_reason = '手工恢复优选';
+            }
+          });
           try { await saveState(); toast('已恢复 ' + d2 + ' 参与 CF 优选'); loadDNSHostsOptPage(); } catch (e) { toast(e.message, true); }
         }
       }
