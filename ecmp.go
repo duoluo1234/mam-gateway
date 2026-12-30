@@ -1307,6 +1307,7 @@ func syncECMPGroupsToMihomo(cfgText string, managed map[string]bool, byGroup map
 }
 
 func syncECMPToMihomoConfig(cfgText string, st ECMPState) string {
+	cfgText = strings.ReplaceAll(cfgText, "\r\n", "\n")
 	beginMark := ecmpManagedProxiesBegin
 	endMark := ecmpManagedProxiesEnd
 	managed := extractManagedECMPProxyNames(cfgText)
@@ -1328,21 +1329,30 @@ func syncECMPToMihomoConfig(cfgText string, st ECMPState) string {
 	}
 
 	// 2. Insert new managed ECMP proxies block:
-	//    if a user top-level proxies: block already exists, append managed items inside it
-	//    instead of stripping user proxies or creating a duplicate proxies: key.
+	//    if a user top-level proxies: block (including proxies: []) already exists, append managed
+	//    items inside it instead of stripping user proxies or creating a duplicate proxies: key.
 	block := buildECMPProxiesYAML(st)
 	if block != "" {
-		if pIdx := strings.Index(cfgText, "\nproxies:\n"); pIdx >= 0 {
-			itemsOnly := strings.TrimPrefix(block, "proxies:\n")
-			wrapped := beginMark + "\n" + itemsOnly + endMark + "\n"
-			insertPos := pIdx + len("\nproxies:\n")
-			cfgText = cfgText[:insertPos] + wrapped + cfgText[insertPos:]
-		} else if strings.HasPrefix(cfgText, "proxies:\n") {
-			itemsOnly := strings.TrimPrefix(block, "proxies:\n")
-			wrapped := beginMark + "\n" + itemsOnly + endMark + "\n"
-			insertPos := len("proxies:\n")
-			cfgText = cfgText[:insertPos] + wrapped + cfgText[insertPos:]
-		} else {
+		itemsOnly := strings.TrimPrefix(block, "proxies:\n")
+		wrappedItems := beginMark + "\n" + itemsOnly + endMark + "\n"
+		lines := strings.Split(cfgText, "\n")
+		injected := false
+		for i, ln := range lines {
+			if strings.HasPrefix(ln, " ") || strings.HasPrefix(ln, "\t") {
+				continue
+			}
+			trim := strings.TrimSpace(ln)
+			if h := strings.IndexByte(trim, '#'); h >= 0 {
+				trim = strings.TrimSpace(trim[:h])
+			}
+			if trim == "proxies:" || trim == "proxies: []" || trim == "proxies: [ ]" {
+				lines[i] = "proxies:\n" + strings.TrimSuffix(wrappedItems, "\n")
+				cfgText = strings.Join(lines, "\n")
+				injected = true
+				break
+			}
+		}
+		if !injected {
 			wrapped := beginMark + "\n" + block + endMark + "\n\n"
 			if gIdx := strings.Index(cfgText, "\nproxy-groups:"); gIdx >= 0 {
 				cfgText = cfgText[:gIdx+1] + wrapped + cfgText[gIdx+1:]

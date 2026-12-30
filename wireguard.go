@@ -131,7 +131,7 @@ func saveWGStateLocked(st WGState) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(*wgStatePath, b, 0o600)
+	return atomicWriteFile(*wgStatePath, b, 0o600)
 }
 
 func parseSubnetBase(subnet string) (serverIP string, netCIDR string, prefix3 string, err error) {
@@ -318,7 +318,7 @@ func applyWGState(st WGState, hotSync bool) error {
 	if err := os.MkdirAll(filepath.Dir(wgConfPath), 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(wgConfPath, []byte(confText), 0o600); err != nil {
+	if err := atomicWriteFile(wgConfPath, []byte(confText), 0o600); err != nil {
 		return err
 	}
 	iface := st.Interface

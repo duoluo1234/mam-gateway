@@ -64,7 +64,7 @@ func saveManualNodesState(st ManualNodesState) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(manualNodesStateFile, append(b, '\n'), 0o600)
+	return atomicWriteFile(manualNodesStateFile, append(b, '\n'), 0o600)
 }
 
 func detectManualNodeMeta(rawLine, customName string) (name, proto, format, normalized string, err error) {

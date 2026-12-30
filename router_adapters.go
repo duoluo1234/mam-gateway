@@ -148,7 +148,7 @@ func saveRouterAdapterConfig(cfg RouterAdapterConfig) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(routerAdapterCfgFile, append(b, '\n'), 0o600)
+	return atomicWriteFile(routerAdapterCfgFile, append(b, '\n'), 0o600)
 }
 
 func newAdapterHTTPClient(skipVerify bool, timeout time.Duration) *http.Client {
@@ -1166,12 +1166,13 @@ func handleRouterAdapterAPI(w http.ResponseWriter, r *http.Request) {
 		incoming.LastCheckAt = prev.LastCheckAt
 		incoming.LastSyncCount = prev.LastSyncCount
 		err := saveRouterAdapterConfig(incoming)
+		saved := loadRouterAdapterConfig()
 		routerAdapterMu.Unlock()
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		rev := stateRevision(incoming)
+		rev := stateRevision(saved)
 		title, script := generateRouterIntegrationScript(incoming)
 		incoming.Password = "********"
 		writeJSON(w, 200, map[string]any{"ok": true, "config": incoming, "preview_title": title, "preview": script, "revision": rev})

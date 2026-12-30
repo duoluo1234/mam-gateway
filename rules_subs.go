@@ -195,8 +195,11 @@ func loadRulesState() RulesState {
 	}
 	var st RulesState
 	if jerr := json.Unmarshal(b, &st); jerr != nil {
-		// 文件已存在但 JSON 损坏：保留损坏原件备份，不静默覆盖用户配置
-		_ = os.WriteFile(*rulesStatePath+".corrupt", b, 0o600)
+		// 文件已存在但 JSON 损坏：仅在 .corrupt 不存在时保留原件备份，不反复覆盖
+		corruptPath := *rulesStatePath + ".corrupt"
+		if _, statErr := os.Stat(corruptPath); os.IsNotExist(statErr) {
+			_ = os.WriteFile(corruptPath, b, 0o600)
+		}
 		return defaultRulesState()
 	}
 	// 用户主动清空全部规则时（Items 为空数组），保持空列表不再强行复活 32 条默认规则
@@ -612,28 +615,31 @@ func extractManagedBlock(text, beginMark, endMark string) string {
 	return text[bIdx:endPos]
 }
 
-// extractTrailingTopLevelSectionsAfterRules 保留排在 rule-providers:/rules: 之后的手写顶层 YAML 段
-// （如 tunnels:/listeners:/sniffer:/dns: 等），防止保存规则时静默截断尾部配置。
+// extractTrailingTopLevelSectionsAfterRules 按顶层 YAML 块过滤保留 rule-providers:/rules: 之后
+// （含夹在 rule-providers 与 rules 之间）的所有手写顶层段（如 tunnels:/listeners:/sniffer: 等），
+// 跳过 rule-providers 与 rules 本身，彻底避免生成重复 rules: 键或截断自定义段。
 func extractTrailingTopLevelSectionsAfterRules(section string) string {
-	lines := strings.Split(section, "\n")
-	for i, ln := range lines {
-		if i == 0 {
-			continue
+	lines := strings.Split(strings.ReplaceAll(section, "\r\n", "\n"), "\n")
+	var kept []string
+	curKey := ""
+	skipCurrent := true
+	for _, ln := range lines {
+		isTopLevel := ln != "" && ln[0] != ' ' && ln[0] != '\t' && ln[0] != '#' && ln[0] != '-'
+		if isTopLevel {
+			if colon := strings.IndexByte(ln, ':'); colon > 0 {
+				curKey = strings.Trim(strings.TrimSpace(ln[:colon]), `"'`)
+				skipCurrent = (curKey == "rule-providers" || curKey == "rules")
+			}
 		}
-		if ln == "" || ln[0] == ' ' || ln[0] == '\t' || ln[0] == '#' || ln[0] == '-' {
-			continue
+		if !skipCurrent {
+			kept = append(kept, ln)
 		}
-		colon := strings.IndexByte(ln, ':')
-		if colon <= 0 {
-			continue
-		}
-		key := strings.TrimSpace(ln[:colon])
-		if key == "rule-providers" || key == "rules" {
-			continue
-		}
-		return "\n" + strings.Join(lines[i:], "\n")
 	}
-	return ""
+	trimmed := strings.Trim(strings.Join(kept, "\n"), "\n")
+	if trimmed == "" {
+		return ""
+	}
+	return "\n" + trimmed + "\n"
 }
 
 func replaceRulesSectionInConfig(cfgText string, st RulesState) (string, error) {
@@ -765,7 +771,7 @@ func syncCoreSelectorGroups(cfgText string) string {
 				}
 				out = append(out, "    proxies: "+formatList(targetList))
 				if len(provNames) > 0 {
-					out = append(out, "    use: ["+strings.Join(provNames, ", ")+"]")
+					out = append(out, "    use: "+formatList(provNames))
 				}
 				if trim == "proxies:" {
 					skipMultilineProxies = true
@@ -815,6 +821,11 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 		return err

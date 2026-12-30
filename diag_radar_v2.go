@@ -39,10 +39,10 @@ type lensProbeItem struct {
 
 type lensExitGroup struct {
 	Key        string   `json:"key"`
-	Label      string   `json:"label"`     // "直连出口" | "代理出口 1" ...
-	Kind       string   `json:"kind"`      // "direct" | "proxy"
+	Label      string   `json:"label"` // "直连出口" | "代理出口 1" ...
+	Kind       string   `json:"kind"`  // "direct" | "proxy"
 	IP         string   `json:"ip"`
-	Stack      string   `json:"stack"`     // "v4" | "v6"
+	Stack      string   `json:"stack"` // "v4" | "v6"
 	Loc        string   `json:"loc"`
 	Colo       string   `json:"colo,omitempty"`
 	Services   []string `json:"services"`
@@ -506,13 +506,13 @@ func handleDiagEgressLens(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, 200, map[string]any{
-		"ok":          true,
-		"probes":      probes,
-		"groups":      groups,
-		"dual_stack":  ds,
-		"proxy_ips":   proxyIPs,
-		"findings":    findings,
-		"checked_at":  time.Now().Format("15:04:05"),
+		"ok":         true,
+		"probes":     probes,
+		"groups":     groups,
+		"dual_stack": ds,
+		"proxy_ips":  proxyIPs,
+		"findings":   findings,
+		"checked_at": time.Now().Format("15:04:05"),
 	})
 }
 

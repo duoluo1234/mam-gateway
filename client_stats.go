@@ -34,22 +34,22 @@ type connByteSnapshot struct {
 }
 
 var clientStatsMgr = struct {
-	mu           sync.Mutex
-	loaded       bool
-	dirty        bool
-	resetAt      int64
-	lastSaveAt   time.Time
-	records      map[string]*ClientTrafficRecord
-	seenConns    map[string]connByteSnapshot
-	localIPs     map[string]bool
-	localIPsAt   time.Time
-	v6ToV4Cache  map[string]string
-	v6CacheAt    time.Time
+	mu          sync.Mutex
+	loaded      bool
+	dirty       bool
+	resetAt     int64
+	lastSaveAt  time.Time
+	records     map[string]*ClientTrafficRecord
+	seenConns   map[string]connByteSnapshot
+	localIPs    map[string]bool
+	localIPsAt  time.Time
+	v6ToV4Cache map[string]string
+	v6CacheAt   time.Time
 }{
 	records:     map[string]*ClientTrafficRecord{},
-	seenConns:      map[string]connByteSnapshot{},
-	localIPs:       map[string]bool{},
-	v6ToV4Cache:    map[string]string{},
+	seenConns:   map[string]connByteSnapshot{},
+	localIPs:    map[string]bool{},
+	v6ToV4Cache: map[string]string{},
 }
 
 var clientStatsBaselineSeeded bool

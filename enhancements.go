@@ -1314,6 +1314,11 @@ func shouldSkipBackupFile(fullPath, name string) bool {
 	if fullPath == "/etc/mihomo/mcp-state.json" {
 		return true
 	}
+	// 默认不导出高敏明文凭据（CF Tunnel Token、TLS 证书私钥）
+	if fullPath == "/etc/mam/cf-tunnel.env" ||
+		(strings.HasPrefix(fullPath, "/etc/mam/certs/") && strings.HasSuffix(strings.ToLower(name), ".key")) {
+		return true
+	}
 	// Skip large transient cache dumps
 	if strings.HasSuffix(name, ".dump") || name == "cache.db" {
 		return true
@@ -1468,65 +1473,109 @@ func isValidSnapshotName(name string) bool {
 	return strings.HasSuffix(name, ".tar.gz")
 }
 
-// extractConfigSnapshot restores only regular files below the managed
-// configuration roots. root is "/" in production and a temporary directory in
-// tests. Path traversal, symlinks, tar/gzip bombs, and executable/auth backdoor
-// files are rejected before any file is written.
-func extractConfigSnapshot(r io.Reader, root string) (int, error) {
+// isAllowedSnapshotRestorePath 严格限定快照导入允许恢复的托管配置文件白名单，
+// 拒绝任意可执行脚本（如 etc/mam/evil.sh）、凭据文件或未知路径。
+func isAllowedSnapshotRestorePath(clean string) bool {
+	exactAllowed := map[string]bool{
+		"etc/mihomo/config.yaml":          true,
+		"etc/mihomo/rules-state.json":     true,
+		"etc/mihomo/node-policy.json":     true,
+		"etc/mihomo/inbounds-state.json":  true,
+		"etc/mihomo/wireguard-state.json": true,
+		"etc/mihomo/ecmp-state.json":      true,
+		"etc/mihomo/client-policies.json": true,
+		"etc/mihomo/manual-nodes.json":    true,
+		"etc/mihomo/.ldm-active-proxy":    true,
+		"etc/mosdns/config.yaml":          true,
+		"etc/mosdns/mam-dns.json":         true,
+		"etc/mam/dns-hosts-opt.json":      true,
+		"etc/mam/device-groups.json":      true,
+		"etc/mam/quic-block.json":         true,
+		"etc/mam/forward-policy.json":     true,
+		"etc/mam/external-access.json":    true,
+		"etc/mam/snapshot-auto.json":      true,
+		"etc/mam/client-aliases.json":     true,
+		"etc/mam/netopt-auto.json":        true,
+		"etc/mam/onboarding.json":         true,
+		"etc/mam/cf-tunnel.json":          true,
+		"etc/mam/router-adapter.json":     true,
+		"etc/sing-box/config.json":        true,
+		"etc/wireguard/wg0.conf":          true,
+	}
+	if exactAllowed[clean] {
+		return true
+	}
+	ext := strings.ToLower(filepath.Ext(clean))
+	// 允许 /etc/mam/*.json 托管配置（排除 auth.json），拒绝任意 .sh/.env/二进制脚本
+	if strings.HasPrefix(clean, "etc/mam/") && !strings.Contains(strings.TrimPrefix(clean, "etc/mam/"), "/") {
+		return ext == ".json" && clean != "etc/mam/auth.json"
+	}
+	if strings.HasPrefix(clean, "etc/mihomo/rules/") && !strings.Contains(strings.TrimPrefix(clean, "etc/mihomo/rules/"), "/") {
+		return ext == ".yaml" || ext == ".yml" || ext == ".txt" || ext == ".mrs" || ext == ".list"
+	}
+	if strings.HasPrefix(clean, "etc/mosdns/rules/") && !strings.Contains(strings.TrimPrefix(clean, "etc/mosdns/rules/"), "/") {
+		return ext == ".txt"
+	}
+	return false
+}
+
+type snapshotExtractResult struct {
+	Restored int
+	Created  []string
+	Skipped  []string
+}
+
+func extractConfigSnapshotDetailed(r io.Reader, root string) (snapshotExtractResult, error) {
 	const (
 		maxFiles      = 512
 		maxSingleSize = 16 << 20 // 16 MiB per file
 		maxTotalSize  = 64 << 20 // 64 MiB total uncompressed
 	)
+	type stagedFile struct {
+		clean string
+		dst   string
+		data  []byte
+	}
+	var res snapshotExtractResult
+	var staged []stagedFile
 	tr := tar.NewReader(r)
-	restored := 0
 	var totalBytes int64
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
-			return restored, nil
+			break
 		}
 		if err != nil {
-			return restored, fmt.Errorf("解压失败: %w", err)
+			return res, fmt.Errorf("解压失败: %w", err)
 		}
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
 		clean := filepath.Clean(hdr.Name)
-		allowedRoot := strings.HasPrefix(clean, "etc/mihomo/") ||
-			strings.HasPrefix(clean, "etc/mosdns/") ||
-			strings.HasPrefix(clean, "etc/mam/") ||
-			strings.HasPrefix(clean, "etc/sing-box/") ||
-			strings.HasPrefix(clean, "etc/wireguard/")
-		if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) || !allowedRoot {
+		if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) || !isAllowedSnapshotRestorePath(clean) {
+			res.Skipped = append(res.Skipped, clean)
 			continue
 		}
-		// Never overwrite auth credentials, MCP token/write backdoor, or shell-sourced env files
-		if clean == "etc/mam/auth.json" ||
-			clean == "etc/mam/.bootstrap-token" ||
-			clean == "etc/mihomo/mcp-state.json" ||
-			clean == "etc/mam/cf-tunnel.env" {
-			continue
-		}
-		if restored >= maxFiles {
-			return restored, fmt.Errorf("快照文件数量超过安全上限 (%d)", maxFiles)
+		if len(staged) >= maxFiles {
+			return res, fmt.Errorf("快照文件数量超过安全上限 (%d)", maxFiles)
 		}
 		data, copyErr := io.ReadAll(io.LimitReader(tr, maxSingleSize+1))
 		if copyErr != nil {
-			return restored, copyErr
+			return res, copyErr
 		}
 		if int64(len(data)) > maxSingleSize {
-			return restored, fmt.Errorf("快照内单个文件 %s 超过 16MB 安全上限", clean)
+			return res, fmt.Errorf("快照内单个文件 %s 超过 16MB 安全上限", clean)
 		}
 		totalBytes += int64(len(data))
 		if totalBytes > maxTotalSize {
-			return restored, fmt.Errorf("快照解压总大小超过 64MB 安全上限")
+			return res, fmt.Errorf("快照解压总大小超过 64MB 安全上限")
 		}
 		// Reject WireGuard config files containing arbitrary shell hook commands
 		if strings.HasPrefix(clean, "etc/wireguard/") && strings.HasSuffix(strings.ToLower(clean), ".conf") {
 			lower := strings.ToLower(string(data))
 			if strings.Contains(lower, "postup") || strings.Contains(lower, "postdown") ||
 				strings.Contains(lower, "preup") || strings.Contains(lower, "predown") {
+				res.Skipped = append(res.Skipped, clean)
 				continue
 			}
 		}
@@ -1538,6 +1587,7 @@ func extractConfigSnapshot(r io.Reader, root string) (int, error) {
 				hasUnsafeLineChars(wgCheck.PublicKey) ||
 				hasUnsafeLineChars(wgCheck.Subnet) ||
 				hasUnsafeLineChars(wgCheck.Interface) {
+				res.Skipped = append(res.Skipped, clean)
 				continue
 			}
 			badPeer := false
@@ -1549,22 +1599,40 @@ func extractConfigSnapshot(r io.Reader, root string) (int, error) {
 				}
 			}
 			if badPeer {
+				res.Skipped = append(res.Skipped, clean)
 				continue
 			}
 		}
 		dst := filepath.Join(root, clean)
-		// Reject symlink traversal along target path
+		// Reject symlink traversal along target path before writing anything
 		if fi, lerr := os.Lstat(dst); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return restored, fmt.Errorf("拒绝覆盖符号链接路径: %s", clean)
+			return res, fmt.Errorf("拒绝覆盖符号链接路径: %s", clean)
 		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return restored, err
-		}
-		if err := atomicWriteFile(dst, data, 0o600); err != nil {
-			return restored, err
-		}
-		restored++
+		staged = append(staged, stagedFile{clean: clean, dst: dst, data: data})
 	}
+	// Phase 2: All entries validated; write atomically and track newly created files for clean rollback
+	for _, sf := range staged {
+		_, statErr := os.Lstat(sf.dst)
+		isNew := os.IsNotExist(statErr)
+		if err := os.MkdirAll(filepath.Dir(sf.dst), 0o755); err != nil {
+			return res, err
+		}
+		if err := atomicWriteFile(sf.dst, sf.data, 0o600); err != nil {
+			return res, err
+		}
+		if isNew {
+			res.Created = append(res.Created, sf.dst)
+		}
+		res.Restored++
+	}
+	return res, nil
+}
+
+// extractConfigSnapshot restores only whitelisted regular files below managed
+// configuration roots. All entries are validated in memory before any write.
+func extractConfigSnapshot(r io.Reader, root string) (int, error) {
+	res, err := extractConfigSnapshotDetailed(r, root)
+	return res.Restored, err
 }
 
 func restoreSnapshotArchive(name string) (int, error) {
@@ -1715,8 +1783,9 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
 			return
 		}
-		if err := r.ParseMultipartForm(50 << 20); err != nil {
-			writeJSON(w, 400, map[string]any{"ok": false, "error": "解析上传备份包失败: " + err.Error()})
+		r.Body = http.MaxBytesReader(w, r.Body, 52<<20)
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "解析上传备份包失败（单包上限 50MB）: " + err.Error()})
 			return
 		}
 		file, _, err := r.FormFile("file")
@@ -1747,14 +1816,21 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		restored, err := extractConfigSnapshot(gz, "/")
+		exRes, err := extractConfigSnapshotDetailed(gz, "/")
 		_ = gz.Close()
+		restored := exRes.Restored
+		cleanupCreated := func() {
+			for _, cf := range exRes.Created {
+				_ = os.Remove(cf)
+			}
+		}
 		if err != nil || restored == 0 {
 			msg := "备份包中未包含有效的托管配置文件"
 			if err != nil {
 				msg = err.Error()
 			}
 			if restored > 0 {
+				cleanupCreated()
 				rbCount, rbErr := restoreSnapshotArchive(pre.Name)
 				rbRestartErr := restartCoreServices()
 				if rbErr == nil && rbRestartErr == nil {
@@ -1763,10 +1839,11 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 					msg += fmt.Sprintf("；自动回滚失败（%v / %v）", rbErr, rbRestartErr)
 				}
 			}
-			writeJSON(w, 400, map[string]any{"ok": false, "error": msg, "pre_restore": pre.Name})
+			writeJSON(w, 400, map[string]any{"ok": false, "error": msg, "pre_restore": pre.Name, "skipped": exRes.Skipped})
 			return
 		}
 		if rerr := restartCoreServices(); rerr != nil {
+			cleanupCreated()
 			rbCount, rbErr := restoreSnapshotArchive(pre.Name)
 			rbRestartErr := restartCoreServices()
 			msg := fmt.Sprintf("已导入 %d 个文件但重启服务失败: %v", restored, rerr)
@@ -1775,13 +1852,14 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			} else {
 				msg += fmt.Sprintf("；自动回滚失败（%v / %v）", rbErr, rbRestartErr)
 			}
-			writeJSON(w, 500, map[string]any{"ok": false, "error": msg, "pre_restore": pre.Name})
+			writeJSON(w, 500, map[string]any{"ok": false, "error": msg, "pre_restore": pre.Name, "skipped": exRes.Skipped})
 			return
 		}
 		invalidateBackendCache()
 		writeJSON(w, 200, map[string]any{
 			"ok":          true,
 			"restored":    restored,
+			"skipped":     exRes.Skipped,
 			"pre_restore": pre.Name,
 			"message":     fmt.Sprintf("已从备份包成功导入 %d 个配置文件并重启核心服务（导入前已自动留底 %s）", restored, pre.Name),
 		})

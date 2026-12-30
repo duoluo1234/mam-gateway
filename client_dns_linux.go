@@ -32,20 +32,20 @@ func attachIPv4Port53BPF(fd int) error {
 	// Classic cBPF for L3 IPv4 packet (AF_PACKET + SOCK_DGRAM):
 	// Pass only: (UDP && dst port 53) || (TCP && dst port 53 && SYN), truncate to 64 bytes.
 	prog := []sockFilter{
-		{0x30, 0, 0, 9},          // 0: ldb [9] (ip.proto)
-		{0x15, 0, 4, 17},         // 1: jeq #17 (UDP) -> 2, else -> 6
-		{0xb1, 0, 0, 0},          // 2: ldx 4*([0]&0xf) (IHL)
-		{0x48, 0, 0, 2},          // 3: ldh [x + 2] (udp.dport)
-		{0x15, 7, 8, 53},         // 4: jeq #53 -> 12 (accept), else -> 13 (drop)
-		{0x06, 0, 0, 0},          // 5: unused pad
-		{0x15, 0, 6, 6},          // 6: jeq #6 (TCP) -> 7, else -> 13 (drop)
-		{0xb1, 0, 0, 0},          // 7: ldx 4*([0]&0xf)
-		{0x48, 0, 0, 2},          // 8: ldh [x + 2] (tcp.dport)
-		{0x15, 0, 3, 53},         // 9: jeq #53 -> 10, else -> 13 (drop)
-		{0x50, 0, 0, 13},         // 10: ldb [x + 13] (tcp.flags)
-		{0x45, 0, 1, 0x02},       // 11: jset #0x02 (SYN) -> 12 (accept), else -> 13 (drop)
-		{0x06, 0, 0, 64},         // 12: ret #64
-		{0x06, 0, 0, 0},          // 13: ret #0
+		{0x30, 0, 0, 9},    // 0: ldb [9] (ip.proto)
+		{0x15, 0, 4, 17},   // 1: jeq #17 (UDP) -> 2, else -> 6
+		{0xb1, 0, 0, 0},    // 2: ldx 4*([0]&0xf) (IHL)
+		{0x48, 0, 0, 2},    // 3: ldh [x + 2] (udp.dport)
+		{0x15, 7, 8, 53},   // 4: jeq #53 -> 12 (accept), else -> 13 (drop)
+		{0x06, 0, 0, 0},    // 5: unused pad
+		{0x15, 0, 6, 6},    // 6: jeq #6 (TCP) -> 7, else -> 13 (drop)
+		{0xb1, 0, 0, 0},    // 7: ldx 4*([0]&0xf)
+		{0x48, 0, 0, 2},    // 8: ldh [x + 2] (tcp.dport)
+		{0x15, 0, 3, 53},   // 9: jeq #53 -> 10, else -> 13 (drop)
+		{0x50, 0, 0, 13},   // 10: ldb [x + 13] (tcp.flags)
+		{0x45, 0, 1, 0x02}, // 11: jset #0x02 (SYN) -> 12 (accept), else -> 13 (drop)
+		{0x06, 0, 0, 64},   // 12: ret #64
+		{0x06, 0, 0, 0},    // 13: ret #0
 	}
 	fp := sockFprog{
 		Len:    uint16(len(prog)),

@@ -111,33 +111,33 @@ type STUNTunnelRule struct {
 }
 
 type STUNTunnelStatus struct {
-	Running      bool   `json:"running"`
-	PublicIP     string `json:"public_ip"`
-	PublicPort   int    `json:"public_port"`
-	PublicAddr   string `json:"public_addr"`
-	LastBeatAt   string `json:"last_beat_at,omitempty"`
-	LastChangeAt string `json:"last_change_at,omitempty"`
+	Running          bool   `json:"running"`
+	PublicIP         string `json:"public_ip"`
+	PublicPort       int    `json:"public_port"`
+	PublicAddr       string `json:"public_addr"`
+	LastBeatAt       string `json:"last_beat_at,omitempty"`
+	LastChangeAt     string `json:"last_change_at,omitempty"`
 	LastWebhook      string `json:"last_webhook,omitempty"`
 	LastDNSSync      string `json:"last_dns_sync,omitempty"`
 	LastRedirectSync string `json:"last_redirect_sync,omitempty"`
 	LastError        string `json:"last_error,omitempty"`
-	ActiveConns  int64  `json:"active_conns"`
-	RxBytes      uint64 `json:"rx_bytes"`
-	TxBytes      uint64 `json:"tx_bytes"`
+	ActiveConns      int64  `json:"active_conns"`
+	RxBytes          uint64 `json:"rx_bytes"`
+	TxBytes          uint64 `json:"tx_bytes"`
 }
 
 type NATTestResult struct {
-	OK           bool   `json:"ok"`
-	NATType      string `json:"nat_type"`      // "Cone NAT (NAT1-3 · 支持尝试 STUN 打洞)" | "Symmetric (对称型 / NAT4 · 不支持 STUN)"
-	Punchable    bool   `json:"punchable"`
-	PublicIP     string `json:"public_ip"`
-	Mapping1     string `json:"mapping_1"`
-	Mapping2     string `json:"mapping_2"`
-	Server1      string `json:"server_1"`
-	Server2      string `json:"server_2"`
-	PhysIface    string `json:"phys_iface"`
+	OK             bool   `json:"ok"`
+	NATType        string `json:"nat_type"` // "Cone NAT (NAT1-3 · 支持尝试 STUN 打洞)" | "Symmetric (对称型 / NAT4 · 不支持 STUN)"
+	Punchable      bool   `json:"punchable"`
+	PublicIP       string `json:"public_ip"`
+	Mapping1       string `json:"mapping_1"`
+	Mapping2       string `json:"mapping_2"`
+	Server1        string `json:"server_1"`
+	Server2        string `json:"server_2"`
+	PhysIface      string `json:"phys_iface"`
 	Recommendation string `json:"recommendation"`
-	Error        string `json:"error,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 type stunRunner struct {
@@ -147,19 +147,19 @@ type stunRunner struct {
 	udpPC    net.PacketConn
 	keepConn net.Conn
 
-	mu           sync.RWMutex
-	running      bool
-	publicIP     string
-	publicPort   int
-	lastBeatAt   string
-	lastChangeAt string
+	mu               sync.RWMutex
+	running          bool
+	publicIP         string
+	publicPort       int
+	lastBeatAt       string
+	lastChangeAt     string
 	lastWebhook      string
 	lastDNSSync      string
 	lastRedirectSync string
 	lastError        string
-	activeConns  atomic.Int64
-	rxBytes      atomic.Uint64
-	txBytes      atomic.Uint64
+	activeConns      atomic.Int64
+	rxBytes          atomic.Uint64
+	txBytes          atomic.Uint64
 }
 
 var (
@@ -981,19 +981,19 @@ func (rn *stunRunner) snapshot() STUNTunnelStatus {
 		addr = fmt.Sprintf("%s:%d", rn.publicIP, rn.publicPort)
 	}
 	return STUNTunnelStatus{
-		Running:      rn.running,
-		PublicIP:     rn.publicIP,
-		PublicPort:   rn.publicPort,
-		PublicAddr:   addr,
-		LastBeatAt:   rn.lastBeatAt,
-		LastChangeAt: rn.lastChangeAt,
+		Running:          rn.running,
+		PublicIP:         rn.publicIP,
+		PublicPort:       rn.publicPort,
+		PublicAddr:       addr,
+		LastBeatAt:       rn.lastBeatAt,
+		LastChangeAt:     rn.lastChangeAt,
 		LastWebhook:      rn.lastWebhook,
 		LastDNSSync:      rn.lastDNSSync,
 		LastRedirectSync: rn.lastRedirectSync,
 		LastError:        rn.lastError,
-		ActiveConns:  rn.activeConns.Load(),
-		RxBytes:      rn.rxBytes.Load(),
-		TxBytes:      rn.txBytes.Load(),
+		ActiveConns:      rn.activeConns.Load(),
+		RxBytes:          rn.rxBytes.Load(),
+		TxBytes:          rn.txBytes.Load(),
 	}
 }
 

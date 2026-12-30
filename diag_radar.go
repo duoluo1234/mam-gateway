@@ -412,11 +412,11 @@ func runUnlockProbesWithClient(proxyCli *http.Client, overrideLeaf string) []unl
 	}
 
 	type probeSpec struct {
-		id       string
-		name     string
-		cat      string
-		ruleID   string
-		run      func() unlockProbeResult
+		id     string
+		name   string
+		cat    string
+		ruleID string
+		run    func() unlockProbeResult
 	}
 
 	cfProbe := func(id, name, cat, ruleID, u string, exclude []string, only []string) probeSpec {

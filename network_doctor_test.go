@@ -62,8 +62,8 @@ func TestResolveProxyChainFromMap(t *testing.T) {
 		Now  string   `json:"now"`
 		All  []string `json:"all"`
 	}{
-		"🚀 默认代理": {Type: "Selector", Now: "🇯🇵 日本节点"},
-		"🇯🇵 日本节点": {Type: "URLTest", Now: "Tokyo-01"},
+		"🚀 默认代理":   {Type: "Selector", Now: "🇯🇵 日本节点"},
+		"🇯🇵 日本节点":  {Type: "URLTest", Now: "Tokyo-01"},
 		"Tokyo-01": {Type: "Vless"},
 	}
 	chain := resolveProxyChainFromMap(proxies, "🚀 默认代理")

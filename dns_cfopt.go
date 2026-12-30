@@ -1010,14 +1010,33 @@ func hasCFAutoDirectProviderDef(cfg string) bool {
 			continue
 		}
 		if inRP {
-			// 剥离行尾注释后精确匹配 cf-auto-direct:
+			// 剥离行尾注释后兼容 cf-auto-direct: / "cf-auto-direct": / cf-auto-direct: {...}
 			code := trim
 			if h := strings.IndexByte(code, '#'); h >= 0 {
 				code = strings.TrimSpace(code[:h])
 			}
-			if code == "cf-auto-direct:" {
-				return true
+			if c := strings.IndexByte(code, ':'); c > 0 {
+				k := strings.Trim(strings.TrimSpace(code[:c]), `"'`)
+				if k == "cf-auto-direct" {
+					return true
+				}
 			}
+		}
+	}
+	return false
+}
+
+func hasCFAutoDirectRuleLine(cfg string) bool {
+	for _, raw := range strings.Split(strings.ReplaceAll(cfg, "\r\n", "\n"), "\n") {
+		trim := strings.TrimSpace(raw)
+		if trim == "" || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if h := strings.IndexByte(trim, '#'); h >= 0 {
+			trim = strings.TrimSpace(trim[:h])
+		}
+		if strings.Contains(trim, "RULE-SET,cf-auto-direct,DIRECT") {
+			return true
 		}
 	}
 	return false
@@ -1061,7 +1080,7 @@ func ensureCFAutoDirectInMihomoConfig() bool {
 		}
 	}
 	// 仅在 rule-providers 已确认存在真正的 cf-auto-direct 定义时，才注入 RULE-SET，杜绝悬空引用炸毁 Mihomo
-	if hasCFAutoDirectProviderDef(cfg) && !strings.Contains(cfg, "RULE-SET,cf-auto-direct,DIRECT") {
+	if hasCFAutoDirectProviderDef(cfg) && !hasCFAutoDirectRuleLine(cfg) {
 		// 确保目标规则文件已落盘，避免 Mihomo 启动报文件缺失
 		cfFile := filepath.Join(filepath.Dir(*mihomoCfgPath), "rules", "cf-auto-direct.yaml")
 		if _, statErr := os.Stat(cfFile); os.IsNotExist(statErr) {
@@ -2286,12 +2305,13 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			err = syncOptimizedHostsToMosDNS(incoming)
 		}
+		saved := loadDNSHostsOptState()
 		dnsHostsOptMu.Unlock()
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "state": incoming, "revision": stateRevision(incoming)})
+		writeJSON(w, 200, map[string]any{"ok": true, "state": saved, "revision": stateRevision(saved)})
 
 	case p == "/api/mam/dns/hosts-opt/probe" && r.Method == http.MethodPost:
 		dnsHostsOptMu.Lock()

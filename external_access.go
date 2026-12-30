@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -179,7 +180,7 @@ func saveExternalAccessState(st ExternalAccessState) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(externalAccessStateFile, append(b, '\n'), 0o600)
+	return atomicWriteFile(externalAccessStateFile, append(b, '\n'), 0o600)
 }
 
 // --- 1. DDNS Engine ---
@@ -1209,10 +1210,13 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 		incoming := payload.ExternalAccessState
 		externalAccessMu.Lock()
 		prev := loadExternalAccessState()
-		if base := strings.TrimSpace(payload.BaseRevision); base != "" && externalAccessRevision(prev) != base {
-			externalAccessMu.Unlock()
-			writeJSON(w, 409, map[string]any{"ok": false, "code": "revision_conflict", "error": "外网入口配置已被其他页面修改，请刷新后重试"})
-			return
+		if base := strings.TrimSpace(payload.BaseRevision); base != "" {
+			cur := externalAccessRevision(prev)
+			if len(cur) != len(base) || subtle.ConstantTimeCompare([]byte(cur), []byte(base)) != 1 {
+				externalAccessMu.Unlock()
+				writeJSON(w, 409, map[string]any{"ok": false, "code": "revision_conflict", "error": "外网入口配置已被其他页面修改，请刷新后重试"})
+				return
+			}
 		}
 		// Preserve masked DDNS tokens & existing certificates list
 		prevTokens := map[string]string{}

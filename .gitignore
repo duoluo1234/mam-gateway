@@ -30,5 +30,9 @@ cf-tunnel.env
 mcp-state.json
 router-adapter.json
 wireguard-state.json
+external-access.json
+inbounds-state.json
+ecmp-state.json
+manual-nodes.json
 providers/
 

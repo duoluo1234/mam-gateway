@@ -74,7 +74,7 @@ func saveInboundsStateFile(st InboundsState) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(*inboundsStatePath, b, 0o600)
+	return atomicWriteFile(*inboundsStatePath, b, 0o600)
 }
 
 func genRandomSecret(protocol, cipher string) string {
@@ -260,9 +260,14 @@ func buildMihomoListenersYAML(st InboundsState) string {
 			b.WriteString("      server-names:\n")
 			b.WriteString(fmt.Sprintf("        - \"%s\"\n", sni))
 		case "mixed":
-			if it.Username != "" && it.Secret != "" {
+			if strings.TrimSpace(it.Username) != "" && strings.TrimSpace(it.Secret) != "" {
+				b.WriteString("    type: mixed\n")
 				b.WriteString("    users:\n")
-				b.WriteString(fmt.Sprintf("      - username: \"%s\"\n        password: \"%s\"\n", it.Username, it.Secret))
+				b.WriteString(fmt.Sprintf("      - username: %q\n        password: %q\n", it.Username, it.Secret))
+			} else {
+				// 存量/导入的无凭据 mixed 严禁开放 0.0.0.0 监听，强制收紧为仅本机回环
+				b.WriteString("    type: mixed\n")
+				b.WriteString("    listen: 127.0.0.1\n")
 			}
 		}
 	}
@@ -425,14 +430,18 @@ func buildSingBoxCustomInbounds() []map[string]any {
 				},
 			})
 		case "mixed":
+			effectiveListen := listen
 			inb := map[string]any{
 				"type":        "mixed",
 				"tag":         tag,
-				"listen":      listen,
+				"listen":      effectiveListen,
 				"listen_port": it.Port,
 			}
-			if it.Username != "" && it.Secret != "" {
+			if strings.TrimSpace(it.Username) != "" && strings.TrimSpace(it.Secret) != "" {
 				inb["users"] = []map[string]any{{"username": it.Username, "password": it.Secret}}
+			} else {
+				// 存量/导入的无凭据 mixed 严禁开放 0.0.0.0 监听，强制收紧为仅本机回环
+				inb["listen"] = "127.0.0.1"
 			}
 			out = append(out, inb)
 		}
@@ -473,11 +482,17 @@ func applyInboundsAndSave(st InboundsState) error {
 	if err != nil {
 		return err
 	}
+	prevState, prevErr := os.ReadFile(*inboundsStatePath)
 	next := replaceListenersSectionInConfig(string(raw), st)
 	if err := saveInboundsStateFile(st); err != nil {
 		return err
 	}
 	if err := applyConfigWithRollback(next); err != nil {
+		if prevErr == nil {
+			_ = atomicWriteFile(*inboundsStatePath, prevState, 0o600)
+		} else {
+			_ = os.Remove(*inboundsStatePath)
+		}
 		return err
 	}
 	return nil

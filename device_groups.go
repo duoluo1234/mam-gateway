@@ -135,7 +135,7 @@ func saveDeviceGroupsState(st DeviceGroupsState) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(deviceGroupsStateFile, append(b, '\n'), 0o644)
+	return atomicWriteFile(deviceGroupsStateFile, append(b, '\n'), 0o600)
 }
 
 func isWithinScheduleWindow(now time.Time, window string, days []int) bool {
@@ -508,6 +508,7 @@ func handleDeviceGroupsAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err := saveDeviceGroupsState(incoming)
+		saved := loadDeviceGroupsState()
 		deviceGroupsMu.Unlock()
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
@@ -518,7 +519,7 @@ func handleDeviceGroupsAPI(w http.ResponseWriter, r *http.Request) {
 		lastAppliedGroupInited = false
 		lastAppliedGroupMapMu.Unlock()
 		reconcileDeviceGroupsAndForwards()
-		writeJSON(w, 200, map[string]any{"ok": true, "revision": stateRevision(incoming)})
+		writeJSON(w, 200, map[string]any{"ok": true, "revision": stateRevision(saved)})
 
 	case sub == "assign" && r.Method == http.MethodPost:
 		var req struct {

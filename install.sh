@@ -73,6 +73,44 @@ gh_url() {
   fi
 }
 
+# 官方 Ed25519 发布公钥（与 release_pubkey.go 一致），用于校验 SHA256SUMS.txt.sig 防镜像劫持
+MAM_RELEASE_PUBKEY_B64="zrvkSZdLzrJ7NbXvStDdT1pRCcI0MEBduSjFwfaDxQE="
+
+verify_release_tarball() {
+  local base_dl="$1" tar_name="$2" tmp_dir="$3"
+  if ! curl -fsSL -o "${tmp_dir}/SHA256SUMS.txt" "$(gh_url "${base_dl}/SHA256SUMS.txt")"; then
+    echo "❌ 下载 SHA256SUMS.txt 失败，已中止安装（拒绝跳过完整性校验）" >&2
+    exit 1
+  fi
+  if ! curl -fsSL -o "${tmp_dir}/SHA256SUMS.txt.sig" "$(gh_url "${base_dl}/SHA256SUMS.txt.sig")"; then
+    echo "❌ 下载 SHA256SUMS.txt.sig 签名失败，已中止安装（拒绝跳过签名校验）" >&2
+    exit 1
+  fi
+  if ! command -v openssl >/dev/null 2>&1; then
+    echo "❌ 缺少 openssl，无法验证官方 Ed25519 发布签名，已中止安装" >&2
+    exit 1
+  fi
+  {
+    printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'
+    printf '%s' "$MAM_RELEASE_PUBKEY_B64" | base64 -d
+  } | base64 | tr -d '\n' | fold -w 64 | awk 'BEGIN{print "-----BEGIN PUBLIC KEY-----"}{print}END{print "-----END PUBLIC KEY-----"}' > "${tmp_dir}/release-pub.pem"
+  if ! openssl pkeyutl -verify -pubin -inkey "${tmp_dir}/release-pub.pem" -rawin -in "${tmp_dir}/SHA256SUMS.txt" -sigfile "${tmp_dir}/SHA256SUMS.txt.sig" >/dev/null 2>&1; then
+    echo "❌ SHA256SUMS.txt.sig 官方 Ed25519 签名校验失败，文件可能被镜像篡改，已中止安装" >&2
+    exit 1
+  fi
+  local exp_sha
+  exp_sha="$(awk -v f="${tar_name}" '{gsub(/\r$/, ""); sub(/^\*/, "", $2); if ($2==f) {print $1; exit}}' "${tmp_dir}/SHA256SUMS.txt")"
+  if [[ -z "$exp_sha" ]]; then
+    echo "❌ SHA256SUMS.txt 中未找到 ${tar_name} 的校验摘要，已中止安装" >&2
+    exit 1
+  fi
+  (cd "$tmp_dir" && echo "${exp_sha}  ${tar_name}" | sha256sum -c -) || {
+    echo "❌ ${tar_name} SHA-256 校验失败，文件可能被篡改或下载损坏" >&2
+    exit 1
+  }
+  echo "  -> Ed25519 签名与 SHA-256 校验通过"
+}
+
 # 兼容 BusyBox / OpenWrt（无 GNU install 命令）
 install_bin() {
   local src="$1" dst="$2"
@@ -368,19 +406,7 @@ if [[ "$MODE" == "docker" ]]; then
   PANEL_TAR="mam-gateway-${MAM_VERSION}-linux-${ARCH}.tar.gz"
   BASE_DL="https://github.com/${REPO}/releases/download/${MAM_VERSION}"
   curl -fsSL -o "${TMP_DIR}/${PANEL_TAR}" "$(gh_url "${BASE_DL}/${PANEL_TAR}")"
-  if ! curl -fsSL -o "${TMP_DIR}/SHA256SUMS.txt" "$(gh_url "${BASE_DL}/SHA256SUMS.txt")"; then
-    echo "❌ 下载 SHA256SUMS.txt 失败，已中止安装（拒绝跳过完整性校验）" >&2
-    exit 1
-  fi
-  EXP_SHA="$(awk -v f="${PANEL_TAR}" '$2==f {print $1; exit}' "${TMP_DIR}/SHA256SUMS.txt")"
-  if [[ -z "$EXP_SHA" ]]; then
-    echo "❌ SHA256SUMS.txt 中未找到 ${PANEL_TAR} 的校验摘要，已中止安装" >&2
-    exit 1
-  fi
-  (cd "$TMP_DIR" && echo "${EXP_SHA}  ${PANEL_TAR}" | sha256sum -c -) || {
-    echo "❌ ${PANEL_TAR} SHA-256 校验失败，文件可能被篡改或下载损坏" >&2
-    exit 1
-  }
+  verify_release_tarball "$BASE_DL" "$PANEL_TAR" "$TMP_DIR"
   mkdir -p "${TMP_DIR}/panel-ext"
   tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "${TMP_DIR}/panel-ext"
   PANEL_BIN="$(find "${TMP_DIR}/panel-ext" -name mam-panel -type f | head -n 1)"
@@ -547,20 +573,7 @@ echo "  -> 目标版本: ${MAM_VERSION} (${ARCH})"
 PANEL_TAR="mam-gateway-${MAM_VERSION}-linux-${ARCH}.tar.gz"
 BASE_DL="https://github.com/${REPO}/releases/download/${MAM_VERSION}"
 curl -fsSL -o "${TMP_DIR}/${PANEL_TAR}" "$(gh_url "${BASE_DL}/${PANEL_TAR}")"
-if ! curl -fsSL -o "${TMP_DIR}/SHA256SUMS.txt" "$(gh_url "${BASE_DL}/SHA256SUMS.txt")"; then
-  echo "❌ 下载 SHA256SUMS.txt 失败，已中止安装（拒绝跳过完整性校验）" >&2
-  exit 1
-fi
-EXP_SHA="$(awk -v f="${PANEL_TAR}" '$2==f {print $1; exit}' "${TMP_DIR}/SHA256SUMS.txt")"
-if [[ -z "$EXP_SHA" ]]; then
-  echo "❌ SHA256SUMS.txt 中未找到 ${PANEL_TAR} 的校验摘要，已中止安装" >&2
-  exit 1
-fi
-(cd "$TMP_DIR" && echo "${EXP_SHA}  ${PANEL_TAR}" | sha256sum -c -) || {
-  echo "❌ ${PANEL_TAR} SHA-256 校验失败，文件可能被篡改或下载损坏" >&2
-  exit 1
-}
-echo "  -> SHA-256 校验通过"
+verify_release_tarball "$BASE_DL" "$PANEL_TAR" "$TMP_DIR"
 mkdir -p "${TMP_DIR}/panel-ext"
 tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "${TMP_DIR}/panel-ext"
 PANEL_BIN="$(find "${TMP_DIR}/panel-ext" -name mam-panel -type f | head -n 1)"

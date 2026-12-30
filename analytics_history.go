@@ -24,7 +24,7 @@ import (
 const analyticsHistoryFile = "/var/lib/mam/analytics-history.json"
 
 type AnalyticsHourBucket struct {
-	HourUnix   int64  `json:"hour_unix"`   // 整点秒级时间戳
+	HourUnix   int64  `json:"hour_unix"` // 整点秒级时间戳
 	UpBytes    uint64 `json:"up_bytes"`
 	DownBytes  uint64 `json:"down_bytes"`
 	DNSQueries int64  `json:"dns_queries"`
@@ -32,7 +32,7 @@ type AnalyticsHourBucket struct {
 }
 
 type AnalyticsDayBucket struct {
-	Date       string `json:"date"`        // "YYYY-MM-DD" (按本地系统时区划分)
+	Date       string `json:"date"` // "YYYY-MM-DD" (按本地系统时区划分)
 	UpBytes    uint64 `json:"up_bytes"`
 	DownBytes  uint64 `json:"down_bytes"`
 	DNSQueries int64  `json:"dns_queries"`

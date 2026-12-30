@@ -66,6 +66,23 @@ func getBootstrapTokenPath() string {
 	return filepath.Join(filepath.Dir(getAuthConfigPath()), ".bootstrap-token")
 }
 
+// readExistingBootstrapTokenLocked reads the existing bootstrap token (or env override)
+// without creating a new token file on disk. Used when auth.json already exists.
+func readExistingBootstrapTokenLocked() string {
+	if envTok := strings.TrimSpace(os.Getenv("MAM_BOOTSTRAP_TOKEN")); len(envTok) >= 12 {
+		return envTok
+	}
+	b, err := os.ReadFile(getBootstrapTokenPath())
+	if err != nil {
+		return ""
+	}
+	tok := strings.TrimSpace(string(b))
+	if strings.HasPrefix(tok, "v2:") && len(tok) >= 15 {
+		return tok
+	}
+	return ""
+}
+
 // ensureBootstrapTokenLocked returns the one-time setup token for fresh installations
 // where auth.json does not yet exist. Can be overridden via MAM_BOOTSTRAP_TOKEN env.
 func ensureBootstrapTokenLocked() string {
@@ -620,6 +637,16 @@ func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
 		return
 	}
+	var body struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
+		return
+	}
+
 	ip := clientRemoteIP(r)
 	authMu.Lock()
 	if !checkAuthRateLimitLocked(ip) {
@@ -644,16 +671,6 @@ func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 			"error":          "首次使用请先设置管理员密码",
 			"setup_required": true,
 		})
-		return
-	}
-
-	var body struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
 		return
 	}
 	if !cfg.Enabled {
@@ -760,6 +777,7 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	missing := isAuthFileMissingLocked()
 	cfg := loadAuthConfigLocked()
+	usedBootstrap := false
 	if missing {
 		expected := ensureBootstrapTokenLocked()
 		got := strings.TrimSpace(body.BootstrapToken)
@@ -772,6 +790,7 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		usedBootstrap = true
 	} else if cfg.Enabled {
 		if !isRequestAuthenticated(r, cfg) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "请先登录后再修改密码"})
@@ -787,23 +806,24 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		// 即使面板鉴权当前处于关闭状态，重新启用/修改管理员密码也必须校验原密码或有效引导码，
-		// 防止局域网/反代未认证用户趁鉴权关闭时接管并锁死原管理员。
+		// 即使面板鉴权当前处于关闭状态，重新启用/修改管理员密码也必须校验原密码或已存在的引导码，
+		// 且绝不因未认证请求自动创建新引导码。
 		verified := false
 		if cfg.PasswordHash != "" && body.OldPassword != "" && verifyPanelPassword(cfg, body.OldPassword) {
 			verified = true
 		}
 		if !verified && strings.TrimSpace(body.BootstrapToken) != "" {
-			expected := ensureBootstrapTokenLocked()
-			if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(body.BootstrapToken)), []byte(expected)) == 1 {
+			expected := readExistingBootstrapTokenLocked()
+			if expected != "" && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(body.BootstrapToken)), []byte(expected)) == 1 {
 				verified = true
+				usedBootstrap = true
 			}
 		}
 		if !verified {
 			recordAuthFailureLocked(ip)
 			writeJSON(w, http.StatusForbidden, map[string]any{
 				"ok":    false,
-				"error": "重新设置管理员密码必须提供原密码（或本机 /etc/mam/.bootstrap-token 引导码）",
+				"error": "重新设置管理员密码必须提供原密码（或本机已有的引导码）",
 			})
 			return
 		}
@@ -835,7 +855,7 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(authFails, ip)
-	if missing {
+	if missing || usedBootstrap {
 		_ = os.Remove(getBootstrapTokenPath())
 	}
 	exp := time.Now().Add(authSessionTTL).Unix()
