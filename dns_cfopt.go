@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -10,6 +11,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,6 +69,7 @@ type HostOptEntry struct {
 	Domain      string   `json:"domain"`
 	Candidates  []string `json:"candidates"` // 候选 IPv4/IPv6 列表
 	UseCFOpt    bool     `json:"use_cf_opt"` // 是否自动采用 Cloudflare 优选最优 IP
+	BypassProxy bool     `json:"bypass_proxy,omitempty"`
 	ProbePort   int      `json:"probe_port"` // 测速端口，默认 443
 	Enabled     bool     `json:"enabled"`
 	Comment     string   `json:"comment"`
@@ -77,12 +80,14 @@ type HostOptEntry struct {
 }
 
 type CFDiscoveredDomain struct {
-	Domain    string `json:"domain"`
-	ClientIP  string `json:"client_ip,omitempty"`
-	OrigIP    string `json:"orig_ip,omitempty"`
-	BoundIP   string `json:"bound_ip,omitempty"`
-	FirstSeen string `json:"first_seen,omitempty"`
-	LastSeen  string `json:"last_seen,omitempty"`
+	Domain      string `json:"domain"`
+	ClientIP    string `json:"client_ip,omitempty"`
+	OrigIP      string `json:"orig_ip,omitempty"`
+	BoundIP     string `json:"bound_ip,omitempty"`
+	RouteMode   string `json:"route_mode,omitempty"`   // "direct" | "proxy"
+	RouteReason string `json:"route_reason,omitempty"` // 研判依据，如 "直连可达 · CF-Ray" / "SNI受阻 · 走代理"
+	FirstSeen   string `json:"first_seen,omitempty"`
+	LastSeen    string `json:"last_seen,omitempty"`
 }
 
 type DNSHostsOptState struct {
@@ -697,6 +702,10 @@ func syncOptimizedHostsToMosDNS(st DNSHostsOptState) error {
 				if dom == "" || !isSafeHostsDomain(dom) || excl[dom] || proxyForced[dom] || manualSeen[dom] {
 					continue
 				}
+				// 物理直连 TLS/SNI 探活判定为 proxy（SNI 受阻或非 CF 边缘）的域名绝不写入 hosts.txt，防 Fake-IP/代理断网
+				if strings.EqualFold(strings.TrimSpace(cd.RouteMode), "proxy") {
+					continue
+				}
 				fmt.Fprintf(&block, "%s %s\n", dom, joinedIPs)
 				activeCount++
 			}
@@ -832,7 +841,7 @@ func replaceManagedTextBlock(raw, beginMarker, endMarker string, lines []string)
 	return sb.String()
 }
 
-func applyCFDirectProxyCustomEntries(existing []string, activeDomains, managedDomains map[string]bool) ([]string, bool) {
+func applyCFDirectProxyCustomEntries(existing []string, activeManualDirect, legacyCFManaged map[string]bool) ([]string, bool) {
 	var out []string
 	seen := map[string]bool{}
 	changed := false
@@ -843,21 +852,27 @@ func applyCFDirectProxyCustomEntries(existing []string, activeDomains, managedDo
 		}
 		lower := strings.ToLower(item)
 		dom := strings.TrimPrefix(lower, "exact:")
-		if !strings.HasPrefix(dom, "+.") && !strings.HasPrefix(dom, ".") && managedDomains[dom] && !activeDomains[dom] {
+		domBare := strings.TrimPrefix(strings.TrimPrefix(dom, "+."), ".")
+		// 清理旧版自动写入 custom-direct.yaml 的 CF 域名残留（现在统一分层写入 cf-auto-direct.yaml）
+		if legacyCFManaged[domBare] && !activeManualDirect[domBare] {
 			changed = true
 			continue
 		}
-		if !seen[lower] && !seen[dom] {
+		// 同时修正历史遗留的 exact: 前缀为 Mihomo 原生裸域名精确匹配
+		if strings.HasPrefix(lower, "exact:") {
+			item = dom
+			lower = dom
+			changed = true
+		}
+		if !seen[lower] {
 			seen[lower] = true
-			seen[dom] = true
 			out = append(out, item)
 		}
 	}
 	var toAdd []string
-	for dom := range activeDomains {
-		entry := "exact:" + dom
-		if !seen[entry] {
-			toAdd = append(toAdd, entry)
+	for dom := range activeManualDirect {
+		if !seen[dom] && !seen["+."+dom] {
+			toAdd = append(toAdd, dom)
 		}
 	}
 	sort.Strings(toAdd)
@@ -868,27 +883,47 @@ func applyCFDirectProxyCustomEntries(existing []string, activeDomains, managedDo
 	return out, changed
 }
 
-func syncCFDirectToProxyCustom(activeDomains, managedDomains map[string]bool) error {
+func syncCFDirectToProxyCustom(activeCFAutoDirect, activeManualDirect, legacyCFManaged map[string]bool) error {
 	if customDir == nil || strings.TrimSpace(*customDir) == "" {
 		return nil
 	}
 	mihomoTxnMu.Lock()
 	defer mihomoTxnMu.Unlock()
+	if err := os.MkdirAll(*customDir, 0o755); err != nil {
+		return err
+	}
+
+	// 1. 写入分层隔离的 cf-auto-direct.yaml（在 Mihomo/sing-box 中排在 AI/TG/GFW 规则之后）
+	cfAutoFile := filepath.Join(*customDir, "cf-auto-direct.yaml")
+	var cfList []string
+	for dom := range activeCFAutoDirect {
+		cfList = append(cfList, dom)
+	}
+	sort.Strings(cfList)
+	cfNext := formatPayloadYAML(cfList)
+	cfPrevB, _ := os.ReadFile(cfAutoFile)
+	cfChanged := string(cfPrevB) != cfNext
+	if cfChanged {
+		if err := atomicWriteFile(cfAutoFile, []byte(cfNext), 0o600); err != nil {
+			return err
+		}
+	}
+
+	// 2. 清理 custom-direct.yaml 中旧版残留的自动 CF 域名，并同步手动勾选了 BypassProxy 的 Hosts 条目
 	targetFile := filepath.Join(*customDir, "custom-direct.yaml")
 	existingB, readErr := os.ReadFile(targetFile)
 	if readErr != nil && !os.IsNotExist(readErr) {
 		return readErr
 	}
 	existing := parsePayloadYAML(string(existingB))
-	merged, changed := applyCFDirectProxyCustomEntries(existing, activeDomains, managedDomains)
-	if !changed {
+	merged, customChanged := applyCFDirectProxyCustomEntries(existing, activeManualDirect, legacyCFManaged)
+	if customChanged {
+		if err := atomicWriteFile(targetFile, []byte(formatPayloadYAML(merged)), 0o600); err != nil {
+			return err
+		}
+	}
+	if !cfChanged && !customChanged {
 		return nil
-	}
-	if err := os.MkdirAll(*customDir, 0o755); err != nil {
-		return err
-	}
-	if err := atomicWriteFile(targetFile, []byte(formatPayloadYAML(merged)), 0o600); err != nil {
-		return err
 	}
 	if getBackendInfo().Active == "sing-box" {
 		cfgBytes, _, err := compileSingBoxConfig()
@@ -917,29 +952,37 @@ func syncCFDirectToProxyCustom(activeDomains, managedDomains map[string]bool) er
 func syncCFDirectDomainsFile(st DNSHostsOptState) (bool, error) {
 	directFile := filepath.Join(mosdnsRulesDir, "direct_domains.txt")
 	rawBytes, _ := os.ReadFile(directFile)
-	var lines []string
-	activeDomains := map[string]bool{}
-	managedDomains := map[string]bool{}
+	activeCFAutoDirect := map[string]bool{}
+	activeManualDirect := map[string]bool{}
+	legacyCFManaged := map[string]bool{}
 	excl := buildLowerSet(st.CFExcluded)
 	for _, ex := range st.CFExcluded {
 		d := strings.ToLower(strings.TrimSpace(ex))
 		if d != "" {
-			managedDomains[d] = true
+			legacyCFManaged[d] = true
 		}
 	}
 	proxyForced := loadMosDNSRuleDomainSet(filepath.Join(mosdnsRulesDir, "proxy_domains.txt"))
+	for _, h := range st.Hosts {
+		dom := strings.ToLower(strings.TrimSpace(h.Domain))
+		if h.Enabled && h.BypassProxy && dom != "" && isSafeHostsDomain(dom) && !proxyForced[dom] {
+			activeManualDirect[dom] = true
+		}
+	}
 	for _, cd := range st.CFDiscovered {
 		dom := strings.ToLower(strings.TrimSpace(cd.Domain))
 		if dom == "" || !isSafeHostsDomain(dom) {
 			continue
 		}
-		managedDomains[dom] = true
-		if st.CFAutoBind && st.CFBypassProxy && len(st.CFRanked) > 0 && !excl[dom] && !proxyForced[dom] {
-			lines = append(lines, "full:"+dom)
-			activeDomains[dom] = true
+		legacyCFManaged[dom] = true
+		// 仅允许通过直连 TLS/SNI 探活（RouteMode != "proxy"）且未排除的 CF 域名进入分层 cf-auto-direct
+		if st.CFAutoBind && st.CFBypassProxy && len(st.CFRanked) > 0 && !excl[dom] && !proxyForced[dom] && !strings.EqualFold(strings.TrimSpace(cd.RouteMode), "proxy") {
+			activeCFAutoDirect[dom] = true
 		}
 	}
-	next := replaceManagedTextBlock(string(rawBytes), mosdnsCFDirectBegin, mosdnsCFDirectEnd, lines)
+	// 清空旧版写入 direct_domains.txt 的自动 CF 托管块（hosts.txt 已在 MosDNS 顶部返回优选 IP，
+	// 不再把海外 CF 域名塞进 direct_domains.txt 查国内 DNS，彻底避免污染与绕过 AI/GFW 规则）
+	next := replaceManagedTextBlock(string(rawBytes), mosdnsCFDirectBegin, mosdnsCFDirectEnd, nil)
 	mosdnsChanged := next != string(rawBytes)
 	if mosdnsChanged {
 		if err := os.MkdirAll(filepath.Dir(directFile), 0o755); err != nil {
@@ -949,7 +992,7 @@ func syncCFDirectDomainsFile(st DNSHostsOptState) (bool, error) {
 			return false, err
 		}
 	}
-	if err := syncCFDirectToProxyCustom(activeDomains, managedDomains); err != nil {
+	if err := syncCFDirectToProxyCustom(activeCFAutoDirect, activeManualDirect, legacyCFManaged); err != nil {
 		return mosdnsChanged, err
 	}
 	return mosdnsChanged, nil
@@ -1019,24 +1062,104 @@ func collectRecentActiveHosts() []activeHostHit {
 	return out
 }
 
-func lookupRealIPv4Direct(ctx context.Context, domain string) net.IP {
-	physIface := detectPhysicalIface()
-	r := &net.Resolver{
-		PreferGo: true,
-		Dial: func(dctx context.Context, network, address string) (net.Conn, error) {
-			return newPhysicalDirectDialer(2*time.Second, physIface, "udp4").DialContext(dctx, "udp4", "223.5.5.5:53")
-		},
-	}
-	ips, err := r.LookupIP(ctx, "ip4", domain)
-	if err != nil {
+// lookupRealIPv4Trusted 通过本机代理 DoH（优先 cloudflare-dns / dns.google）获取无 GFW 污染的真实 A 记录；
+// 严禁向国内明文 53 查询，彻底杜绝 api.telegram.org 等被墙域名因污染 IP 落入 CF 段而被误判。
+func lookupRealIPv4Trusted(ctx context.Context, domain string) net.IP {
+	queryDoH := func(endpoint string, useProxy bool) net.IP {
+		tr := &http.Transport{
+			DisableKeepAlives: true,
+		}
+		if useProxy {
+			if pURL, err := url.Parse("http://127.0.0.1:7890"); err == nil {
+				tr.Proxy = http.ProxyURL(pURL)
+			}
+		} else {
+			physIface := detectPhysicalIface()
+			tr.DialContext = newPhysicalDirectDialer(2200*time.Millisecond, physIface, "tcp").DialContext
+		}
+		client := &http.Client{Transport: tr, Timeout: 2500 * time.Millisecond}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?name="+url.QueryEscape(domain)+"&type=A", nil)
+		if err != nil {
+			return nil
+		}
+		req.Header.Set("Accept", "application/dns-json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return nil
+		}
+		var parsed struct {
+			Answer []struct {
+				Type int    `json:"type"`
+				Data string `json:"data"`
+			} `json:"Answer"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 32*1024)).Decode(&parsed) != nil {
+			return nil
+		}
+		for _, ans := range parsed.Answer {
+			if ans.Type == 1 {
+				if ip := net.ParseIP(strings.TrimSpace(ans.Data)); ip != nil {
+					if v4 := ip.To4(); v4 != nil && !isFakeIPAddr(v4.String()) {
+						return v4
+					}
+				}
+			}
+		}
 		return nil
 	}
-	for _, ip := range ips {
-		if v4 := ip.To4(); v4 != nil && !isFakeIPAddr(v4.String()) {
-			return v4
-		}
+	if ip := queryDoH("https://cloudflare-dns.com/dns-query", true); ip != nil {
+		return ip
 	}
-	return nil
+	if ip := queryDoH("https://dns.google/resolve", true); ip != nil {
+		return ip
+	}
+	// 无代理时降级直连加密 DoH 1.1.1.1（绝不走明文 UDP 223.5.5.5:53）
+	return queryDoH("https://1.1.1.1/dns-query", false)
+}
+
+// probeCFDirectReachable 强制从物理网卡直连（不走代理）向 CF 优选边缘 IP 发起带真实 SNI 的 TLS 握手与 HEAD 探测，
+// 验证该域名在国内直连下是否真实无 SNI 阻断且具备 Cloudflare 边缘特征（cf-ray / server: cloudflare）。
+func probeCFDirectReachable(ctx context.Context, domain, cfIP string) (string, string) {
+	targetIP := strings.TrimSpace(cfIP)
+	if targetIP == "" {
+		return "proxy", "缺少CF优选IP · 走代理"
+	}
+	physIface := detectPhysicalIface()
+	dialer := newPhysicalDirectDialer(2200*time.Millisecond, physIface, "tcp")
+	rawConn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(targetIP, "443"))
+	if err != nil {
+		return "proxy", "直连超时/受阻 · 走代理"
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(2500 * time.Millisecond))
+
+	tlsConn := tls.Client(rawConn, &tls.Config{
+		ServerName:         domain,
+		InsecureSkipVerify: false,
+		MinVersion:         tls.VersionTLS12,
+	})
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		return "proxy", "SNI受阻/证书不符 · 走代理"
+	}
+	reqStr := fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: mam-cf-probe/1.0\r\nConnection: close\r\n\r\n", domain)
+	if _, err := tlsConn.Write([]byte(reqStr)); err != nil {
+		return "proxy", "SNI重置 · 走代理"
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(tlsConn, 8192)), nil)
+	if err != nil {
+		return "proxy", "直连响应异常 · 走代理"
+	}
+	defer resp.Body.Close()
+	cfRay := strings.TrimSpace(resp.Header.Get("CF-Ray"))
+	srv := strings.ToLower(strings.TrimSpace(resp.Header.Get("Server")))
+	if cfRay != "" || strings.Contains(srv, "cloudflare") {
+		return "direct", "直连可达 · CF-Ray"
+	}
+	return "proxy", "非CF边缘 · 走代理"
 }
 
 func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
@@ -1047,11 +1170,101 @@ func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 	for i, cd := range st.CFDiscovered {
 		existing[strings.ToLower(strings.TrimSpace(cd.Domain))] = i
 	}
-	bestCF := strings.Join(selectBestCFBindingIPs(st.CFRanked, st.CFFamily), " / ")
+	bestIPs := selectBestCFBindingIPs(st.CFRanked, st.CFFamily)
+	bestCF := strings.Join(bestIPs, " / ")
+	probeEdgeIP := ""
+	for _, ipStr := range bestIPs {
+		if p := net.ParseIP(ipStr); p != nil && p.To4() != nil {
+			probeEdgeIP = p.String()
+			break
+		}
+	}
+	if probeEdgeIP == "" && len(bestIPs) > 0 {
+		probeEdgeIP = bestIPs[0]
+	}
 	now := time.Now().Format("2006-01-02 15:04:05")
 	added := 0
 
-	// Probe up to 30 new candidates concurrently (bounded semaphore = 6)
+	// 1. 复检历史遗留且未做过 TLS/SNI 探活的记录（自动清除历史被 GFW 污染误抓的非 CF 域名）
+	var toRecheck []int
+	for i, cd := range st.CFDiscovered {
+		if strings.TrimSpace(cd.RouteMode) == "" {
+			toRecheck = append(toRecheck, i)
+			if len(toRecheck) >= 24 {
+				break
+			}
+		}
+	}
+	if len(toRecheck) > 0 {
+		type recheckRes struct {
+			idx       int
+			isCF      bool
+			origIP    string
+			routeMode string
+			reason    string
+		}
+		var rmu sync.Mutex
+		var rres []recheckRes
+		rsem := make(chan struct{}, 6)
+		var rwg sync.WaitGroup
+		for _, idx := range toRecheck {
+			dom := strings.ToLower(strings.TrimSpace(st.CFDiscovered[idx].Domain))
+			if dom == "" {
+				continue
+			}
+			rwg.Add(1)
+			go func(i int, d string) {
+				defer rwg.Done()
+				rsem <- struct{}{}
+				defer func() { <-rsem }()
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				ip := lookupRealIPv4Trusted(ctx, d)
+				if ip == nil || !isCloudflareIP(ip) {
+					rmu.Lock()
+					rres = append(rres, recheckRes{idx: i, isCF: false})
+					rmu.Unlock()
+					return
+				}
+				edge := probeEdgeIP
+				if edge == "" {
+					edge = ip.String()
+				}
+				mode, reason := probeCFDirectReachable(ctx, d, edge)
+				rmu.Lock()
+				rres = append(rres, recheckRes{idx: i, isCF: true, origIP: ip.String(), routeMode: mode, reason: reason})
+				rmu.Unlock()
+			}(idx, dom)
+		}
+		rwg.Wait()
+		dropSet := map[int]bool{}
+		for _, r := range rres {
+			if !r.isCF {
+				dropSet[r.idx] = true
+				added++ // 触发持久化与规则清理
+			} else {
+				st.CFDiscovered[r.idx].OrigIP = r.origIP
+				st.CFDiscovered[r.idx].RouteMode = r.routeMode
+				st.CFDiscovered[r.idx].RouteReason = r.reason
+				added++
+			}
+		}
+		if len(dropSet) > 0 {
+			var cleaned []CFDiscoveredDomain
+			for i, cd := range st.CFDiscovered {
+				if !dropSet[i] {
+					cleaned = append(cleaned, cd)
+				}
+			}
+			st.CFDiscovered = cleaned
+			existing = map[string]int{}
+			for i, cd := range st.CFDiscovered {
+				existing[strings.ToLower(strings.TrimSpace(cd.Domain))] = i
+			}
+		}
+	}
+
+	// 2. 扫描新活跃连接域名（走境外可信 DoH + 物理直连 TLS/SNI 探活）
 	var toProbe []activeHostHit
 	for _, item := range candidates {
 		h := item.Domain
@@ -1074,9 +1287,11 @@ func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 		}
 	}
 	type hit struct {
-		dom      string
-		clientIP string
-		ip       string
+		dom       string
+		clientIP  string
+		ip        string
+		routeMode string
+		reason    string
 	}
 	var mu sync.Mutex
 	var hits []hit
@@ -1088,11 +1303,16 @@ func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			ctx, cancel := context.WithTimeout(context.Background(), 2200*time.Millisecond)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if ip := lookupRealIPv4Direct(ctx, c.Domain); ip != nil && isCloudflareIP(ip) {
+			if ip := lookupRealIPv4Trusted(ctx, c.Domain); ip != nil && isCloudflareIP(ip) {
+				edge := probeEdgeIP
+				if edge == "" {
+					edge = ip.String()
+				}
+				mode, reason := probeCFDirectReachable(ctx, c.Domain, edge)
 				mu.Lock()
-				hits = append(hits, hit{dom: c.Domain, clientIP: c.ClientIP, ip: ip.String()})
+				hits = append(hits, hit{dom: c.Domain, clientIP: c.ClientIP, ip: ip.String(), routeMode: mode, reason: reason})
 				mu.Unlock()
 			}
 		}(cand)
@@ -1101,12 +1321,14 @@ func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 
 	for _, h := range hits {
 		st.CFDiscovered = append(st.CFDiscovered, CFDiscoveredDomain{
-			Domain:    h.dom,
-			ClientIP:  h.clientIP,
-			OrigIP:    h.ip,
-			BoundIP:   bestCF,
-			FirstSeen: now,
-			LastSeen:  now,
+			Domain:      h.dom,
+			ClientIP:    h.clientIP,
+			OrigIP:      h.ip,
+			BoundIP:     bestCF,
+			RouteMode:   h.routeMode,
+			RouteReason: h.reason,
+			FirstSeen:   now,
+			LastSeen:    now,
 		})
 		added++
 	}

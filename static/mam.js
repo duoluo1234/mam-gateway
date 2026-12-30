@@ -9363,7 +9363,7 @@
           '</div>' +
           '<div class="wis-card">' +
             '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
-              '<div><div class="wis-card-t">🤖 CF CDN 网站自动识别与优选绑定</div><div class="wis-muted" style="font-size:12px">每 ' + (Number(st.cf_scan_interval_sec) || 300) + ' 秒自动扫描活跃访问域名，命中 Cloudflare 官方网段即绑定最优边缘 IP 写入 MosDNS 托管区；可选绕过代理直连（默认关闭，自动避开强制代理名单）</div></div>' +
+              '<div><div class="wis-card-t">🤖 CF CDN 网站自动识别与优选绑定</div><div class="wis-muted" style="font-size:12px">每 ' + (Number(st.cf_scan_interval_sec) || 300) + ' 秒经境外可信 DoH 识别真 CF 站点（防 GFW 污染误判），再通过物理直连 TLS/SNI 探活判定可达性；分层直连自动排在 AI / Telegram / GFW 代理规则之后，绝不误伤被墙或锁区站点</div></div>' +
               '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
                 '<span class="wis-muted" style="font-size:12px">扫描间隔</span>' +
                 '<input id="cfopt-scan-sec" type="number" min="10" max="86400" class="wis-inp wis-mono" value="' + (Number(st.cf_scan_interval_sec) || 300) + '" title="自动扫描间隔（10~86400 秒）" style="width:74px;flex:0 0 74px;height:30px;max-height:30px;padding:0 8px;text-align:center;box-sizing:border-box">' +
@@ -9374,7 +9374,7 @@
             '</div>' +
             '<div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,.16);background:rgba(15,23,42,.35);margin-bottom:10px">' +
               '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;font-weight:600"><input type="checkbox" id="cfopt-autobind" ' + (st.cf_auto_bind ? 'checked' : '') + '> 启用自动识别并绑定优选 IP</label>' +
-              '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;font-weight:600"><input type="checkbox" id="cfopt-bypass" ' + (st.cf_bypass_proxy ? 'checked' : '') + '> 绕过代理直连出站（写入直连托管块）</label>' +
+              '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;font-weight:600"><input type="checkbox" id="cfopt-bypass" ' + (st.cf_bypass_proxy ? 'checked' : '') + '> 绕过代理直连出站（写入分层 cf-auto-direct，排在 AI/TG/GFW 规则之后）</label>' +
               '<span class="wis-muted" style="font-size:11.5px">' + (st.cf_scan_last_at ? ('上次扫描：' + esc(st.cf_scan_last_at) + ' · ') : '') + '已识别 ' + cfDisc.length + ' 个' + (cfExcl.length ? (' · 已排除 ' + cfExcl.length + ' 个') : '') + '</span>' +
             '</div>' +
             '<div class="wis-muted" style="font-size:11.5px;margin-bottom:10px">提示：若某 CF 站点因 SNI 阻断无法直连，点击右侧「排除 / 走代理」即可永久移出优选与直连，不干扰手动规则。</div>' +
@@ -9425,11 +9425,12 @@
               '<input id="ho-dom" class="wis-inp wis-mono" placeholder="目标域名 (如 blog.example.com)" style="width:200px;height:32px;box-sizing:border-box">' +
               '<input id="ho-ips" class="wis-inp wis-mono" placeholder="多个候选 IP 用逗号分隔（勾选混入 CF 优选时可留空）" style="flex:1;min-width:220px;height:32px;box-sizing:border-box">' +
               '<input id="ho-port" type="number" class="wis-inp wis-mono" value="443" placeholder="端口" style="width:76px;height:32px;box-sizing:border-box">' +
-              '<label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer" title="将顶部 CF Top 1 优选边缘 IP 一并加入候选池参与测速，优先级高于上方自动识别"><input type="checkbox" id="ho-cf"> ⚡ 混入 CF 优选 IP 一起比速</label>' +
+              '<label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer" title="将顶部 CF Top 1 优选边缘 IP 一并加入候选池参与测速，优先级高于上方自动识别"><input type="checkbox" id="ho-cf"> ⚡ 混入 CF 优选 IP</label>' +
+              '<label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer" title="勾选后自动同步到代理内核 custom-direct 直连规则，避免仅改 DNS 却仍被代理规则拖走"><input type="checkbox" id="ho-bypass" checked> 直连出站</label>' +
               '<button type="button" class="wis-btn sm" id="ho-add-btn" style="height:32px">+ 添加规则</button>' +
             '</div>' +
             '<div style="overflow-x:auto"><table class="wis-tbl" style="width:100%">' +
-              '<thead><tr><th>状态</th><th>域名</th><th>候选源 / CF 优选</th><th>当前胜出最优 IP</th><th>实测延迟</th><th style="text-align:right">操作</th></tr></thead>' +
+              '<thead><tr><th>状态</th><th>域名</th><th>候选源 / CF 优选</th><th>当前胜出最优 IP</th><th>实测延迟</th><th>直连出站</th><th style="text-align:right">操作</th></tr></thead>' +
               '<tbody>' + (hosts.length ? hosts.map(function (h, hi) {
                 var srcDesc = (h.use_cf_opt ? ['⚡ CF优选'] : []).concat(h.candidates || []).join(', ');
                 return '<tr>' +
@@ -9438,9 +9439,10 @@
                   '<td class="wis-mono" style="font-size:11.5px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(srcDesc) + '">' + esc(srcDesc || '-') + '</td>' +
                   '<td class="wis-mono" style="color:#34d399;font-weight:700">' + esc(h.best_ip || '待测速') + '</td>' +
                   '<td class="wis-mono">' + (h.best_ms ? (h.best_ms + ' ms') : '--') + '</td>' +
+                  '<td><input type="checkbox" data-ho-bypass="' + hi + '" ' + (h.bypass_proxy ? 'checked' : '') + ' title="同步写入 custom-direct 直连"></td>' +
                   '<td style="text-align:right"><button type="button" class="wis-btn sm" data-ho-del="' + hi + '" style="color:#f87171">删除</button></td>' +
                 '</tr>';
-              }).join('') : '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:18px">暂无 Hosts 测速优选条目</td></tr>') + '</tbody>' +
+              }).join('') : '<tr><td colspan="7" class="wis-muted" style="text-align:center;padding:18px">暂无 Hosts 测速优选条目</td></tr>') + '</tbody>' +
             '</table></div>' +
           '</div>' +
         '</div>';
@@ -9458,6 +9460,8 @@
         hosts.forEach(function (h, idx) {
           var cb = root.querySelector('[data-ho-en="' + idx + '"]');
           if (cb) h.enabled = cb.checked;
+          var bp = root.querySelector('[data-ho-bypass="' + idx + '"]');
+          if (bp) h.bypass_proxy = bp.checked;
         });
         st.hosts = hosts;
         try {
@@ -9523,18 +9527,23 @@
             var clientCell = cip
               ? ('<span class="wis-mono" style="font-size:11.5px">' + esc(cip) + '</span>' + (cname ? (' <span class="wis-muted" style="font-size:11px">(' + esc(cname) + ')</span>') : ''))
               : '<span class="wis-muted">-</span>';
+            var rMode = String(cd.route_mode || '').toLowerCase();
+            var rReason = String(cd.route_reason || '').trim();
+            var isProxyBlocked = (rMode === 'proxy');
             var stBadge = isEx
               ? '<span class="wis-pill">已排除 (走代理)</span>'
-              : (!st.cf_auto_bind
-                ? '<span class="wis-pill">未启用绑定</span>'
-                : (st.cf_bypass_proxy
-                  ? '<span class="wis-pill ok">直连优选</span>'
-                  : '<span class="wis-pill warn">仅绑定 Hosts</span>'));
+              : (isProxyBlocked
+                ? '<span class="wis-pill warn" title="' + esc(rReason || '直连 TLS/SNI 探活未通过，已自动交由代理') + '">' + esc(rReason || 'SNI受阻 · 走代理') + '</span>'
+                : (!st.cf_auto_bind
+                  ? '<span class="wis-pill">未启用绑定</span>'
+                  : (st.cf_bypass_proxy
+                    ? '<span class="wis-pill ok" title="' + esc(rReason || '直连可达 · 排在 AI/TG/GFW 规则之后') + '">直连优选</span>'
+                    : '<span class="wis-pill pri" title="' + esc(rReason || '已绑定优选 IP，路由按分流规则决定') + '">仅绑定 Hosts</span>')));
             return '<tr>' +
               '<td class="wis-mono"><b>' + esc(cd.domain) + '</b></td>' +
               '<td>' + clientCell + '</td>' +
               '<td class="wis-mono wis-muted" style="font-size:11.5px">' + esc(cd.orig_ip || '-') + '</td>' +
-              '<td class="wis-mono" style="color:#34d399;font-weight:700">' + esc(isEx ? '-' : (cd.bound_ip || bestCFIP || '待先跑优选')) + '</td>' +
+              '<td class="wis-mono" style="color:#34d399;font-weight:700">' + esc((isEx || isProxyBlocked) ? '-' : (cd.bound_ip || bestCFIP || '待先跑优选')) + '</td>' +
               '<td>' + stBadge + '</td>' +
               '<td class="wis-mono wis-muted" style="font-size:11.5px">' + esc(cd.last_seen || '-') + '</td>' +
               '<td style="text-align:right">' + (isEx
@@ -9627,9 +9636,10 @@
         var ips = document.getElementById('ho-ips').value.split(/[\s,]+/).map(function (s) { return s.trim(); }).filter(Boolean);
         var port = Number(document.getElementById('ho-port').value) || 443;
         var useCF = document.getElementById('ho-cf').checked;
+        var bypassProxy = document.getElementById('ho-bypass').checked;
         if (!dom) { toast('请输入目标域名', true); return; }
         if (!ips.length && !useCF) { toast('请填写候选 IP 或勾选「采用 CF 最优 IP」', true); return; }
-        hosts.push({ id: 'ho-' + Date.now(), domain: dom, candidates: ips, use_cf_opt: useCF, probe_port: port, enabled: true });
+        hosts.push({ id: 'ho-' + Date.now(), domain: dom, candidates: ips, use_cf_opt: useCF, bypass_proxy: bypassProxy, probe_port: port, enabled: true });
         try { await saveState(); toast('已添加并自动完成测速写入 MosDNS'); loadDNSHostsOptPage(); } catch (e) { toast(e.message, true); }
       };
       root.querySelectorAll('[data-ho-del]').forEach(function (b) {

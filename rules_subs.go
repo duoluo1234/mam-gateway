@@ -295,8 +295,19 @@ func buildRulesSectionYAMLWithPinned(st RulesState, pinnedTargets map[string]str
 	rp.WriteString("    type: file\n")
 	rp.WriteString("    behavior: domain\n")
 	rp.WriteString("    path: ./rules/custom-proxy.yaml\n")
+	rp.WriteString("  cf-auto-direct:\n")
+	rp.WriteString("    type: file\n")
+	rp.WriteString("    behavior: domain\n")
+	rp.WriteString("    path: ./rules/cf-auto-direct.yaml\n")
+	if customDir != nil && strings.TrimSpace(*customDir) != "" {
+		cfAutoPath := filepath.Join(*customDir, "cf-auto-direct.yaml")
+		if _, err := os.Stat(cfAutoPath); os.IsNotExist(err) {
+			_ = os.MkdirAll(*customDir, 0o755)
+			_ = atomicWriteFile(cfAutoPath, []byte("payload: []\n"), 0o600)
+		}
+	}
 
-	seenKeys := map[string]bool{"custom-direct": true, "custom-proxy": true}
+	seenKeys := map[string]bool{"custom-direct": true, "custom-proxy": true, "cf-auto-direct": true}
 	for _, it := range st.Items {
 		if !it.Enabled || !isRemoteRuleKind(it.Kind) {
 			continue
@@ -325,9 +336,32 @@ func buildRulesSectionYAMLWithPinned(st RulesState, pinnedTargets map[string]str
 	rl.WriteString("  - IP-CIDR,119.29.29.29/32,DIRECT,no-resolve\n")
 	rl.WriteString("  - RULE-SET,custom-direct,DIRECT\n")
 	rl.WriteString("  - RULE-SET,custom-proxy,🚀 默认代理\n")
+	// 分层注入 cf-auto-direct：必须排在 AI / TG / 流媒体 / GFW 等明确代理规则组之后，
+	// 但在 mrs-cloudflare / mrs-non-cn / IP 兜底规则之前，避免把被墙或锁区 CF 站强拉直连。
+	cfAutoInserted := false
+	insertCFAuto := func() {
+		if !cfAutoInserted {
+			rl.WriteString("  - RULE-SET,cf-auto-direct,DIRECT\n")
+			cfAutoInserted = true
+		}
+	}
+	hasGFWRule := false
+	for _, it := range st.Items {
+		if it.Enabled && sanitizeKey(it.Key) == "mrs-gfw" {
+			hasGFWRule = true
+			break
+		}
+	}
 	for _, it := range st.Items {
 		if !it.Enabled || strings.TrimSpace(it.Target) == "" {
 			continue
+		}
+		key := sanitizeKey(it.Key)
+		if !cfAutoInserted {
+			if (!hasGFWRule && (key == "mrs-cloudflare" || key == "mrs-non-cn")) ||
+				it.Kind == "mrs_ipcidr" || it.Kind == "yaml_ipcidr" {
+				insertCFAuto()
+			}
 		}
 		tgt := it.Target
 		if mapped, ok := pinnedTargets[tgt]; ok {
@@ -335,12 +369,10 @@ func buildRulesSectionYAMLWithPinned(st RulesState, pinnedTargets map[string]str
 		}
 		switch it.Kind {
 		case "mrs_domain", "yaml_domain", "yaml_classical":
-			key := sanitizeKey(it.Key)
 			if key != "" && seenKeys[key] {
 				rl.WriteString(fmt.Sprintf("  - %q\n", fmt.Sprintf("RULE-SET,%s,%s", key, tgt)))
 			}
 		case "mrs_ipcidr", "yaml_ipcidr":
-			key := sanitizeKey(it.Key)
 			if key != "" && seenKeys[key] {
 				rl.WriteString(fmt.Sprintf("  - %q\n", fmt.Sprintf("RULE-SET,%s,%s,no-resolve", key, tgt)))
 			}
@@ -355,7 +387,11 @@ func buildRulesSectionYAMLWithPinned(st RulesState, pinnedTargets map[string]str
 				}
 			}
 		}
+		if hasGFWRule && key == "mrs-gfw" {
+			insertCFAuto()
+		}
 	}
+	insertCFAuto()
 	rl.WriteString("  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\n")
 	rl.WriteString("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n")
 	rl.WriteString("  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve\n")

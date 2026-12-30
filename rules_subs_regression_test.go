@@ -358,3 +358,54 @@ rules:
 		t.Fatalf("unexpected group[1].Proxies: %+v", groups[1].Proxies)
 	}
 }
+
+func TestCFAutoDirectLayeredAfterGFWAndBeforeNonCN(t *testing.T) {
+	st := defaultRulesState()
+	out := buildRulesSectionYAML(st)
+	idxOpenAI := strings.Index(out, "RULE-SET,mrs-openai,")
+	idxTG := strings.Index(out, "RULE-SET,mrs-telegram,")
+	idxGFW := strings.Index(out, "RULE-SET,mrs-gfw,")
+	idxCFAuto := strings.Index(out, "RULE-SET,cf-auto-direct,DIRECT")
+	idxNonCN := strings.Index(out, "RULE-SET,mrs-non-cn,")
+	if idxCFAuto < 0 {
+		t.Fatalf("cf-auto-direct rule missing in generated YAML:\n%s", out)
+	}
+	if idxOpenAI >= 0 && idxCFAuto < idxOpenAI {
+		t.Fatalf("cf-auto-direct must be placed AFTER mrs-openai (cf=%d, openai=%d)", idxCFAuto, idxOpenAI)
+	}
+	if idxTG >= 0 && idxCFAuto < idxTG {
+		t.Fatalf("cf-auto-direct must be placed AFTER mrs-telegram (cf=%d, tg=%d)", idxCFAuto, idxTG)
+	}
+	if idxGFW >= 0 && idxCFAuto < idxGFW {
+		t.Fatalf("cf-auto-direct must be placed AFTER mrs-gfw (cf=%d, gfw=%d)", idxCFAuto, idxGFW)
+	}
+	if idxNonCN >= 0 && idxCFAuto > idxNonCN {
+		t.Fatalf("cf-auto-direct must be placed BEFORE mrs-non-cn (cf=%d, noncn=%d)", idxCFAuto, idxNonCN)
+	}
+}
+
+func TestApplyCFDirectProxyCustomEntriesCleansLegacyAndStripsExact(t *testing.T) {
+	existing := []string{
+		"+.user-manual.example",
+		"+.openai.com",
+		"api.telegram.org",
+		"exact:legacy-keep.example",
+	}
+	activeManual := map[string]bool{"my-emby.example": true}
+	legacyCF := map[string]bool{"openai.com": true, "api.telegram.org": true}
+
+	got, changed := applyCFDirectProxyCustomEntries(existing, activeManual, legacyCF)
+	if !changed {
+		t.Fatalf("expected changed=true")
+	}
+	joined := strings.Join(got, ",")
+	if strings.Contains(joined, "openai.com") || strings.Contains(joined, "api.telegram.org") {
+		t.Fatalf("legacy CF entries should be cleaned from custom-direct: %v", got)
+	}
+	if strings.Contains(joined, "exact:") {
+		t.Fatalf("exact: prefix should be stripped for Mihomo behavior:domain: %v", got)
+	}
+	if !strings.Contains(joined, "+.user-manual.example") || !strings.Contains(joined, "legacy-keep.example") || !strings.Contains(joined, "my-emby.example") {
+		t.Fatalf("manual entries missing: %v", got)
+	}
+}

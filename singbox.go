@@ -918,10 +918,43 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 		}
 	}
 
-	// 3. Managed rules from rules-state.json
+	// 3. Managed rules from rules-state.json (with cf-auto-direct layered after mrs-gfw and before non-cn/IP rules)
+	var cfAutoSuffixes, cfAutoExact []string
+	if cfB, err := os.ReadFile(filepath.Join(*customDir, "cf-auto-direct.yaml")); err == nil {
+		if doms := parsePayloadYAML(string(cfB)); len(doms) > 0 {
+			cfAutoSuffixes, cfAutoExact = splitCustomDomains(doms)
+		}
+	}
+	cfAutoInserted := false
+	insertSingBoxCFAuto := func() {
+		if cfAutoInserted {
+			return
+		}
+		cfAutoInserted = true
+		if len(cfAutoSuffixes) > 0 {
+			routeRules = append(routeRules, map[string]any{"domain_suffix": cfAutoSuffixes, "outbound": "DIRECT"})
+		}
+		if len(cfAutoExact) > 0 {
+			routeRules = append(routeRules, map[string]any{"domain": cfAutoExact, "outbound": "DIRECT"})
+		}
+	}
+	sbHasGFW := false
+	for _, it := range st.Items {
+		if it.Enabled && sanitizeKey(it.Key) == "mrs-gfw" {
+			sbHasGFW = true
+			break
+		}
+	}
 	for _, it := range st.Items {
 		if !it.Enabled || it.ID == "block-quic" {
 			continue
+		}
+		itKey := sanitizeKey(it.Key)
+		if !cfAutoInserted {
+			if (!sbHasGFW && (itKey == "mrs-cloudflare" || itKey == "mrs-non-cn")) ||
+				it.Kind == "mrs_ipcidr" || it.Kind == "yaml_ipcidr" {
+				insertSingBoxCFAuto()
+			}
 		}
 		target := it.Target
 		isReject := (target == "REJECT")
@@ -1059,7 +1092,11 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 			}
 			routeRules = append(routeRules, r)
 		}
+		if sbHasGFW && itKey == "mrs-gfw" {
+			insertSingBoxCFAuto()
+		}
 	}
+	insertSingBoxCFAuto()
 	rep.RulesetCount = len(ruleSets)
 
 	// Private IP always direct
