@@ -802,8 +802,8 @@
         var allBtns = document.querySelectorAll('[data-side-core]');
         var setDisabled = function (v) { allBtns.forEach(function (b) { b.disabled = v; }); };
         if (want === 'mihomo') {
-          if (!confirm('确认切换代理内核至 Mihomo？')) return;
           setDisabled(true);
+          toast('正在切换代理内核至 Mihomo…');
           try {
             var r1 = await api('/backend/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'mihomo' }) });
             toast((r1 && r1.msg) || '已切换至 Mihomo 内核');
@@ -816,15 +816,13 @@
         var wantFlavor = (want === 'ref1nd') ? 'ref1nd' : 'official';
         var wantLabel = (want === 'ref1nd') ? 'sing-box reF1nd 增强分支' : 'sing-box 官方稳定版';
         var needDownload = (curFlavor !== wantFlavor) || !window._sideSingReady;
-        var confirmMsg = needDownload
-          ? ('确认下载热替换为 ' + wantLabel + (curCore !== 'sing-box' ? ' 并切换运行' : '') + '？（自动校验 SHA-256，失败自动回滚）')
-          : ('确认切换代理内核至 ' + wantLabel + '？');
-        if (!confirm(confirmMsg)) return;
         setDisabled(true);
         try {
           if (needDownload) {
             toast('正在下载并校验 ' + wantLabel + '，请稍候…');
             await api('/singbox/upgrade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channel: want === 'ref1nd' ? 'ref1nd_stable' : 'stable' }) });
+          } else {
+            toast('正在切换代理内核至 ' + wantLabel + '…');
           }
           if (curCore !== 'sing-box') {
             var r2 = await api('/backend/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'sing-box' }) });
