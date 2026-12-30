@@ -633,29 +633,12 @@ func probeAndRankHostsEntries(st *DNSHostsOptState) {
 	wg.Wait()
 }
 
-func syncOptimizedHostsToMosDNS(st DNSHostsOptState) error {
-	hostsFile := filepath.Join(mosdnsRulesDir, "hosts.txt")
-	_ = os.MkdirAll(mosdnsRulesDir, 0o755)
-	rawBytes, _ := os.ReadFile(hostsFile)
-	content := string(rawBytes)
-
-	// Strip existing managed block
-	if bIdx := strings.Index(content, mosdnsHostsOptBegin); bIdx >= 0 {
-		if eIdx := strings.Index(content[bIdx:], mosdnsHostsOptEnd); eIdx >= 0 {
-			after := bIdx + eIdx + len(mosdnsHostsOptEnd)
-			if after < len(content) && content[after] == '\n' {
-				after++
-			}
-			content = content[:bIdx] + content[after:]
-		}
-	}
-	content = strings.TrimRight(content, "\r\n")
-
-	var block strings.Builder
-	activeCount := 0
-	block.WriteString(mosdnsHostsOptBegin + "\n")
+// collectEffectiveHostsOptMap 是 MosDNS / Mihomo / sing-box 三端共享的单一真源：
+// 统一产出当前所有生效的优选域名 → IP 列表（手动 Hosts 优先，其次为自动发现且未受阻的 CF 站点）。
+func collectEffectiveHostsOptMap(st DNSHostsOptState) map[string][]string {
+	out := map[string][]string{}
 	for _, h := range st.Hosts {
-		dom := strings.TrimSpace(h.Domain)
+		dom := strings.ToLower(strings.TrimSpace(h.Domain))
 		if !h.Enabled || dom == "" || !isSafeHostsDomain(dom) {
 			continue
 		}
@@ -677,44 +660,69 @@ func syncOptimizedHostsToMosDNS(st DNSHostsOptState) error {
 				ips = []string{p.String()}
 			}
 		}
-		if len(ips) == 0 {
-			continue
+		if len(ips) > 0 {
+			out[dom] = ips
 		}
-		// MosDNS v5 hosts format: domain ip1 ip2 ...
-		fmt.Fprintf(&block, "%s %s\n", dom, strings.Join(ips, " "))
-		activeCount++
 	}
-	// Also append auto-discovered CF CDN domains when cf_auto_bind is enabled (supports dual-stack + multi-IP redundancy)
 	if st.CFAutoBind && len(st.CFRanked) > 0 {
 		bestIPs := selectBestCFBindingIPs(st.CFRanked, st.CFFamily)
 		if len(bestIPs) > 0 {
-			joinedIPs := strings.Join(bestIPs, " ")
 			excl := buildLowerSet(st.CFExcluded)
 			proxyForced := loadMosDNSRuleDomainSet(filepath.Join(mosdnsRulesDir, "proxy_domains.txt"))
-			manualSeen := map[string]bool{}
-			for _, h := range st.Hosts {
-				if h.Enabled {
-					manualSeen[strings.ToLower(strings.TrimSpace(h.Domain))] = true
-				}
-			}
 			for _, cd := range st.CFDiscovered {
 				dom := strings.ToLower(strings.TrimSpace(cd.Domain))
-				if dom == "" || !isSafeHostsDomain(dom) || excl[dom] || proxyForced[dom] || manualSeen[dom] {
+				if dom == "" || !isSafeHostsDomain(dom) || excl[dom] || proxyForced[dom] {
 					continue
 				}
-				// 物理直连 TLS/SNI 探活判定为 proxy（SNI 受阻或非 CF 边缘）的域名绝不写入 hosts.txt，防 Fake-IP/代理断网
+				if _, exists := out[dom]; exists {
+					continue
+				}
+				// 物理直连 TLS/SNI 探活或主域联动判定为 proxy 的域名绝不写入 hosts，防 Fake-IP/代理断网
 				if strings.EqualFold(strings.TrimSpace(cd.RouteMode), "proxy") {
 					continue
 				}
-				fmt.Fprintf(&block, "%s %s\n", dom, joinedIPs)
-				activeCount++
+				out[dom] = append([]string{}, bestIPs...)
 			}
 		}
+	}
+	return out
+}
+
+func syncOptimizedHostsToMosDNS(st DNSHostsOptState) error {
+	hostsFile := filepath.Join(mosdnsRulesDir, "hosts.txt")
+	_ = os.MkdirAll(mosdnsRulesDir, 0o755)
+	rawBytes, _ := os.ReadFile(hostsFile)
+	content := string(rawBytes)
+
+	// Strip existing managed block
+	if bIdx := strings.Index(content, mosdnsHostsOptBegin); bIdx >= 0 {
+		if eIdx := strings.Index(content[bIdx:], mosdnsHostsOptEnd); eIdx >= 0 {
+			after := bIdx + eIdx + len(mosdnsHostsOptEnd)
+			if after < len(content) && content[after] == '\n' {
+				after++
+			}
+			content = content[:bIdx] + content[after:]
+		}
+	}
+	content = strings.TrimRight(content, "\r\n")
+
+	hostsMap := collectEffectiveHostsOptMap(st)
+	var doms []string
+	for d := range hostsMap {
+		doms = append(doms, d)
+	}
+	sort.Strings(doms)
+
+	var block strings.Builder
+	block.WriteString(mosdnsHostsOptBegin + "\n")
+	for _, dom := range doms {
+		// MosDNS v5 hosts format: domain ip1 ip2 ...
+		fmt.Fprintf(&block, "%s %s\n", dom, strings.Join(hostsMap[dom], " "))
 	}
 	block.WriteString(mosdnsHostsOptEnd + "\n")
 
 	next := content
-	if activeCount > 0 {
+	if len(doms) > 0 {
 		if next != "" {
 			next += "\n\n"
 		}
@@ -724,7 +732,7 @@ func syncOptimizedHostsToMosDNS(st DNSHostsOptState) error {
 	}
 
 	hostsChanged := next != string(rawBytes)
-	directChanged, directErr := syncCFDirectDomainsFile(st)
+	directChanged, directErr := syncCFDirectDomainsFile(st, hostsMap, hostsChanged)
 	if directErr != nil {
 		return directErr
 	}
@@ -934,7 +942,101 @@ func ensureCFAutoDirectInMihomoConfig() bool {
 	return changed
 }
 
-func syncCFDirectToProxyCustom(activeCFAutoDirect, activeManualDirect, legacyCFManaged map[string]bool) error {
+const (
+	mihomoHostsOptBegin = "# BEGIN MAM-HOSTS-OPT"
+	mihomoHostsOptEnd   = "# END MAM-HOSTS-OPT"
+)
+
+// syncHostsOptToMihomoConfig 将优选 Hosts 映射无损写入 /etc/mihomo/config.yaml 的 hosts: 托管块，
+// 并确保 dns.use-hosts: true，彻底避免 sniffer.override-destination: true 下直连重解绕开优选 IP。
+func syncHostsOptToMihomoConfig(hostsMap map[string][]string) bool {
+	if mihomoCfgPath == nil || strings.TrimSpace(*mihomoCfgPath) == "" {
+		return false
+	}
+	raw, err := os.ReadFile(*mihomoCfgPath)
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	orig := string(raw)
+	cfg := orig
+
+	// 1. 剥离已有托管块
+	if bIdx := strings.Index(cfg, mihomoHostsOptBegin); bIdx >= 0 {
+		if eIdx := strings.Index(cfg[bIdx:], mihomoHostsOptEnd); eIdx >= 0 {
+			after := bIdx + eIdx + len(mihomoHostsOptEnd)
+			if after < len(cfg) && cfg[after] == '\n' {
+				after++
+			}
+			cfg = cfg[:bIdx] + cfg[after:]
+		}
+	}
+
+	// 2. 生成新托管块（仅当存在生效的优选映射时插入）
+	var doms []string
+	for d := range hostsMap {
+		if len(hostsMap[d]) > 0 {
+			doms = append(doms, d)
+		}
+	}
+	sort.Strings(doms)
+	if len(doms) > 0 {
+		// 确保 dns: 段下开启 use-hosts: true
+		if !strings.Contains(cfg, "use-hosts:") {
+			cfg = strings.Replace(cfg, "\ndns:\n", "\ndns:\n  use-hosts: true\n", 1)
+		}
+		var blk strings.Builder
+		hasTopHosts := strings.Contains(cfg, "\nhosts:\n") || strings.HasPrefix(cfg, "hosts:\n")
+		if hasTopHosts {
+			blk.WriteString("  " + mihomoHostsOptBegin + "\n")
+			for _, d := range doms {
+				ips := hostsMap[d]
+				if len(ips) == 1 {
+					fmt.Fprintf(&blk, "  '%s': '%s'\n", d, ips[0])
+				} else {
+					quoted := make([]string, len(ips))
+					for i, ip := range ips {
+						quoted[i] = "'" + ip + "'"
+					}
+					fmt.Fprintf(&blk, "  '%s': [%s]\n", d, strings.Join(quoted, ", "))
+				}
+			}
+			blk.WriteString("  " + mihomoHostsOptEnd + "\n")
+			if strings.HasPrefix(cfg, "hosts:\n") {
+				cfg = "hosts:\n" + blk.String() + cfg[len("hosts:\n"):]
+			} else {
+				cfg = strings.Replace(cfg, "\nhosts:\n", "\nhosts:\n"+blk.String(), 1)
+			}
+		} else {
+			blk.WriteString(mihomoHostsOptBegin + "\nhosts:\n")
+			for _, d := range doms {
+				ips := hostsMap[d]
+				if len(ips) == 1 {
+					fmt.Fprintf(&blk, "  '%s': '%s'\n", d, ips[0])
+				} else {
+					quoted := make([]string, len(ips))
+					for i, ip := range ips {
+						quoted[i] = "'" + ip + "'"
+					}
+					fmt.Fprintf(&blk, "  '%s': [%s]\n", d, strings.Join(quoted, ", "))
+				}
+			}
+			blk.WriteString(mihomoHostsOptEnd + "\n")
+			if idx := strings.Index(cfg, "\ndns:\n"); idx >= 0 {
+				cfg = cfg[:idx+1] + blk.String() + cfg[idx+1:]
+			} else {
+				cfg = blk.String() + cfg
+			}
+		}
+	}
+
+	if cfg == orig {
+		return false
+	}
+	_ = atomicWriteFile(*mihomoCfgPath, []byte(cfg), 0o600)
+	return true
+}
+
+func syncCFDirectToProxyCustom(activeCFAutoDirect, activeManualDirect, legacyCFManaged map[string]bool, hostsMap map[string][]string, hostsChanged bool) error {
 	if customDir == nil || strings.TrimSpace(*customDir) == "" {
 		return nil
 	}
@@ -974,7 +1076,8 @@ func syncCFDirectToProxyCustom(activeCFAutoDirect, activeManualDirect, legacyCFM
 		}
 	}
 	mihomoCfgInjected := ensureCFAutoDirectInMihomoConfig()
-	if !cfChanged && !customChanged && !mihomoCfgInjected {
+	mihomoHostsChanged := syncHostsOptToMihomoConfig(hostsMap)
+	if !cfChanged && !customChanged && !mihomoCfgInjected && !mihomoHostsChanged && !hostsChanged {
 		return nil
 	}
 	if getBackendInfo().Active == "sing-box" {
@@ -1001,7 +1104,7 @@ func syncCFDirectToProxyCustom(activeCFAutoDirect, activeManualDirect, legacyCFM
 	return nil
 }
 
-func syncCFDirectDomainsFile(st DNSHostsOptState) (bool, error) {
+func syncCFDirectDomainsFile(st DNSHostsOptState, hostsMap map[string][]string, hostsChanged bool) (bool, error) {
 	directFile := filepath.Join(mosdnsRulesDir, "direct_domains.txt")
 	rawBytes, _ := os.ReadFile(directFile)
 	activeCFAutoDirect := map[string]bool{}
@@ -1044,7 +1147,7 @@ func syncCFDirectDomainsFile(st DNSHostsOptState) (bool, error) {
 			return false, err
 		}
 	}
-	if err := syncCFDirectToProxyCustom(activeCFAutoDirect, activeManualDirect, legacyCFManaged); err != nil {
+	if err := syncCFDirectToProxyCustom(activeCFAutoDirect, activeManualDirect, legacyCFManaged, hostsMap, hostsChanged); err != nil {
 		return mosdnsChanged, err
 	}
 	return mosdnsChanged, nil
@@ -1388,6 +1491,67 @@ func probeCFDirectReachable(ctx context.Context, domain string, cfIPs ...string)
 	return "proxy", lastReason
 }
 
+// applyCFParentDomainCohesion 同主域联动避险：
+// 若同一主域名下已有子域被实锤为硬封锁/锁区（DNS被污染 / 锁区跳转 / 地区受限），
+// 则自动把同主域下其他未手工覆盖的子域一并标为 proxy，防止主站走代理而 API/图床走直连导致掉登录或狂弹盾。
+func applyCFParentDomainCohesion(st *DNSHostsOptState) bool {
+	blockedRoots := map[string]bool{}
+	for _, cd := range st.CFDiscovered {
+		if strings.EqualFold(strings.TrimSpace(cd.RouteMode), "proxy") {
+			reason := strings.TrimSpace(cd.RouteReason)
+			if strings.Contains(reason, "DNS被污染") || strings.Contains(reason, "锁区跳转") || strings.Contains(reason, "地区受限") {
+				if root := cfRegistrableRoot(cd.Domain); root != "" {
+					blockedRoots[root] = true
+				}
+			}
+		}
+	}
+	if len(blockedRoots) == 0 {
+		return false
+	}
+	changed := false
+	for i := range st.CFDiscovered {
+		cd := &st.CFDiscovered[i]
+		if strings.EqualFold(strings.TrimSpace(cd.RouteMode), "proxy") {
+			continue
+		}
+		if strings.Contains(cd.RouteReason, "手工强制直连") || strings.Contains(cd.RouteReason, "手工恢复优选") {
+			continue
+		}
+		if root := cfRegistrableRoot(cd.Domain); root != "" && blockedRoots[root] {
+			cd.RouteMode = "proxy"
+			cd.RouteReason = "主域受限联动 · 走代理"
+			changed = true
+		}
+	}
+	return changed
+}
+
+// pruneStaleCFDiscovered 自动淘汰超过 30 天未访问的冷门自动发现记录，保持 hosts.txt 与 cf-auto-direct 精简。
+func pruneStaleCFDiscovered(st *DNSHostsOptState, now time.Time) bool {
+	if len(st.CFDiscovered) == 0 {
+		return false
+	}
+	cutoff := now.Add(-30 * 24 * time.Hour)
+	var kept []CFDiscoveredDomain
+	pruned := false
+	for _, cd := range st.CFDiscovered {
+		ts := strings.TrimSpace(cd.LastSeen)
+		if ts == "" {
+			ts = strings.TrimSpace(cd.FirstSeen)
+		}
+		if parsed, err := time.ParseInLocation("2006-01-02 15:04:05", ts, time.Local); err == nil && parsed.Before(cutoff) {
+			pruned = true
+			continue
+		}
+		kept = append(kept, cd)
+	}
+	if pruned {
+		st.CFDiscovered = kept
+	}
+	return pruned
+}
+
 func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 	candidates := collectRecentActiveHosts()
 	excl := buildLowerSet(st.CFExcluded)
@@ -1565,7 +1729,13 @@ func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 		})
 		added++
 	}
-	// Refresh bound IP for all discovered entries & cap at 200
+	// Refresh bound IP for all discovered entries, apply same-root cohesion, prune >30d stale entries & cap at 200
+	if applyCFParentDomainCohesion(st) {
+		added++
+	}
+	if pruneStaleCFDiscovered(st, time.Now()) {
+		added++
+	}
 	if bestCF != "" {
 		for i := range st.CFDiscovered {
 			st.CFDiscovered[i].BoundIP = bestCF
@@ -1688,13 +1858,28 @@ func startDNSHostsOptScheduler() {
 					if _, _, ok := probeTCPOrCFEdge(st.CFRanked[0].IP, 443, true, physIface); !ok {
 						time.Sleep(1500 * time.Millisecond)
 						if _, _, ok2 := probeTCPOrCFEdge(st.CFRanked[0].IP, 443, true, physIface); !ok2 {
-							ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR, st.CFRanked...)
-							if len(ranked) > 0 {
-								st.CFRanked = ranked
-								st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
-								syncCFDiscoveredBoundIP(&st)
-								probeAndRankHostsEntries(&st)
-								needSave = true
+							// 优先尝试 Top 2 / Top 3 热备秒切，避免 10 秒全网重测期间断流
+							promoted := false
+							for idx := 1; idx < len(st.CFRanked) && idx <= 2; idx++ {
+								if _, _, bakOK := probeTCPOrCFEdge(st.CFRanked[idx].IP, 443, true, physIface); bakOK {
+									st.CFRanked[0], st.CFRanked[idx] = st.CFRanked[idx], st.CFRanked[0]
+									st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
+									syncCFDiscoveredBoundIP(&st)
+									probeAndRankHostsEntries(&st)
+									needSave = true
+									promoted = true
+									break
+								}
+							}
+							if !promoted {
+								ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR, st.CFRanked...)
+								if len(ranked) > 0 {
+									st.CFRanked = ranked
+									st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
+									syncCFDiscoveredBoundIP(&st)
+									probeAndRankHostsEntries(&st)
+									needSave = true
+								}
 							}
 						}
 					}
@@ -1881,6 +2066,74 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "added": added, "total": total, "state": latest})
+
+	case p == "/api/mam/dns/cfopt/recheck" && r.Method == http.MethodPost:
+		var body struct {
+			Domain string `json:"domain"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "JSON 无效"})
+			return
+		}
+		dom := strings.ToLower(strings.TrimSpace(body.Domain))
+		if dom == "" || !isSafeHostsDomain(dom) {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "域名格式无效"})
+			return
+		}
+		st := loadDNSHostsOptState()
+		bestIPs := selectBestCFBindingIPs(st.CFRanked, st.CFFamily)
+		var probeEdges []string
+		for _, ipStr := range bestIPs {
+			if parsed := net.ParseIP(ipStr); parsed != nil && parsed.To4() != nil {
+				probeEdges = append(probeEdges, parsed.String())
+			}
+		}
+		dnsCtx, dnsCancel := context.WithTimeout(context.Background(), 4*time.Second)
+		ip := lookupRealIPv4Trusted(dnsCtx, dom)
+		dnsCancel()
+		if ip == nil || !isCloudflareIP(ip) {
+			// 非 CF 站点，直接从列表中移除并同步
+			dnsHostsOptMu.Lock()
+			latest := loadDNSHostsOptState()
+			var kept []CFDiscoveredDomain
+			for _, cd := range latest.CFDiscovered {
+				if strings.ToLower(strings.TrimSpace(cd.Domain)) != dom {
+					kept = append(kept, cd)
+				}
+			}
+			latest.CFDiscovered = kept
+			_ = saveDNSHostsOptState(latest)
+			_ = syncOptimizedHostsToMosDNS(latest)
+			dnsHostsOptMu.Unlock()
+			writeJSON(w, 200, map[string]any{"ok": true, "removed": true, "reason": "非 Cloudflare IP，已自动移出", "state": latest})
+			return
+		}
+		if len(probeEdges) == 0 {
+			probeEdges = []string{ip.String()}
+		}
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), 8*time.Second)
+		mode, reason := probeCFDirectReachable(probeCtx, dom, probeEdges...)
+		probeCancel()
+		dnsHostsOptMu.Lock()
+		latest := loadDNSHostsOptState()
+		for i := range latest.CFDiscovered {
+			if strings.ToLower(strings.TrimSpace(latest.CFDiscovered[i].Domain)) == dom {
+				latest.CFDiscovered[i].OrigIP = ip.String()
+				latest.CFDiscovered[i].RouteMode = mode
+				latest.CFDiscovered[i].RouteReason = reason
+				latest.CFDiscovered[i].LastSeen = time.Now().Format("2006-01-02 15:04:05")
+				break
+			}
+		}
+		_ = applyCFParentDomainCohesion(&latest)
+		_ = saveDNSHostsOptState(latest)
+		err := syncOptimizedHostsToMosDNS(latest)
+		dnsHostsOptMu.Unlock()
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "domain": dom, "route_mode": mode, "route_reason": reason, "state": latest})
 
 	default:
 		writeJSON(w, 404, map[string]any{"ok": false, "error": "unknown hosts-opt endpoint"})

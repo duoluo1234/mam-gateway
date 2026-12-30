@@ -9377,7 +9377,15 @@
               '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;font-weight:600"><input type="checkbox" id="cfopt-bypass" ' + (st.cf_bypass_proxy ? 'checked' : '') + '> 绕过代理直连出站（写入分层 cf-auto-direct，排在 AI/TG/GFW 规则之后）</label>' +
               '<span class="wis-muted" style="font-size:11.5px">' + (st.cf_scan_last_at ? ('上次扫描：' + esc(st.cf_scan_last_at) + ' · ') : '') + '已识别 ' + cfDisc.length + ' 个' + (cfExcl.length ? (' · 已排除 ' + cfExcl.length + ' 个') : '') + '</span>' +
             '</div>' +
-            '<div class="wis-muted" style="font-size:11.5px;margin-bottom:10px">提示：若某 CF 站点因 SNI 阻断无法直连，点击右侧「排除 / 走代理」即可永久移出优选与直连，不干扰手动规则。</div>' +
+            '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px">' +
+              '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">' +
+                '<button type="button" class="wis-btn sm" data-cf-filter="all">全部</button>' +
+                '<button type="button" class="wis-btn sm" data-cf-filter="direct">直连优选</button>' +
+                '<button type="button" class="wis-btn sm" data-cf-filter="proxy">自动走代理</button>' +
+                '<button type="button" class="wis-btn sm" data-cf-filter="excluded">已排除</button>' +
+              '</div>' +
+              '<input id="cfdisc-search" class="wis-inp wis-mono" placeholder="搜索域名或内网 IP…" value="' + esc(window._cfDiscSearch || '') + '" style="width:220px;max-width:100%;height:30px;padding:0 10px;box-sizing:border-box">' +
+            '</div>' +
             '<div style="overflow-x:auto"><table class="wis-tbl" style="width:100%">' +
               '<thead><tr><th>已识别 CF 域名</th><th>来源内网 IP</th><th>原解析 IP</th><th>当前绑定优选 IP</th><th>生效状态</th><th>最近访问</th><th style="text-align:right">操作</th></tr></thead>' +
               '<tbody id="cfdisc-tbody"></tbody>' +
@@ -9509,14 +9517,38 @@
         psCustom.value = String(cfPageSize);
       }
 
+      var cfFilter = window._cfDiscFilter || 'all';
+      var cfSearch = String(window._cfDiscSearch || '').trim().toLowerCase();
+
+      function getFilteredCFDisc() {
+        return cfDisc.filter(function (cd) {
+          var dom = String(cd.domain || '').toLowerCase();
+          var isEx = !!cfExclSet[dom];
+          var isPrx = !isEx && String(cd.route_mode || '').toLowerCase() === 'proxy';
+          if (cfFilter === 'direct' && (isEx || isPrx)) return false;
+          if (cfFilter === 'proxy' && !isPrx) return false;
+          if (cfFilter === 'excluded' && !isEx) return false;
+          if (cfSearch) {
+            var hay = dom + ' ' + String(cd.client_ip || '').toLowerCase() + ' ' + String(cd.route_reason || '').toLowerCase();
+            if (hay.indexOf(cfSearch) === -1) return false;
+          }
+          return true;
+        });
+      }
+
       function renderCFDiscTable() {
-        var total = cfDisc.length;
+        root.querySelectorAll('[data-cf-filter]').forEach(function (btn) {
+          var active = btn.getAttribute('data-cf-filter') === cfFilter;
+          btn.classList.toggle('pri', active);
+        });
+        var filtered = getFilteredCFDisc();
+        var total = filtered.length;
         var totalPages = Math.max(1, Math.ceil(total / cfPageSize));
         if (cfPage < 1) cfPage = 1;
         if (cfPage > totalPages) cfPage = totalPages;
         window._cfDiscPage = cfPage;
         var start = (cfPage - 1) * cfPageSize;
-        var slice = cfDisc.slice(start, start + cfPageSize);
+        var slice = filtered.slice(start, start + cfPageSize);
         var tbody = document.getElementById('cfdisc-tbody');
         if (tbody) {
           tbody.innerHTML = slice.length ? slice.map(function (cd) {
@@ -9546,16 +9578,19 @@
               '<td class="wis-mono" style="color:#34d399;font-weight:700">' + esc((isEx || isProxyBlocked) ? '-' : (cd.bound_ip || bestCFIP || '待先跑优选')) + '</td>' +
               '<td>' + stBadge + '</td>' +
               '<td class="wis-mono wis-muted" style="font-size:11.5px">' + esc(cd.last_seen || '-') + '</td>' +
-              '<td style="text-align:right">' + (isEx
-                ? '<button type="button" class="wis-btn sm" data-cf-unexcl="' + esc(dom) + '">恢复优选</button>'
-                : (isProxyBlocked
-                  ? '<button type="button" class="wis-btn sm" data-cf-force-direct="' + esc(dom) + '" style="color:#34d399" title="覆盖自动判定，强制绑定 CF 优选 IP 并走直连">强制直连</button>'
-                  : '<button type="button" class="wis-btn sm" data-cf-excl="' + esc(dom) + '" style="color:#fbbf24">排除 / 走代理</button>')) + '</td>' +
+              '<td style="text-align:right;white-space:nowrap">' +
+                '<button type="button" class="wis-btn sm" data-cf-recheck="' + esc(dom) + '" title="即时重跑 6 关探活（境外 DoH + 污染对照 + TLS/SNI + 代理双端对比）" style="margin-right:4px">↻ 重测</button>' +
+                (isEx
+                  ? '<button type="button" class="wis-btn sm" data-cf-unexcl="' + esc(dom) + '">恢复优选</button>'
+                  : (isProxyBlocked
+                    ? '<button type="button" class="wis-btn sm" data-cf-force-direct="' + esc(dom) + '" style="color:#34d399" title="覆盖自动判定，强制绑定 CF 优选 IP 并走直连">强制直连</button>'
+                    : '<button type="button" class="wis-btn sm" data-cf-excl="' + esc(dom) + '" style="color:#fbbf24">排除 / 走代理</button>')) +
+              '</td>' +
             '</tr>';
-          }).join('') : '<tr><td colspan="7" class="wis-muted" style="text-align:center;padding:16px">暂未识别到 CF CDN 网站，开启上方开关或点击「🔍 立即扫描 CF 网站」即可自动整理。</td></tr>';
+          }).join('') : '<tr><td colspan="7" class="wis-muted" style="text-align:center;padding:16px">' + (cfDisc.length ? '当前筛选条件下无匹配域名' : '暂未识别到 CF CDN 网站，开启上方开关或点击「🔍 立即扫描 CF 网站」即可自动整理。') + '</td></tr>';
         }
         var infoEl = document.getElementById('cfdisc-page-info');
-        if (infoEl) infoEl.textContent = '共 ' + total + ' 条 · 当前第 ' + cfPage + ' / ' + totalPages + ' 页';
+        if (infoEl) infoEl.textContent = '共 ' + total + ' 条' + (total !== cfDisc.length ? (' / 总 ' + cfDisc.length + ' 条') : '') + ' · 当前第 ' + cfPage + ' / ' + totalPages + ' 页';
         var tpEl = document.getElementById('cfdisc-total-pages');
         if (tpEl) tpEl.textContent = '/ ' + totalPages + ' 页';
         var jEl = document.getElementById('cfdisc-jump');
@@ -9568,6 +9603,24 @@
         if (pager) pager.style.display = total ? 'flex' : 'none';
       }
       renderCFDiscTable();
+
+      root.querySelectorAll('[data-cf-filter]').forEach(function (btn) {
+        btn.onclick = function () {
+          cfFilter = this.getAttribute('data-cf-filter') || 'all';
+          window._cfDiscFilter = cfFilter;
+          cfPage = 1;
+          renderCFDiscTable();
+        };
+      });
+      var cfSearchInp = document.getElementById('cfdisc-search');
+      if (cfSearchInp) {
+        cfSearchInp.oninput = function () {
+          cfSearch = String(this.value || '').trim().toLowerCase();
+          window._cfDiscSearch = cfSearch;
+          cfPage = 1;
+          renderCFDiscTable();
+        };
+      }
 
       psSel.onchange = function () {
         if (this.value === 'custom') {
@@ -9596,12 +9649,27 @@
       document.getElementById('cfdisc-first').onclick = function () { cfPage = 1; renderCFDiscTable(); };
       document.getElementById('cfdisc-prev').onclick = function () { cfPage = Math.max(1, cfPage - 1); renderCFDiscTable(); };
       document.getElementById('cfdisc-next').onclick = function () { cfPage = cfPage + 1; renderCFDiscTable(); };
-      document.getElementById('cfdisc-last').onclick = function () { cfPage = Math.max(1, Math.ceil(cfDisc.length / cfPageSize)); renderCFDiscTable(); };
+      document.getElementById('cfdisc-last').onclick = function () { cfPage = Math.max(1, Math.ceil(getFilteredCFDisc().length / cfPageSize)); renderCFDiscTable(); };
       var jumpInp = document.getElementById('cfdisc-jump');
       jumpInp.onchange = function () { cfPage = Math.floor(Number(this.value) || 1); renderCFDiscTable(); };
       jumpInp.onkeydown = function (ev) { if (ev.key === 'Enter') { cfPage = Math.floor(Number(this.value) || 1); renderCFDiscTable(); } };
 
       async function handleCFExclAction(ev) {
+        var btnRC = ev.target && ev.target.closest ? ev.target.closest('[data-cf-recheck]') : null;
+        if (btnRC) {
+          var dr = String(btnRC.getAttribute('data-cf-recheck') || '').toLowerCase();
+          btnRC.disabled = true; btnRC.textContent = '⏳…';
+          try {
+            var res = await api('/dns/cfopt/recheck', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ domain: dr }) });
+            if (res && res.removed) {
+              toast(dr + '：' + (res.reason || '非 CF 站已自动移出'));
+            } else {
+              toast(dr + ' 重测完成：' + ((res && res.route_reason) || (res && res.route_mode) || '已更新'));
+            }
+            loadDNSHostsOptPage();
+          } catch (e) { toast(e.message, true); btnRC.disabled = false; btnRC.textContent = '↻ 重测'; }
+          return;
+        }
         var btnEx = ev.target && ev.target.closest ? ev.target.closest('[data-cf-excl]') : null;
         if (btnEx) {
           var d = String(btnEx.getAttribute('data-cf-excl') || '').toLowerCase();

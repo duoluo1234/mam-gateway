@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDeleteLastProviderPrunesEmptyAutoGroupsAndNoDuplicateProxies(t *testing.T) {
@@ -445,5 +446,60 @@ func TestCompareDirectVsProxyCFDetectsGeoBlockAndRedirect(t *testing.T) {
 	mode, _ = compareDirectVsProxyCF("open.cd", 200, "", false, 0, "")
 	if mode != "direct" {
 		t.Fatalf("expected direct when proxy probe unavailable, got %s", mode)
+	}
+}
+
+func TestSyncHostsOptToMihomoConfigRoundTrip(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "config.yaml")
+	orig := "mixed-port: 7890\ndns:\n  enable: true\n  listen: 127.0.0.1:7874\nrules:\n  - MATCH,DIRECT\n"
+	if err := os.WriteFile(tmp, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := *mihomoCfgPath
+	*mihomoCfgPath = tmp
+	defer func() { *mihomoCfgPath = oldPath }()
+
+	changed := syncHostsOptToMihomoConfig(map[string][]string{
+		"open.cd": {"104.24.137.79", "104.16.13.254"},
+	})
+	if !changed {
+		t.Fatalf("expected config to be updated with hosts block")
+	}
+	b, _ := os.ReadFile(tmp)
+	got := string(b)
+	if !strings.Contains(got, "use-hosts: true") || !strings.Contains(got, "'open.cd': ['104.24.137.79', '104.16.13.254']") {
+		t.Fatalf("missing use-hosts or open.cd mapping:\n%s", got)
+	}
+	// Clearing hostsMap should cleanly strip managed block
+	if !syncHostsOptToMihomoConfig(nil) {
+		t.Fatalf("expected clearing hostsMap to modify config")
+	}
+	b2, _ := os.ReadFile(tmp)
+	if strings.Contains(string(b2), mihomoHostsOptBegin) || strings.Contains(string(b2), "open.cd") {
+		t.Fatalf("managed hosts block should be removed:\n%s", string(b2))
+	}
+}
+
+func TestApplyCFParentDomainCohesionAndPrune(t *testing.T) {
+	st := DNSHostsOptState{
+		CFDiscovered: []CFDiscoveredDomain{
+			{Domain: "www.blocked.example", RouteMode: "proxy", RouteReason: "DNS被污染 · 走代理", LastSeen: "2026-12-30 10:00:00"},
+			{Domain: "api.blocked.example", RouteMode: "direct", RouteReason: "直连可达 · CF-Ray", LastSeen: "2026-12-30 10:00:00"},
+			{Domain: "cdn.blocked.example", RouteMode: "direct", RouteReason: "手工强制直连", LastSeen: "2026-12-30 10:00:00"},
+			{Domain: "stale.example", RouteMode: "direct", RouteReason: "直连可达 · CF-Ray", LastSeen: "2026-11-01 10:00:00"},
+		},
+	}
+	if !applyCFParentDomainCohesion(&st) {
+		t.Fatalf("expected cohesion to update api.blocked.example")
+	}
+	if st.CFDiscovered[1].RouteMode != "proxy" || !strings.Contains(st.CFDiscovered[1].RouteReason, "主域受限联动") {
+		t.Fatalf("api.blocked.example should follow parent domain to proxy: %+v", st.CFDiscovered[1])
+	}
+	if st.CFDiscovered[2].RouteMode != "direct" {
+		t.Fatalf("manual forced direct cdn.blocked.example must not be overridden: %+v", st.CFDiscovered[2])
+	}
+	now, _ := time.ParseInLocation("2006-01-02 15:04:05", "2026-12-30 12:00:00", time.Local)
+	if !pruneStaleCFDiscovered(&st, now) || len(st.CFDiscovered) != 3 {
+		t.Fatalf("expected stale.example (>30d) to be pruned, remaining=%d", len(st.CFDiscovered))
 	}
 }

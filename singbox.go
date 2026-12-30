@@ -1121,19 +1121,46 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 		}}, routeRules...)
 	}
 
+	dnsServers := []map[string]any{
+		{"type": "https", "tag": "dns-local", "server": "223.5.5.5", "path": "/dns-query"},
+		{"type": "fakeip", "tag": "dns-fakeip", "inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18"},
+	}
+	dnsRules := []map[string]any{
+		{"inbound": "dns-in", "query_type": []string{"A", "AAAA"}, "server": "dns-fakeip"},
+	}
+	// 对齐 Mihomo hosts 托管块：利用 sing-box 原生 hosts DNS server 保障 Real-IP sniff 覆盖目标后
+	// 直连拨号 0ms 内存命中优选 IP，不再经 223.5.5.5 重解回慢速默认 IP。
+	if hostsMap := collectEffectiveHostsOptMap(loadDNSHostsOptState()); len(hostsMap) > 0 {
+		predefined := make(map[string][]string, len(hostsMap))
+		var hDoms []string
+		for d, ips := range hostsMap {
+			if len(ips) > 0 {
+				predefined[d] = ips
+				hDoms = append(hDoms, d)
+			}
+		}
+		sort.Strings(hDoms)
+		if len(hDoms) > 0 {
+			dnsServers = append(dnsServers, map[string]any{
+				"type":       "hosts",
+				"tag":        "dns-hosts",
+				"predefined": predefined,
+			})
+			dnsRules = append(dnsRules, map[string]any{
+				"domain": hDoms,
+				"server": "dns-hosts",
+			})
+		}
+	}
+
 	sbCfg := map[string]any{
 		"log": map[string]any{
 			"level":     "warn",
 			"timestamp": true,
 		},
 		"dns": map[string]any{
-			"servers": []map[string]any{
-				{"type": "https", "tag": "dns-local", "server": "223.5.5.5", "path": "/dns-query"},
-				{"type": "fakeip", "tag": "dns-fakeip", "inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18"},
-			},
-			"rules": []map[string]any{
-				{"inbound": "dns-in", "query_type": []string{"A", "AAAA"}, "server": "dns-fakeip"},
-			},
+			"servers":  dnsServers,
+			"rules":    dnsRules,
 			"final":    "dns-local",
 			"strategy": "prefer_ipv4",
 		},
@@ -1323,7 +1350,9 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Switch back to mihomo
+	// Switch back to mihomo: sync latest cf-auto-direct & hosts-opt before starting mihomo so switching never drifts
+	_ = ensureCFAutoDirectInMihomoConfig()
+	_ = syncHostsOptToMihomoConfig(collectEffectiveHostsOptMap(loadDNSHostsOptState()))
 	_ = exec.Command("systemctl", "stop", singboxSvcName).Run()
 	_ = exec.Command("systemctl", "disable", singboxSvcName).Run()
 	if out, err := exec.Command("systemctl", "enable", "--now", mihomoSvcName).CombinedOutput(); err != nil || !waitClashAPIReady(8*time.Second) {
