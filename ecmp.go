@@ -1316,7 +1316,7 @@ func syncECMPToMihomoConfig(cfgText string, st ECMPState) string {
 		}
 	}
 
-	// 1. Remove managed ECMP proxies block if present
+	// 1. Remove managed ECMP proxies block if present (never delete user-defined static proxies:)
 	if bIdx := strings.Index(cfgText, beginMark); bIdx >= 0 {
 		if eIdx := strings.Index(cfgText[bIdx:], endMark); eIdx >= 0 {
 			after := bIdx + eIdx + len(endMark)
@@ -1326,21 +1326,29 @@ func syncECMPToMihomoConfig(cfgText string, st ECMPState) string {
 			cfgText = cfgText[:bIdx] + cfgText[after:]
 		}
 	}
-	// Also strip any legacy unmanaged top-level proxies: block immediately before proxy-groups:
-	if pIdx := strings.Index(cfgText, "\nproxies:\n"); pIdx >= 0 {
-		if gIdx := strings.Index(cfgText[pIdx:], "\nproxy-groups:"); gIdx > 0 {
-			cfgText = cfgText[:pIdx+1] + cfgText[pIdx+gIdx+1:]
-		}
-	}
 
-	// 2. Insert new managed ECMP proxies block before proxy-groups:
+	// 2. Insert new managed ECMP proxies block:
+	//    if a user top-level proxies: block already exists, append managed items inside it
+	//    instead of stripping user proxies or creating a duplicate proxies: key.
 	block := buildECMPProxiesYAML(st)
 	if block != "" {
-		wrapped := beginMark + "\n" + block + endMark + "\n\n"
-		if gIdx := strings.Index(cfgText, "\nproxy-groups:"); gIdx >= 0 {
-			cfgText = cfgText[:gIdx+1] + wrapped + cfgText[gIdx+1:]
+		if pIdx := strings.Index(cfgText, "\nproxies:\n"); pIdx >= 0 {
+			itemsOnly := strings.TrimPrefix(block, "proxies:\n")
+			wrapped := beginMark + "\n" + itemsOnly + endMark + "\n"
+			insertPos := pIdx + len("\nproxies:\n")
+			cfgText = cfgText[:insertPos] + wrapped + cfgText[insertPos:]
+		} else if strings.HasPrefix(cfgText, "proxies:\n") {
+			itemsOnly := strings.TrimPrefix(block, "proxies:\n")
+			wrapped := beginMark + "\n" + itemsOnly + endMark + "\n"
+			insertPos := len("proxies:\n")
+			cfgText = cfgText[:insertPos] + wrapped + cfgText[insertPos:]
 		} else {
-			cfgText = cfgText + "\n" + wrapped
+			wrapped := beginMark + "\n" + block + endMark + "\n\n"
+			if gIdx := strings.Index(cfgText, "\nproxy-groups:"); gIdx >= 0 {
+				cfgText = cfgText[:gIdx+1] + wrapped + cfgText[gIdx+1:]
+			} else {
+				cfgText = cfgText + "\n" + wrapped
+			}
 		}
 	}
 

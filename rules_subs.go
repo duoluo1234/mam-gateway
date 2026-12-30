@@ -184,44 +184,58 @@ func repairKnownGhostRules(items []RuleItem) ([]RuleItem, bool) {
 func loadRulesState() RulesState {
 	rulesMu.Lock()
 	defer rulesMu.Unlock()
-	if b, err := os.ReadFile(*rulesStatePath); err == nil {
-		var st RulesState
-		if json.Unmarshal(b, &st) == nil && len(st.Items) > 0 {
-			dirty := false
-			if repaired, ok := repairKnownGhostRules(st.Items); ok {
-				st.Items = repaired
-				dirty = true
-			}
-			hasQuic := false
-			for i := range st.Items {
-				if st.Items[i].ID == "block-quic" || (strings.Contains(st.Items[i].Key, "DST-PORT,443") && strings.Contains(strings.ToLower(st.Items[i].Key), "udp")) {
-					hasQuic = true
-					// Migrate legacy global UDP/443 REJECT to foreign-only (exclude GEOIP,CN)
-					if st.Items[i].Key == "AND,((DST-PORT,443),(NETWORK,udp))" {
-						st.Items[i].Key = "AND,((DST-PORT,443),(NETWORK,udp),(NOT,((GEOIP,CN))))"
-						st.Items[i].Desc = "强制海外站点走 TCP（保留国内 HTTP/3 直连），消除跨境 UDP/QUIC 限速与断流"
-						dirty = true
-					}
-					break
-				}
-			}
-			if !hasQuic {
-				quicItem := RuleItem{
-					ID: "block-quic", Name: "🚫 禁用代理 QUIC (UDP/443)", Kind: "custom",
-					Key: "AND,((DST-PORT,443),(NETWORK,udp),(NOT,((GEOIP,CN))))", Target: "REJECT", Enabled: true,
-					Desc: "强制海外站点走 TCP（保留国内 HTTP/3 直连），消除跨境 UDP/QUIC 限速与断流",
-				}
-				st.Items = append([]RuleItem{quicItem}, st.Items...)
-				dirty = true
-			}
-			if dirty {
-				_ = saveRulesStateFile(st)
-			}
+	b, err := os.ReadFile(*rulesStatePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			st := defaultRulesState()
+			_ = saveRulesStateFile(st)
 			return st
 		}
+		return defaultRulesState()
 	}
-	st := defaultRulesState()
-	_ = saveRulesStateFile(st)
+	var st RulesState
+	if jerr := json.Unmarshal(b, &st); jerr != nil {
+		// 文件已存在但 JSON 损坏：保留损坏原件备份，不静默覆盖用户配置
+		_ = os.WriteFile(*rulesStatePath+".corrupt", b, 0o600)
+		return defaultRulesState()
+	}
+	// 用户主动清空全部规则时（Items 为空数组），保持空列表不再强行复活 32 条默认规则
+	if len(st.Items) == 0 {
+		if st.Items == nil {
+			st.Items = []RuleItem{}
+		}
+		return st
+	}
+	dirty := false
+	if repaired, ok := repairKnownGhostRules(st.Items); ok {
+		st.Items = repaired
+		dirty = true
+	}
+	hasQuic := false
+	for i := range st.Items {
+		if st.Items[i].ID == "block-quic" || (strings.Contains(st.Items[i].Key, "DST-PORT,443") && strings.Contains(strings.ToLower(st.Items[i].Key), "udp")) {
+			hasQuic = true
+			// Migrate legacy global UDP/443 REJECT to foreign-only (exclude GEOIP,CN)
+			if st.Items[i].Key == "AND,((DST-PORT,443),(NETWORK,udp))" {
+				st.Items[i].Key = "AND,((DST-PORT,443),(NETWORK,udp),(NOT,((GEOIP,CN))))"
+				st.Items[i].Desc = "强制海外站点走 TCP（保留国内 HTTP/3 直连），消除跨境 UDP/QUIC 限速与断流"
+				dirty = true
+			}
+			break
+		}
+	}
+	if !hasQuic {
+		quicItem := RuleItem{
+			ID: "block-quic", Name: "🚫 禁用代理 QUIC (UDP/443)", Kind: "custom",
+			Key: "AND,((DST-PORT,443),(NETWORK,udp),(NOT,((GEOIP,CN))))", Target: "REJECT", Enabled: true,
+			Desc: "强制海外站点走 TCP（保留国内 HTTP/3 直连），消除跨境 UDP/QUIC 限速与断流",
+		}
+		st.Items = append([]RuleItem{quicItem}, st.Items...)
+		dirty = true
+	}
+	if dirty {
+		_ = saveRulesStateFile(st)
+	}
 	return st
 }
 
@@ -233,7 +247,7 @@ func saveRulesStateFile(st RulesState) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(*rulesStatePath, b, 0o644)
+	return atomicWriteFile(*rulesStatePath, b, 0o600)
 }
 
 func isRemoteRuleKind(kind string) bool {
@@ -598,6 +612,30 @@ func extractManagedBlock(text, beginMark, endMark string) string {
 	return text[bIdx:endPos]
 }
 
+// extractTrailingTopLevelSectionsAfterRules 保留排在 rule-providers:/rules: 之后的手写顶层 YAML 段
+// （如 tunnels:/listeners:/sniffer:/dns: 等），防止保存规则时静默截断尾部配置。
+func extractTrailingTopLevelSectionsAfterRules(section string) string {
+	lines := strings.Split(section, "\n")
+	for i, ln := range lines {
+		if i == 0 {
+			continue
+		}
+		if ln == "" || ln[0] == ' ' || ln[0] == '\t' || ln[0] == '#' || ln[0] == '-' {
+			continue
+		}
+		colon := strings.IndexByte(ln, ':')
+		if colon <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(ln[:colon])
+		if key == "rule-providers" || key == "rules" {
+			continue
+		}
+		return "\n" + strings.Join(lines[i:], "\n")
+	}
+	return ""
+}
+
 func replaceRulesSectionInConfig(cfgText string, st RulesState) (string, error) {
 	// Preserve managed client-policy (device groups / kids block) and Real-IP QUIC blocks across rules rebuild
 	clientPolBlk := extractManagedBlock(cfgText, clientPolicyBeginMark, clientPolicyEndMark)
@@ -617,7 +655,11 @@ func replaceRulesSectionInConfig(cfgText string, st RulesState) (string, error) 
 	} else {
 		idx++ // keep leading newline
 	}
-	out := cfgText[:idx] + buildRulesSectionYAMLWithPinned(st, pinnedMap)
+	trailing := ""
+	if idx < len(cfgText) {
+		trailing = extractTrailingTopLevelSectionsAfterRules(cfgText[idx:])
+	}
+	out := cfgText[:idx] + buildRulesSectionYAMLWithPinned(st, pinnedMap) + trailing
 	if clientPolBlk != "" || quicBlk != "" {
 		if rIdx := strings.Index(out, "\nrules:\n"); rIdx >= 0 {
 			ins := rIdx + len("\nrules:\n")
@@ -677,12 +719,12 @@ func syncCoreSelectorGroups(cfgText string) string {
 	formatList := func(items []string) string {
 		q := make([]string, 0, len(items))
 		for _, it := range items {
-			q = append(q, fmt.Sprintf(`"%s"`, it))
+			q = append(q, fmt.Sprintf("%q", it))
 		}
 		return "[" + strings.Join(q, ", ") + "]"
 	}
-	defaultMembers := append(append([]string{}, allGroups...), "DIRECT")
-	defaultMembers = append(defaultMembers, staticNodes...)
+	defaultMembers := append(append([]string{}, allGroups...), staticNodes...)
+	defaultMembers = append(defaultMembers, "DIRECT")
 	finalMembers := append([]string{"🚀 默认代理"}, defaultMembers...)
 
 	var out []string
@@ -1278,7 +1320,8 @@ func handleManagedRulesSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "count": len(body.Items), "conns_flushed": closeConns, "revision": stateRevision(body)})
+	persisted := loadRulesState()
+	writeJSON(w, 200, map[string]any{"ok": true, "count": len(body.Items), "conns_flushed": closeConns, "revision": stateRevision(persisted)})
 }
 
 // --- Full MetaCubeX/meta-rules-dat Official MRS Catalog ---

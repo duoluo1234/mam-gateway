@@ -13,3 +13,22 @@ Thumbs.db
 *.tmp
 .vscode/
 .idea/
+
+# Local secrets & runtime credentials (never commit)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+auth.json
+.bootstrap-token
+cf-tunnel.env
+mcp-state.json
+router-adapter.json
+wireguard-state.json
+providers/
+

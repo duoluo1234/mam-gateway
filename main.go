@@ -1394,6 +1394,7 @@ func handleLogs(w http.ResponseWriter, r *http.Request) {
 	unitMap := map[string]string{
 		"mihomo":    "mihomo.service",
 		"sing-box":  "sing-box.service",
+		"singbox":   "sing-box.service",
 		"mam-panel": "mam-panel.service",
 		"mosdns":    "mosdns.service",
 	}

@@ -191,7 +191,8 @@ func TestStateRevision(t *testing.T) {
 		IDs  []int  `json:"ids"`
 	}
 	a := sample{Name: "gateway", IDs: []int{1, 2, 3}}
-	if stateRevision(a) != stateRevision(a) {
+	a2 := sample{Name: "gateway", IDs: []int{1, 2, 3}}
+	if stateRevision(a) != stateRevision(a2) {
 		t.Fatal("state revision is not deterministic")
 	}
 	b := sample{Name: "gateway", IDs: []int{1, 2, 4}}

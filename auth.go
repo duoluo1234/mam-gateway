@@ -629,6 +629,13 @@ func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	missing := isAuthFileMissingLocked()
 	cfg := loadAuthConfigLocked()
+	// 在解锁执行 PBKDF2 前预占一次尝试计数，防止高并发登录请求绕过 8 次/10 分钟限速；
+	// 仅在启用鉴权且非首次初始化时预占，登录成功会立即清零。
+	preCharged := false
+	if !missing && cfg.Enabled {
+		recordAuthFailureLocked(ip)
+		preCharged = true
+	}
 	authMu.Unlock()
 
 	if missing {
@@ -660,14 +667,11 @@ func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	userOK := subtle.ConstantTimeCompare([]byte(u), []byte(cfg.Username)) == 1
 	passOK := verifyPanelPassword(cfg, body.Password)
 	if !userOK || !passOK {
-		authMu.Lock()
-		rec := authFails[ip]
-		if rec == nil || time.Now().After(rec.Until) {
-			rec = &authFailRecord{Count: 0, Until: time.Now().Add(authFailWindow)}
-			authFails[ip] = rec
+		if !preCharged {
+			authMu.Lock()
+			recordAuthFailureLocked(ip)
+			authMu.Unlock()
 		}
-		rec.Count++
-		authMu.Unlock()
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "用户名或密码错误"})
 		return
 	}
@@ -780,6 +784,27 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		if !verifyPanelPassword(cfg, body.OldPassword) {
 			recordAuthFailureLocked(ip)
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "原密码不正确"})
+			return
+		}
+	} else {
+		// 即使面板鉴权当前处于关闭状态，重新启用/修改管理员密码也必须校验原密码或有效引导码，
+		// 防止局域网/反代未认证用户趁鉴权关闭时接管并锁死原管理员。
+		verified := false
+		if cfg.PasswordHash != "" && body.OldPassword != "" && verifyPanelPassword(cfg, body.OldPassword) {
+			verified = true
+		}
+		if !verified && strings.TrimSpace(body.BootstrapToken) != "" {
+			expected := ensureBootstrapTokenLocked()
+			if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(body.BootstrapToken)), []byte(expected)) == 1 {
+				verified = true
+			}
+		}
+		if !verified {
+			recordAuthFailureLocked(ip)
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"ok":    false,
+				"error": "重新设置管理员密码必须提供原密码（或本机 /etc/mam/.bootstrap-token 引导码）",
+			})
 			return
 		}
 	}

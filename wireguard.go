@@ -182,10 +182,10 @@ func buildWGServerConfig(st WGState, outIface string) (string, error) {
 	var b strings.Builder
 	b.WriteString("# Managed by m@m Gateway\n")
 	b.WriteString("[Interface]\n")
-	b.WriteString(fmt.Sprintf("Address = %s\n", st.Subnet))
+	b.WriteString(fmt.Sprintf("Address = %s\n", sanitizeWGLine(st.Subnet)))
 	b.WriteString(fmt.Sprintf("ListenPort = %d\n", st.Port))
 	b.WriteString(fmt.Sprintf("MTU = %d\n", st.MTU))
-	b.WriteString(fmt.Sprintf("PrivateKey = %s\n", st.PrivateKey))
+	b.WriteString(fmt.Sprintf("PrivateKey = %s\n", sanitizeWGLine(st.PrivateKey)))
 	b.WriteString("PostUp = sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true\n")
 	b.WriteString(fmt.Sprintf("PostUp = iptables -t nat -C POSTROUTING -s %s -o %s -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s %s -o %s -j MASQUERADE\n", netCIDR, outIface, netCIDR, outIface))
 	b.WriteString("PostUp = iptables -C FORWARD -i %i -j ACCEPT 2>/dev/null || iptables -A FORWARD -i %i -j ACCEPT\n")

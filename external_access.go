@@ -1143,6 +1143,20 @@ func startExternalAccessManager() {
 	}()
 }
 
+// externalAccessRevision 计算外网入口配置的稳定摘要：剥离随日期实时漂移的派生字段 DaysLeft，
+// 避免隔天保存或 GET/PUT 间发生假 409 冲突。
+func externalAccessRevision(st ExternalAccessState) string {
+	cp := st
+	if len(st.Certificates) > 0 {
+		cp.Certificates = make([]ManagedCertificate, len(st.Certificates))
+		for i, c := range st.Certificates {
+			c.DaysLeft = 0
+			cp.Certificates[i] = c
+		}
+	}
+	return stateRevision(cp)
+}
+
 // --- HTTP Handlers ---
 
 func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
@@ -1152,7 +1166,7 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 		externalAccessMu.RLock()
 		st := loadExternalAccessState()
 		externalAccessMu.RUnlock()
-		rev := stateRevision(st)
+		rev := externalAccessRevision(st)
 		for i := range st.DDNS {
 			if st.DDNS[i].Token != "" {
 				st.DDNS[i].Token = "********"
@@ -1195,7 +1209,7 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 		incoming := payload.ExternalAccessState
 		externalAccessMu.Lock()
 		prev := loadExternalAccessState()
-		if staleStateRevision(prev, payload.BaseRevision) {
+		if base := strings.TrimSpace(payload.BaseRevision); base != "" && externalAccessRevision(prev) != base {
 			externalAccessMu.Unlock()
 			writeJSON(w, 409, map[string]any{"ok": false, "code": "revision_conflict", "error": "外网入口配置已被其他页面修改，请刷新后重试"})
 			return
@@ -1324,6 +1338,7 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		cfTokenUpdated := incoming.STUNCFToken != "" && incoming.STUNCFToken != prev.STUNCFToken
 		err := saveExternalAccessState(incoming)
+		saved := loadExternalAccessState()
 		externalAccessMu.Unlock()
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
@@ -1338,7 +1353,7 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 		if cfTokenUpdated {
 			go resyncActiveSTUNRedirects()
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "revision": stateRevision(incoming)})
+		writeJSON(w, 200, map[string]any{"ok": true, "revision": externalAccessRevision(saved)})
 
 	case strings.HasPrefix(sub, "cftunnel/"):
 		handleCFTunnelSubAPI(w, r, strings.TrimPrefix(sub, "cftunnel/"))

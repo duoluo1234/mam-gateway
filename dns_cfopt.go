@@ -992,6 +992,37 @@ func applyCFDirectProxyCustomEntries(existing []string, activeManualDirect, lega
 	return out, changed
 }
 
+// hasCFAutoDirectProviderDef 按行严格检查 rule-providers: 段内是否存在真正的 cf-auto-direct: 定义
+// （忽略注释行与尾随注释），避免注释中出现字样时误跳过 provider 注入却生成悬空 RULE-SET。
+func hasCFAutoDirectProviderDef(cfg string) bool {
+	inRP := false
+	for _, raw := range strings.Split(strings.ReplaceAll(cfg, "\r\n", "\n"), "\n") {
+		trim := strings.TrimSpace(raw)
+		if trim == "" || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "\t") {
+			key := trim
+			if c := strings.IndexByte(key, ':'); c > 0 {
+				key = strings.TrimSpace(key[:c])
+			}
+			inRP = (key == "rule-providers")
+			continue
+		}
+		if inRP {
+			// 剥离行尾注释后精确匹配 cf-auto-direct:
+			code := trim
+			if h := strings.IndexByte(code, '#'); h >= 0 {
+				code = strings.TrimSpace(code[:h])
+			}
+			if code == "cf-auto-direct:" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ensureCFAutoDirectInMihomoConfig 确保升级用户的现存 /etc/mihomo/config.yaml 自动包含 cf-auto-direct 分层规则，
 // 无需用户手动去分流规则页重新保存一次。
 func ensureCFAutoDirectInMihomoConfig() bool {
@@ -1002,25 +1033,35 @@ func ensureCFAutoDirectInMihomoConfig() bool {
 	if err != nil || len(raw) == 0 {
 		return false
 	}
-	cfg := string(raw)
+	cfg := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	changed := false
-	if !strings.Contains(cfg, "cf-auto-direct:") {
+	if !hasCFAutoDirectProviderDef(cfg) {
 		const providerDef = "  cf-auto-direct:\n    type: file\n    behavior: domain\n    path: ./rules/cf-auto-direct.yaml\n"
 		anchor := "  custom-proxy:\n    type: file\n    behavior: domain\n    path: ./rules/custom-proxy.yaml\n"
-		switch {
-		case strings.Contains(cfg, anchor):
+		if strings.Contains(cfg, anchor) {
 			cfg = strings.Replace(cfg, anchor, anchor+providerDef, 1)
 			changed = true
-		case strings.Contains(cfg, "rule-providers: {}\n"):
-			cfg = strings.Replace(cfg, "rule-providers: {}\n", "rule-providers:\n"+providerDef, 1)
-			changed = true
-		case strings.Contains(cfg, "rule-providers:\n"):
-			cfg = strings.Replace(cfg, "rule-providers:\n", "rule-providers:\n"+providerDef, 1)
-			changed = true
+		} else {
+			lines := strings.Split(cfg, "\n")
+			for i, ln := range lines {
+				if strings.HasPrefix(ln, " ") || strings.HasPrefix(ln, "\t") {
+					continue
+				}
+				trim := strings.TrimSpace(ln)
+				if h := strings.IndexByte(trim, '#'); h >= 0 {
+					trim = strings.TrimSpace(trim[:h])
+				}
+				if trim == "rule-providers:" || trim == "rule-providers: {}" || trim == "rule-providers: { }" {
+					lines[i] = "rule-providers:\n" + strings.TrimSuffix(providerDef, "\n")
+					cfg = strings.Join(lines, "\n")
+					changed = true
+					break
+				}
+			}
 		}
 	}
-	// 仅在 rule-providers 已确认存在 cf-auto-direct 定义时，才注入 RULE-SET，杜绝悬空引用炸毁 Mihomo
-	if strings.Contains(cfg, "cf-auto-direct:") && !strings.Contains(cfg, "RULE-SET,cf-auto-direct,DIRECT") {
+	// 仅在 rule-providers 已确认存在真正的 cf-auto-direct 定义时，才注入 RULE-SET，杜绝悬空引用炸毁 Mihomo
+	if hasCFAutoDirectProviderDef(cfg) && !strings.Contains(cfg, "RULE-SET,cf-auto-direct,DIRECT") {
 		// 确保目标规则文件已落盘，避免 Mihomo 启动报文件缺失
 		cfFile := filepath.Join(filepath.Dir(*mihomoCfgPath), "rules", "cf-auto-direct.yaml")
 		if _, statErr := os.Stat(cfFile); os.IsNotExist(statErr) {
@@ -2048,30 +2089,46 @@ func startDNSHostsOptScheduler() {
 					}
 				} else {
 					physIface := detectPhysicalIface()
-					// 校验实际绑定的 Top 1 与 Top 2 边缘 IP（同时覆盖延迟与防 1034 普通站点可达性）
-					checkLimit := 2
-					if len(st.CFRanked) < checkLimit {
-						checkLimit = len(st.CFRanked)
+					// 对齐 selectBestCFBindingIPs 的实际绑定集（覆盖 ipv4 / ipv6 / dual），逐个校验延迟与防 1034
+					boundIPs := selectBestCFBindingIPs(st.CFRanked, st.CFFamily)
+					boundSet := map[string]bool{}
+					for _, bip := range boundIPs {
+						boundSet[bip] = true
 					}
 					needReopt := false
-					for slot := 0; slot < checkLimit; slot++ {
-						if isCFEdgeHealthy(st.CFRanked[slot].IP, physIface) {
+					for _, bip := range boundIPs {
+						if isCFEdgeHealthy(bip, physIface) {
 							continue
 						}
 						time.Sleep(1500 * time.Millisecond)
-						if isCFEdgeHealthy(st.CFRanked[slot].IP, physIface) {
+						if isCFEdgeHealthy(bip, physIface) {
 							continue
 						}
-						// 优先从后续候选中热切一个健康 IP 替换，避免 10 秒全网重测期间断流
-						promoted := false
-						for idx := checkLimit; idx < len(st.CFRanked); idx++ {
-							if isCFEdgeHealthy(st.CFRanked[idx].IP, physIface) {
-								st.CFRanked[slot], st.CFRanked[idx] = st.CFRanked[idx], st.CFRanked[slot]
-								st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
-								syncCFDiscoveredBoundIP(&st)
-								rankedUpdated = true
-								promoted = true
+						// 在 CFRanked 中找到该失效绑定 IP 的槽位，优先用同协议栈未绑定的健康候选热切替换
+						slot := -1
+						for i, r := range st.CFRanked {
+							if strings.TrimSpace(r.IP) == bip {
+								slot = i
 								break
+							}
+						}
+						promoted := false
+						if slot >= 0 {
+							targetFam := st.CFRanked[slot].Family
+							for idx := range st.CFRanked {
+								candIP := strings.TrimSpace(st.CFRanked[idx].IP)
+								if idx == slot || boundSet[candIP] || st.CFRanked[idx].Family != targetFam {
+									continue
+								}
+								if isCFEdgeHealthy(candIP, physIface) {
+									st.CFRanked[slot], st.CFRanked[idx] = st.CFRanked[idx], st.CFRanked[slot]
+									boundSet[candIP] = true
+									st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
+									syncCFDiscoveredBoundIP(&st)
+									rankedUpdated = true
+									promoted = true
+									break
+								}
 							}
 						}
 						if !promoted {
@@ -2260,9 +2317,11 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 		if body.Family != "" {
 			st.CFFamily = body.Family
 		}
-		st.CFRanked = ranked
-		st.CFLastRunAt = time.Now().Format("2006-01-02 15:04:05")
-		syncCFDiscoveredBoundIP(&st)
+		if len(ranked) > 0 {
+			st.CFRanked = ranked
+			st.CFLastRunAt = time.Now().Format("2006-01-02 15:04:05")
+			syncCFDiscoveredBoundIP(&st)
+		}
 		probeAndRankHostsEntries(&st)
 		_ = saveDNSHostsOptState(st)
 		_ = syncOptimizedHostsToMosDNS(st)

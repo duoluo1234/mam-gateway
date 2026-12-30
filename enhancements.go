@@ -1530,6 +1530,28 @@ func extractConfigSnapshot(r io.Reader, root string) (int, error) {
 				continue
 			}
 		}
+		// Reject malicious wireguard-state.json carrying newline/hook injection in keys or subnet
+		if clean == "etc/mihomo/wireguard-state.json" {
+			var wgCheck WGState
+			if json.Unmarshal(data, &wgCheck) != nil ||
+				hasUnsafeLineChars(wgCheck.PrivateKey) ||
+				hasUnsafeLineChars(wgCheck.PublicKey) ||
+				hasUnsafeLineChars(wgCheck.Subnet) ||
+				hasUnsafeLineChars(wgCheck.Interface) {
+				continue
+			}
+			badPeer := false
+			for _, p := range wgCheck.Peers {
+				if hasUnsafeLineChars(p.PrivateKey) || hasUnsafeLineChars(p.PublicKey) ||
+					hasUnsafeLineChars(p.PresharedKey) || hasUnsafeLineChars(p.Address) {
+					badPeer = true
+					break
+				}
+			}
+			if badPeer {
+				continue
+			}
+		}
 		dst := filepath.Join(root, clean)
 		// Reject symlink traversal along target path
 		if fi, lerr := os.Lstat(dst); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {

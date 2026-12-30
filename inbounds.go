@@ -582,7 +582,18 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 		if body.Protocol == "shadowsocks" && body.Cipher == "" {
 			body.Cipher = "aes-256-gcm"
 		}
-		if body.Secret == "" && body.Protocol != "mixed" {
+		if body.Protocol == "mixed" {
+			body.Username = strings.TrimSpace(body.Username)
+			body.Secret = strings.TrimSpace(body.Secret)
+			if body.Username == "" {
+				ub := make([]byte, 4)
+				_, _ = rand.Read(ub)
+				body.Username = "mam-" + hex.EncodeToString(ub)
+			}
+			if body.Secret == "" {
+				body.Secret = genRandomSecret("trojan", "")
+			}
+		} else if body.Secret == "" {
 			body.Secret = genRandomSecret(body.Protocol, body.Cipher)
 		}
 		if body.Protocol == "vless-ws" {

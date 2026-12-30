@@ -368,12 +368,19 @@ if [[ "$MODE" == "docker" ]]; then
   PANEL_TAR="mam-gateway-${MAM_VERSION}-linux-${ARCH}.tar.gz"
   BASE_DL="https://github.com/${REPO}/releases/download/${MAM_VERSION}"
   curl -fsSL -o "${TMP_DIR}/${PANEL_TAR}" "$(gh_url "${BASE_DL}/${PANEL_TAR}")"
-  if curl -fsSL -o "${TMP_DIR}/SHA256SUMS.txt" "$(gh_url "${BASE_DL}/SHA256SUMS.txt")" 2>/dev/null; then
-    EXP_SHA="$(awk -v f="${PANEL_TAR}" '$2==f {print $1; exit}' "${TMP_DIR}/SHA256SUMS.txt")"
-    if [[ -n "$EXP_SHA" ]]; then
-      (cd "$TMP_DIR" && echo "${EXP_SHA}  ${PANEL_TAR}" | sha256sum -c -)
-    fi
+  if ! curl -fsSL -o "${TMP_DIR}/SHA256SUMS.txt" "$(gh_url "${BASE_DL}/SHA256SUMS.txt")"; then
+    echo "❌ 下载 SHA256SUMS.txt 失败，已中止安装（拒绝跳过完整性校验）" >&2
+    exit 1
   fi
+  EXP_SHA="$(awk -v f="${PANEL_TAR}" '$2==f {print $1; exit}' "${TMP_DIR}/SHA256SUMS.txt")"
+  if [[ -z "$EXP_SHA" ]]; then
+    echo "❌ SHA256SUMS.txt 中未找到 ${PANEL_TAR} 的校验摘要，已中止安装" >&2
+    exit 1
+  fi
+  (cd "$TMP_DIR" && echo "${EXP_SHA}  ${PANEL_TAR}" | sha256sum -c -) || {
+    echo "❌ ${PANEL_TAR} SHA-256 校验失败，文件可能被篡改或下载损坏" >&2
+    exit 1
+  }
   mkdir -p "${TMP_DIR}/panel-ext"
   tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "${TMP_DIR}/panel-ext"
   PANEL_BIN="$(find "${TMP_DIR}/panel-ext" -name mam-panel -type f | head -n 1)"
@@ -540,13 +547,20 @@ echo "  -> 目标版本: ${MAM_VERSION} (${ARCH})"
 PANEL_TAR="mam-gateway-${MAM_VERSION}-linux-${ARCH}.tar.gz"
 BASE_DL="https://github.com/${REPO}/releases/download/${MAM_VERSION}"
 curl -fsSL -o "${TMP_DIR}/${PANEL_TAR}" "$(gh_url "${BASE_DL}/${PANEL_TAR}")"
-if curl -fsSL -o "${TMP_DIR}/SHA256SUMS.txt" "$(gh_url "${BASE_DL}/SHA256SUMS.txt")" 2>/dev/null; then
-  EXP_SHA="$(awk -v f="${PANEL_TAR}" '$2==f {print $1; exit}' "${TMP_DIR}/SHA256SUMS.txt")"
-  if [[ -n "$EXP_SHA" ]]; then
-    (cd "$TMP_DIR" && echo "${EXP_SHA}  ${PANEL_TAR}" | sha256sum -c -)
-    echo "  -> SHA-256 校验通过"
-  fi
+if ! curl -fsSL -o "${TMP_DIR}/SHA256SUMS.txt" "$(gh_url "${BASE_DL}/SHA256SUMS.txt")"; then
+  echo "❌ 下载 SHA256SUMS.txt 失败，已中止安装（拒绝跳过完整性校验）" >&2
+  exit 1
 fi
+EXP_SHA="$(awk -v f="${PANEL_TAR}" '$2==f {print $1; exit}' "${TMP_DIR}/SHA256SUMS.txt")"
+if [[ -z "$EXP_SHA" ]]; then
+  echo "❌ SHA256SUMS.txt 中未找到 ${PANEL_TAR} 的校验摘要，已中止安装" >&2
+  exit 1
+fi
+(cd "$TMP_DIR" && echo "${EXP_SHA}  ${PANEL_TAR}" | sha256sum -c -) || {
+  echo "❌ ${PANEL_TAR} SHA-256 校验失败，文件可能被篡改或下载损坏" >&2
+  exit 1
+}
+echo "  -> SHA-256 校验通过"
 mkdir -p "${TMP_DIR}/panel-ext"
 tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "${TMP_DIR}/panel-ext"
 PANEL_BIN="$(find "${TMP_DIR}/panel-ext" -name mam-panel -type f | head -n 1)"
