@@ -212,6 +212,10 @@ func buildCoreUpdatesSummary(mosCur, mihCur, sbCur string) CoreUpdatesSummary {
 	mc, ml, mup := compareCoreVersion(mosCur, mosLat)
 	hc, hl, hup := compareCoreVersion(mihCur, mihLat)
 	sc, sl, sup := compareCoreVersion(sbCur, sbLat)
+	// reF1nd 是独立平行增强分支，不拿官方版版本号对其误报「有新版」
+	if strings.Contains(strings.ToLower(sbCur), "ref1nd") {
+		sup = false
+	}
 	pItem := buildPanelUpdateItem()
 
 	var ts int64
