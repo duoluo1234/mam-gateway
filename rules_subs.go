@@ -1306,9 +1306,17 @@ func ghGetJSON(targetURL string) ([]byte, error) {
 		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
 	}
 	b, status, err := doReq(cliProxy)
-	// 代理失败、超时、或出口 IP 触发 GitHub 匿名限流 (403/429) / 5xx 时，自动回退直连重试
+	// 代理失败、超时、或出口 IP 触发 GitHub 匿名限流 (403/429) / 5xx 时，
+	// 强制通过物理网卡直连（绕过 utun 透明代理，换用宽带本地 IP 配额）重试一次
 	if err != nil || status == 403 || status == 429 || status >= 500 {
-		cliDirect := &http.Client{Timeout: 12 * time.Second}
+		physIface := detectPhysicalIface()
+		cliDirect := &http.Client{
+			Timeout: 12 * time.Second,
+			Transport: &http.Transport{
+				DialContext:       newPhysicalDirectDialer(10*time.Second, physIface, "tcp").DialContext,
+				DisableKeepAlives: true,
+			},
+		}
 		if b2, st2, err2 := doReq(cliDirect); err2 == nil && st2 < 400 {
 			return b2, nil
 		} else if err != nil && err2 != nil {
