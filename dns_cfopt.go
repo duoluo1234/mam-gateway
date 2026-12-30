@@ -1121,9 +1121,144 @@ func lookupRealIPv4Trusted(ctx context.Context, domain string) net.IP {
 	return queryDoH("https://1.1.1.1/dns-query", false)
 }
 
+// isCNDNSPoisonedForCF 在已确认境外 DoH 返回真 CF IP 的前提下，检查国内 DNS（223.5.5.5）是否返回了非 CF 投毒 IP
+// （如 www.nodeseek.com 被 GFW 污染为 162.125.7.1）。若国内 DNS 查询失败或超时则返回 false，避免抖动误杀。
+func isCNDNSPoisonedForCF(ctx context.Context, domain string) bool {
+	physIface := detectPhysicalIface()
+	r := &net.Resolver{
+		PreferGo: true,
+		Dial: func(dctx context.Context, network, address string) (net.Conn, error) {
+			return newPhysicalDirectDialer(1800*time.Millisecond, physIface, "udp4").DialContext(dctx, "udp4", "223.5.5.5:53")
+		},
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2200*time.Millisecond)
+	defer cancel()
+	ips, err := r.LookupIP(cctx, "ip4", domain)
+	if err != nil || len(ips) == 0 {
+		return false
+	}
+	hasValidV4 := false
+	for _, ip := range ips {
+		if v4 := ip.To4(); v4 != nil {
+			hasValidV4 = true
+			if isCloudflareIP(v4) {
+				return false
+			}
+		}
+	}
+	return hasValidV4
+}
+
+func cfRegistrableRoot(host string) string {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return ""
+	}
+	if u, err := url.Parse(h); err == nil && u.Hostname() != "" {
+		h = strings.ToLower(u.Hostname())
+	} else if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		h = parsedHost
+	}
+	h = strings.TrimSuffix(h, ".")
+	parts := strings.Split(h, ".")
+	if len(parts) <= 2 {
+		return h
+	}
+	last2 := parts[len(parts)-2] + "." + parts[len(parts)-1]
+	switch last2 {
+	case "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
+		"com.tw", "org.tw", "net.tw", "edu.tw", "gov.tw",
+		"com.hk", "org.hk", "net.hk",
+		"co.uk", "org.uk", "ac.uk",
+		"co.jp", "ne.jp", "or.jp",
+		"com.au", "com.sg", "com.br":
+		if len(parts) >= 3 {
+			return parts[len(parts)-3] + "." + last2
+		}
+	}
+	return last2
+}
+
+func extractRedirectTargetRoot(baseDomain, loc string) string {
+	loc = strings.TrimSpace(loc)
+	if loc == "" {
+		return ""
+	}
+	if strings.HasPrefix(loc, "/") {
+		return cfRegistrableRoot(baseDomain)
+	}
+	u, err := url.Parse(loc)
+	if err != nil || u.Hostname() == "" {
+		return cfRegistrableRoot(baseDomain)
+	}
+	return cfRegistrableRoot(u.Hostname())
+}
+
+// compareDirectVsProxyCF 对比物理直连与代理 HEAD 响应，自动识破源站地理锁区（如 cnbeta.com.tw 直连 302 跳 msn.com、代理 200）。
+func compareDirectVsProxyCF(domain string, directCode int, directLoc string, proxyCode int, proxyLoc string) (string, string) {
+	if proxyCode <= 0 {
+		return "direct", "直连可达 · CF-Ray"
+	}
+	baseRoot := cfRegistrableRoot(domain)
+	isRedirect := func(code int) bool {
+		return code == 301 || code == 302 || code == 303 || code == 307 || code == 308
+	}
+	// 1. 直连返回异域重定向（跳转到另一个完全不同的主域名），但代理正常返回 200 或跳向本站/不同目标
+	if isRedirect(directCode) {
+		dirRoot := extractRedirectTargetRoot(domain, directLoc)
+		if dirRoot != "" && dirRoot != baseRoot {
+			prxRoot := ""
+			if isRedirect(proxyCode) {
+				prxRoot = extractRedirectTargetRoot(domain, proxyLoc)
+			}
+			if !isRedirect(proxyCode) || prxRoot != dirRoot {
+				return "proxy", "锁区跳转 · 走代理"
+			}
+		}
+	}
+	// 2. 直连被拒/地理封锁（401/403/429/451/5xx），而代理可正常访问（2xx/3xx）
+	if (directCode == 401 || directCode == 403 || directCode == 429 || directCode == 451 || directCode >= 500) &&
+		(proxyCode >= 200 && proxyCode < 400) {
+		return "proxy", "地区受限 · 走代理"
+	}
+	return "direct", "直连可达 · CF-Ray"
+}
+
+func probeCFProxyHead(ctx context.Context, domain string) (int, string) {
+	pURL, err := url.Parse("http://127.0.0.1:7890")
+	if err != nil {
+		return 0, ""
+	}
+	tr := &http.Transport{
+		Proxy:             http.ProxyURL(pURL),
+		DisableKeepAlives: true,
+	}
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   3 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+domain+"/", nil)
+	if err != nil {
+		return 0, ""
+	}
+	req.Header.Set("User-Agent", "mam-cf-probe/1.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, ""
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode, strings.TrimSpace(resp.Header.Get("Location"))
+}
+
 // probeCFDirectReachable 强制从物理网卡直连（不走代理）向 CF 优选边缘 IP 发起带真实 SNI 的 TLS 握手与 HEAD 探测，
-// 验证该域名在国内直连下是否真实无 SNI 阻断且具备 Cloudflare 边缘特征（cf-ray / server: cloudflare）。
+// 并叠加「国内 DNS 污染一票否决」与「直连 vs 代理双端响应对照」，精准识别被墙站与地理锁区站。
 func probeCFDirectReachable(ctx context.Context, domain string, cfIPs ...string) (string, string) {
+	if isCNDNSPoisonedForCF(ctx, domain) {
+		return "proxy", "DNS被污染 · 走代理"
+	}
 	var targets []string
 	for _, raw := range cfIPs {
 		ip := strings.TrimSpace(raw)
@@ -1177,7 +1312,12 @@ func probeCFDirectReachable(ctx context.Context, domain string, cfIPs ...string)
 		cfRay := strings.TrimSpace(resp.Header.Get("CF-Ray"))
 		srv := strings.ToLower(strings.TrimSpace(resp.Header.Get("Server")))
 		if cfRay != "" || strings.Contains(srv, "cloudflare") {
-			return "direct", "直连可达 · CF-Ray"
+			directCode := resp.StatusCode
+			directLoc := strings.TrimSpace(resp.Header.Get("Location"))
+			prxCtx, prxCancel := context.WithTimeout(ctx, 3200*time.Millisecond)
+			proxyCode, proxyLoc := probeCFProxyHead(prxCtx, domain)
+			prxCancel()
+			return compareDirectVsProxyCF(domain, directCode, directLoc, proxyCode, proxyLoc)
 		}
 		lastReason = "非CF边缘 · 走代理"
 	}
