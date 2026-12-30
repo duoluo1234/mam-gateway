@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -369,6 +370,14 @@ func probeCFEdgeAllowsGeneralSites(ipStr string, physIface string) bool {
 	cfRay := strings.TrimSpace(resp.Header.Get("CF-Ray"))
 	srv := strings.ToLower(strings.TrimSpace(resp.Header.Get("Server")))
 	return cfRay != "" || strings.Contains(srv, "cloudflare") || (resp.StatusCode >= 200 && resp.StatusCode < 400)
+}
+
+// isCFEdgeHealthy 综合校验边缘 IP 的延迟连通性（/cdn-cgi/trace）与普通第三方 CF 站点可达性（防 1034）。
+func isCFEdgeHealthy(ipStr string, physIface string) bool {
+	if _, _, ok := probeTCPOrCFEdge(ipStr, 443, true, physIface); !ok {
+		return false
+	}
+	return probeCFEdgeAllowsGeneralSites(ipStr, physIface)
 }
 
 func probeCFEdgeDownloadSpeed(ipStr string, physIface string) float64 {
@@ -755,6 +764,7 @@ func collectEffectiveHostsOptMap(st DNSHostsOptState) map[string][]string {
 		if len(bestIPs) > 0 {
 			excl := buildLowerSet(st.CFExcluded)
 			proxyForced := loadMosDNSRuleDomainSet(filepath.Join(mosdnsRulesDir, "proxy_domains.txt"))
+			hasDirectCF := false
 			for _, cd := range st.CFDiscovered {
 				dom := strings.ToLower(strings.TrimSpace(cd.Domain))
 				if dom == "" || !isSafeHostsDomain(dom) || excl[dom] || proxyForced[dom] {
@@ -768,6 +778,15 @@ func collectEffectiveHostsOptMap(st DNSHostsOptState) map[string][]string {
 					continue
 				}
 				out[dom] = append([]string{}, bestIPs...)
+				hasDirectCF = true
+			}
+			// 若存在生效的直连 CF 站点，自动对齐 Cloudflare Turnstile 验证域同源直连优选，
+			// 避免主站直连而验盾脚本走代理导致的出口 IP 分裂与反复弹盾卡顿（可手工排除覆盖）
+			const cfChallengeDom = "challenges.cloudflare.com"
+			if hasDirectCF && !excl[cfChallengeDom] && !proxyForced[cfChallengeDom] {
+				if _, exists := out[cfChallengeDom]; !exists {
+					out[cfChallengeDom] = append([]string{}, bestIPs...)
+				}
 			}
 		}
 	}
@@ -1254,6 +1273,10 @@ func syncCFDirectDomainsFile(st DNSHostsOptState, hostsMap map[string][]string, 
 			activeCFAutoDirect[dom] = true
 		}
 	}
+	const cfChallengeDom = "challenges.cloudflare.com"
+	if len(activeCFAutoDirect) > 0 && !excl[cfChallengeDom] && !proxyForced[cfChallengeDom] {
+		activeCFAutoDirect[cfChallengeDom] = true
+	}
 	// 清空旧版写入 direct_domains.txt 的自动 CF 托管块（hosts.txt 已在 MosDNS 顶部返回优选 IP，
 	// 不再把海外 CF 域名塞进 direct_domains.txt 查国内 DNS，彻底避免污染与绕过 AI/GFW 规则）
 	next := replaceManagedTextBlock(string(rawBytes), mosdnsCFDirectBegin, mosdnsCFDirectEnd, nil)
@@ -1316,7 +1339,7 @@ func collectRecentActiveHosts() []activeHostHit {
 		if h == "" || net.ParseIP(h) != nil || !strings.Contains(h, ".") || !isSafeHostsDomain(h) {
 			continue
 		}
-		if strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".lan") || strings.HasSuffix(h, ".arpa") || h == "cloudflare.com" || strings.HasSuffix(h, ".cloudflare.com") {
+		if strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".lan") || strings.HasSuffix(h, ".arpa") || h == "cloudflare.com" || (strings.HasSuffix(h, ".cloudflare.com") && h != "challenges.cloudflare.com") {
 			continue
 		}
 		srcIP := normalizeActiveClientIP(c.Metadata.SourceIP)
@@ -1397,6 +1420,37 @@ func lookupRealIPv4Trusted(ctx context.Context, domain string) net.IP {
 
 // isCNDNSPoisonedForCF 在已确认境外 DoH 返回真 CF IP 的前提下，检查国内 DNS（223.5.5.5）是否返回了非 CF 投毒 IP
 // （如 www.nodeseek.com 被 GFW 污染为 162.125.7.1）。若国内 DNS 查询失败或超时则返回 false，避免抖动误杀。
+// classifyCNDNSForCF 分类国内 DNS 返回的 IPv4 结果：
+//   - "cf": 含 Cloudflare IP（未被污染）
+//   - "cn_geodns": 含公网中国大陆 IP（国内外双线分流/国内合法 CDN，非 GFW 污染）
+//   - "poisoned": 仅含非 CF 且非国内公网 IP（如海外投毒 IP 或 127.0.0.1/0.0.0.0）
+//   - "empty": 无有效 IPv4
+func classifyCNDNSForCF(ips []net.IP, isChinaPublicIP func(net.IP) bool) string {
+	hasValidV4 := false
+	hasCNPublic := false
+	for _, ip := range ips {
+		if v4 := ip.To4(); v4 != nil {
+			hasValidV4 = true
+			if isCloudflareIP(v4) {
+				return "cf"
+			}
+			if isAllowedHostsProbeIP(v4) && isChinaPublicIP != nil && isChinaPublicIP(v4) {
+				hasCNPublic = true
+			}
+		}
+	}
+	if !hasValidV4 {
+		return "empty"
+	}
+	if hasCNPublic {
+		return "cn_geodns"
+	}
+	return "poisoned"
+}
+
+// isCNDNSPoisonedForCF 在已确认境外 DoH 返回真 CF IP 的前提下，检查国内 DNS（223.5.5.5）是否返回了非 CF 投毒 IP
+// （如 www.nodeseek.com 被 GFW 污染为 157.240.x.x）。若国内返回中国大陆公网 CDN（GeoDNS 双线分流）或查询超时，
+// 均返回 false，避免误杀正常双线站点或因瞬时抖动误杀。
 func isCNDNSPoisonedForCF(ctx context.Context, domain string) bool {
 	physIface := detectPhysicalIface()
 	r := &net.Resolver{
@@ -1411,16 +1465,9 @@ func isCNDNSPoisonedForCF(ctx context.Context, domain string) bool {
 	if err != nil || len(ips) == 0 {
 		return false
 	}
-	hasValidV4 := false
-	for _, ip := range ips {
-		if v4 := ip.To4(); v4 != nil {
-			hasValidV4 = true
-			if isCloudflareIP(v4) {
-				return false
-			}
-		}
-	}
-	return hasValidV4
+	return classifyCNDNSForCF(ips, func(v4 net.IP) bool {
+		return isChinaOrPrivateIP(v4.String())
+	}) == "poisoned"
 }
 
 func cfRegistrableRoot(host string) string {
@@ -1445,7 +1492,13 @@ func cfRegistrableRoot(host string) string {
 		"com.hk", "org.hk", "net.hk",
 		"co.uk", "org.uk", "ac.uk",
 		"co.jp", "ne.jp", "or.jp",
-		"com.au", "com.sg", "com.br":
+		"com.au", "com.sg", "com.br",
+		// 公共多租户托管后缀：每个 3 级子域属于独立租户，绝不能按 2 级根互相连坐
+		"workers.dev", "pages.dev", "r2.dev",
+		"github.io", "gitlab.io", "vercel.app", "netlify.app",
+		"herokuapp.com", "appspot.com", "azurewebsites.net",
+		"cloudfront.net", "amazonaws.com", "blogspot.com",
+		"wordpress.com", "eu.org", "us.kg", "dpdns.org":
 		if len(parts) >= 3 {
 			return parts[len(parts)-3] + "." + last2
 		}
@@ -1493,8 +1546,9 @@ func compareDirectVsProxyCF(domain string, directCode int, directLoc string, dir
 			}
 		}
 	}
-	// 2. 直连被拒/地理封锁（401/403/429/451/5xx），而代理可真实正常访问（2xx 或同站 3xx）；
+	// 2. 直连被拒/地理封锁（401/403/451）或瞬时限流/源站波动（429/5xx），而代理可真实正常访问（2xx 或同站 3xx）；
 	//    排除 CF 通用人机盾（cf-mitigated: challenge）以及代理端本身被反爬踢往无关外站的 3xx。
+	//    注意：429 / 5xx 属于可恢复的临时异常，标为「直连响应异常」以纳入后续自动复检且不触发同主域连坐。
 	if (directCode == 401 || directCode == 403 || directCode == 429 || directCode == 451 || directCode >= 500) && !directChallenge {
 		proxyHealthy := proxyCode >= 200 && proxyCode < 300
 		if !proxyHealthy && isRedirect(proxyCode) {
@@ -1502,6 +1556,9 @@ func compareDirectVsProxyCF(domain string, directCode int, directLoc string, dir
 			proxyHealthy = (prxRoot == "" || prxRoot == baseRoot)
 		}
 		if proxyHealthy {
+			if directCode == 429 || directCode >= 500 {
+				return "proxy", fmt.Sprintf("直连响应异常(HTTP %d) · 走代理", directCode)
+			}
 			return "proxy", "地区受限 · 走代理"
 		}
 	}
@@ -1576,7 +1633,12 @@ func probeCFDirectReachable(ctx context.Context, domain string, cfIPs ...string)
 		if err := tlsConn.HandshakeContext(pctx); err != nil {
 			_ = rawConn.Close()
 			cancel()
-			lastReason = "SNI受阻/证书不符 · 走代理"
+			var netErr net.Error
+			if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+				lastReason = "TLS握手超时 · 走代理"
+			} else {
+				lastReason = "SNI受阻/证书不符 · 走代理"
+			}
 			continue
 		}
 		reqStr := fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: text/html,application/xhtml+xml,*/*;q=0.8\r\nConnection: close\r\n\r\n", domain, cfProbeBrowserUA)
@@ -1629,19 +1691,23 @@ func applyCFParentDomainCohesion(st *DNSHostsOptState) bool {
 			}
 		}
 	}
-	if len(blockedRoots) == 0 {
-		return false
-	}
 	changed := false
 	for i := range st.CFDiscovered {
 		cd := &st.CFDiscovered[i]
+		root := cfRegistrableRoot(cd.Domain)
 		if strings.EqualFold(strings.TrimSpace(cd.RouteMode), "proxy") {
+			// 若原受限子域已恢复或移出，自动释放同主域曾被连坐的子域以触发下轮复检
+			if strings.Contains(cd.RouteReason, "主域受限联动") && (root == "" || !blockedRoots[root]) {
+				cd.RouteMode = ""
+				cd.RouteReason = ""
+				changed = true
+			}
 			continue
 		}
 		if strings.Contains(cd.RouteReason, "手工强制直连") || strings.Contains(cd.RouteReason, "手工恢复优选") {
 			continue
 		}
-		if root := cfRegistrableRoot(cd.Domain); root != "" && blockedRoots[root] {
+		if root != "" && blockedRoots[root] {
 			cd.RouteMode = "proxy"
 			cd.RouteReason = "主域受限联动 · 走代理"
 			changed = true
@@ -1982,30 +2048,44 @@ func startDNSHostsOptScheduler() {
 					}
 				} else {
 					physIface := detectPhysicalIface()
-					if _, _, ok := probeTCPOrCFEdge(st.CFRanked[0].IP, 443, true, physIface); !ok {
+					// 校验实际绑定的 Top 1 与 Top 2 边缘 IP（同时覆盖延迟与防 1034 普通站点可达性）
+					checkLimit := 2
+					if len(st.CFRanked) < checkLimit {
+						checkLimit = len(st.CFRanked)
+					}
+					needReopt := false
+					for slot := 0; slot < checkLimit; slot++ {
+						if isCFEdgeHealthy(st.CFRanked[slot].IP, physIface) {
+							continue
+						}
 						time.Sleep(1500 * time.Millisecond)
-						if _, _, ok2 := probeTCPOrCFEdge(st.CFRanked[0].IP, 443, true, physIface); !ok2 {
-							// 优先尝试 Top 2 / Top 3 热备秒切，避免 10 秒全网重测期间断流
-							promoted := false
-							for idx := 1; idx < len(st.CFRanked) && idx <= 2; idx++ {
-								if _, _, bakOK := probeTCPOrCFEdge(st.CFRanked[idx].IP, 443, true, physIface); bakOK {
-									st.CFRanked[0], st.CFRanked[idx] = st.CFRanked[idx], st.CFRanked[0]
-									st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
-									syncCFDiscoveredBoundIP(&st)
-									rankedUpdated = true
-									promoted = true
-									break
-								}
+						if isCFEdgeHealthy(st.CFRanked[slot].IP, physIface) {
+							continue
+						}
+						// 优先从后续候选中热切一个健康 IP 替换，避免 10 秒全网重测期间断流
+						promoted := false
+						for idx := checkLimit; idx < len(st.CFRanked); idx++ {
+							if isCFEdgeHealthy(st.CFRanked[idx].IP, physIface) {
+								st.CFRanked[slot], st.CFRanked[idx] = st.CFRanked[idx], st.CFRanked[slot]
+								st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
+								syncCFDiscoveredBoundIP(&st)
+								rankedUpdated = true
+								promoted = true
+								break
 							}
-							if !promoted {
-								ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR, st.CFRanked...)
-								if len(ranked) > 0 {
-									st.CFRanked = ranked
-									st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
-									syncCFDiscoveredBoundIP(&st)
-									rankedUpdated = true
-								}
-							}
+						}
+						if !promoted {
+							needReopt = true
+							break
+						}
+					}
+					if needReopt {
+						ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR, st.CFRanked...)
+						if len(ranked) > 0 {
+							st.CFRanked = ranked
+							st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
+							syncCFDiscoveredBoundIP(&st)
+							rankedUpdated = true
 						}
 					}
 				}

@@ -171,7 +171,7 @@ curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install
 预构建多架构镜像（`linux/amd64` + `linux/arm64`）发布在 GitHub Container Registry：
 
 ```bash
-docker pull ghcr.io/duoluo1234/mam-gateway:v1.8.7
+docker pull ghcr.io/duoluo1234/mam-gateway:v1.8.8
 # 或: docker pull ghcr.io/duoluo1234/mam-gateway:latest
 ```
 
@@ -183,19 +183,19 @@ cd mam-gateway/docker
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-指定版本：`MAM_IMAGE=ghcr.io/duoluo1234/mam-gateway:v1.8.7 docker compose -f docker-compose.ghcr.yml up -d`。
+指定版本：`MAM_IMAGE=ghcr.io/duoluo1234/mam-gateway:v1.8.8 docker compose -f docker-compose.ghcr.yml up -d`。
 
-无法访问 Registry 时，可下载 Release 中的 `mam-gateway-v1.8.7-docker-amd64.tar.gz` 或 `mam-gateway-v1.8.7-docker-arm64.tar.gz` 后执行：
+无法访问 Registry 时，可下载 Release 中的 `mam-gateway-v1.8.8-docker-amd64.tar.gz` 或 `mam-gateway-v1.8.8-docker-arm64.tar.gz` 后执行：
 
 ```bash
-docker load < mam-gateway-v1.8.7-docker-amd64.tar.gz   # arm64 使用 -arm64 归档
+docker load < mam-gateway-v1.8.8-docker-amd64.tar.gz   # arm64 使用 -arm64 归档
 ```
 
-导入后的本地镜像标签为 `mam-gateway:v1.8.7-amd64` / `mam-gateway:v1.8.7-arm64`，可用导入的本地镜像启动：
+导入后的本地镜像标签为 `mam-gateway:v1.8.8-amd64` / `mam-gateway:v1.8.8-arm64`，可用导入的本地镜像启动：
 
 ```bash
-MAM_IMAGE=mam-gateway:v1.8.7-amd64 docker compose -f docker-compose.ghcr.yml up -d
-# arm64 使用 MAM_IMAGE=mam-gateway:v1.8.7-arm64
+MAM_IMAGE=mam-gateway:v1.8.8-amd64 docker compose -f docker-compose.ghcr.yml up -d
+# arm64 使用 MAM_IMAGE=mam-gateway:v1.8.8-arm64
 ```
 
 `install.sh --docker` 的本地构建模式仍保留，可用 `docker compose up -d` 使用本地构建的 `mam-gateway:latest`。
@@ -222,7 +222,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o mam
 构建完整离线发行包（需先将官方 `mosdns`、`mihomo`、`sing-box` 置于 `cores/linux-amd64/` 或 `cores/linux-arm64/`）：
 
 ```bash
-ARCH=amd64 VER=v1.8.7 bash package.sh
+ARCH=amd64 VER=v1.8.8 bash package.sh
 ```
 
 ---
