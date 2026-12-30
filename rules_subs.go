@@ -280,6 +280,90 @@ func resolveRuleProviderSpec(it RuleItem) (format, behavior, ext string) {
 	return
 }
 
+// ruleLayerRank 与前端 ruleLayerInfo 保持 100% 一致的 L1→L5 分层权重，
+// 用于内核切换或自动归位时做稳定排序（同层保持用户手工相对顺序）。
+func ruleLayerRank(it RuleItem) int {
+	key := strings.ToLower(strings.TrimSpace(it.Key))
+	k := strings.ToLower(strings.TrimSpace(it.Key + " " + it.Name + " " + it.URL))
+	if it.Kind == "mrs_ipcidr" || it.Kind == "yaml_ipcidr" {
+		if key == "mrs-private-ip" || strings.Contains(k, "private") {
+			return 50
+		}
+		if key == "mrs-cn-ip" || strings.Contains(k, "/geoip/cn.") {
+			return 60
+		}
+		return 54
+	}
+	if it.Target == "REJECT" || key == "mrs-ads" || strings.Contains(k, "block-quic") {
+		return 5
+	}
+	if key == "mrs-private" || strings.Contains(k, "private") {
+		return 8
+	}
+	if it.Kind == "custom" {
+		return 12
+	}
+	if key == "mrs-gfw" {
+		return 42
+	}
+	if key == "mrs-non-cn" || strings.Contains(k, "geolocation-!cn") {
+		return 44
+	}
+	if key == "mrs-cn" || strings.Contains(k, "/geosite/cn.") {
+		return 46
+	}
+	if strings.Contains(key, "@cn") || strings.HasSuffix(key, "-cn") ||
+		strings.Contains(key, "game-dl") || strings.Contains(key, "tracker") ||
+		strings.Contains(key, "mrs-pt") || strings.Contains(key, "apple-update") ||
+		strings.Contains(key, "ai-cn") || strings.Contains(key, "bilibili") ||
+		(it.Target == "DIRECT" && (strings.Contains(k, "国内") || strings.Contains(k, "直连") || strings.Contains(k, "下载") || strings.Contains(k, "pt") || strings.Contains(k, "tracker"))) {
+		return 16
+	}
+	switch key {
+	case "mrs-ai-noncn", "mrs-social-noncn", "mrs-dev", "mrs-google", "mrs-apple", "mrs-microsoft", "mrs-steam", "mrs-games", "mrs-entertainment", "mrs-comm":
+		return 32
+	}
+	return 22
+}
+
+// normalizeRulesStateOrder 按 L1→L5 拓扑权重做稳定排序（同层保持原顺序），返回是否发生了顺序调整。
+func normalizeRulesStateOrder(st *RulesState) bool {
+	if st == nil || len(st.Items) <= 1 {
+		return false
+	}
+	before := make([]string, len(st.Items))
+	for i, it := range st.Items {
+		before[i] = it.ID + "|" + it.Key
+	}
+	sort.SliceStable(st.Items, func(i, j int) bool {
+		return ruleLayerRank(st.Items[i]) < ruleLayerRank(st.Items[j])
+	})
+	for i, it := range st.Items {
+		if before[i] != it.ID+"|"+it.Key {
+			return true
+		}
+	}
+	return false
+}
+
+// ensureNormalizedRulesStateOrder 在内核切换前自动修复跨层乱序（如 IP 规则误排在域名兜底前），
+// 保证切换后 Mihomo / sing-box 均以干净的 L1→L5 拓扑运行，无需手动点击修复排序。
+func ensureNormalizedRulesStateOrder() bool {
+	st := loadRulesState()
+	if !normalizeRulesStateOrder(&st) {
+		return false
+	}
+	_ = saveRulesStateFile(st)
+	if mihomoCfgPath != nil && strings.TrimSpace(*mihomoCfgPath) != "" {
+		if raw, err := os.ReadFile(*mihomoCfgPath); err == nil && len(raw) > 0 {
+			if nextCfg, err := replaceRulesSectionInConfig(string(raw), st); err == nil && nextCfg != string(raw) {
+				_ = atomicWriteFile(*mihomoCfgPath, []byte(nextCfg), 0o600)
+			}
+		}
+	}
+	return true
+}
+
 func buildRulesSectionYAML(st RulesState) string {
 	return buildRulesSectionYAMLWithPinned(st, nil)
 }

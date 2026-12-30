@@ -491,6 +491,29 @@ func TestSyncHostsOptToMihomoConfigRoundTrip(t *testing.T) {
 	}
 }
 
+func TestNormalizeRulesStateOrderMovesIPRulesAfterDomainFallback(t *testing.T) {
+	st := RulesState{
+		Items: []RuleItem{
+			{ID: "priv", Key: "mrs-private", Kind: "mrs_domain", Target: "DIRECT", Enabled: true},
+			{ID: "vowifi-ip", Key: "vowifi-uk-ip", Kind: "yaml_ipcidr", Target: "🇦🇹 奥地利节点", Enabled: true},
+			{ID: "gfw", Key: "mrs-gfw", Kind: "mrs_domain", Target: "🚀 默认代理", Enabled: true},
+			{ID: "non-cn", Key: "mrs-non-cn", Kind: "mrs_domain", Target: "🚀 默认代理", Enabled: true},
+			{ID: "cn-ip", Key: "mrs-cn-ip", Kind: "mrs_ipcidr", Target: "DIRECT", Enabled: true},
+		},
+	}
+	if !normalizeRulesStateOrder(&st) {
+		t.Fatalf("expected vowifi-uk-ip to be reordered after mrs-non-cn")
+	}
+	order := make([]string, len(st.Items))
+	for i, it := range st.Items {
+		order[i] = it.Key
+	}
+	want := "mrs-private,mrs-gfw,mrs-non-cn,vowifi-uk-ip,mrs-cn-ip"
+	if strings.Join(order, ",") != want {
+		t.Fatalf("unexpected order: got %s, want %s", strings.Join(order, ","), want)
+	}
+}
+
 func TestApplyCFParentDomainCohesionAndPrune(t *testing.T) {
 	st := DNSHostsOptState{
 		CFDiscovered: []CFDiscoveredDomain{

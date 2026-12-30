@@ -1305,6 +1305,9 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 	mihomoTxnMu.Lock()
 	defer mihomoTxnMu.Unlock()
 
+	// 切换内核前自动按 L1→L5 稳定归位跨层乱序规则（如 IP 规则误排在 GFW/海外兜底之前），切换后免手动点修复排序
+	_ = ensureNormalizedRulesStateOrder()
+
 	cur := getBackendInfo().Active
 	if target == "sing-box" {
 		cfgBytes, rep, err := compileSingBoxConfig()
