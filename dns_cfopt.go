@@ -1246,8 +1246,11 @@ func extractRedirectTargetRoot(baseDomain, loc string) string {
 	return cfRegistrableRoot(u.Hostname())
 }
 
-// compareDirectVsProxyCF 对比物理直连与代理 HEAD 响应，自动识破源站地理锁区（如 cnbeta.com.tw 直连 302 跳 msn.com、代理 200）。
-func compareDirectVsProxyCF(domain string, directCode int, directLoc string, proxyCode int, proxyLoc string) (string, string) {
+const cfProbeBrowserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+// compareDirectVsProxyCF 对比物理直连与代理 HEAD 响应，自动识破源站地理锁区（如 cnbeta.com.tw 直连 302 跳 msn.com、代理 200），
+// 同时避免把 CF 通用人机盾（cf-mitigated: challenge）或 PT/防爬站的异域反爬跳转（如代理 302 跳 google.com）误判为地区受限。
+func compareDirectVsProxyCF(domain string, directCode int, directLoc string, directChallenge bool, proxyCode int, proxyLoc string) (string, string) {
 	if proxyCode <= 0 {
 		return "direct", "直连可达 · CF-Ray"
 	}
@@ -1268,10 +1271,17 @@ func compareDirectVsProxyCF(domain string, directCode int, directLoc string, pro
 			}
 		}
 	}
-	// 2. 直连被拒/地理封锁（401/403/429/451/5xx），而代理可正常访问（2xx/3xx）
-	if (directCode == 401 || directCode == 403 || directCode == 429 || directCode == 451 || directCode >= 500) &&
-		(proxyCode >= 200 && proxyCode < 400) {
-		return "proxy", "地区受限 · 走代理"
+	// 2. 直连被拒/地理封锁（401/403/429/451/5xx），而代理可真实正常访问（2xx 或同站 3xx）；
+	//    排除 CF 通用人机盾（cf-mitigated: challenge）以及代理端本身被反爬踢往无关外站的 3xx。
+	if (directCode == 401 || directCode == 403 || directCode == 429 || directCode == 451 || directCode >= 500) && !directChallenge {
+		proxyHealthy := proxyCode >= 200 && proxyCode < 300
+		if !proxyHealthy && isRedirect(proxyCode) {
+			prxRoot := extractRedirectTargetRoot(domain, proxyLoc)
+			proxyHealthy = (prxRoot == "" || prxRoot == baseRoot)
+		}
+		if proxyHealthy {
+			return "proxy", "地区受限 · 走代理"
+		}
 	}
 	return "direct", "直连可达 · CF-Ray"
 }
@@ -1296,7 +1306,8 @@ func probeCFProxyHead(ctx context.Context, domain string) (int, string) {
 	if err != nil {
 		return 0, ""
 	}
-	req.Header.Set("User-Agent", "mam-cf-probe/1.0")
+	req.Header.Set("User-Agent", cfProbeBrowserUA)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, ""
@@ -1346,7 +1357,7 @@ func probeCFDirectReachable(ctx context.Context, domain string, cfIPs ...string)
 			lastReason = "SNI受阻/证书不符 · 走代理"
 			continue
 		}
-		reqStr := fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: mam-cf-probe/1.0\r\nConnection: close\r\n\r\n", domain)
+		reqStr := fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: text/html,application/xhtml+xml,*/*;q=0.8\r\nConnection: close\r\n\r\n", domain, cfProbeBrowserUA)
 		if _, err := tlsConn.Write([]byte(reqStr)); err != nil {
 			_ = tlsConn.Close()
 			cancel()
@@ -1366,10 +1377,11 @@ func probeCFDirectReachable(ctx context.Context, domain string, cfIPs ...string)
 		if cfRay != "" || strings.Contains(srv, "cloudflare") {
 			directCode := resp.StatusCode
 			directLoc := strings.TrimSpace(resp.Header.Get("Location"))
+			directChallenge := strings.EqualFold(strings.TrimSpace(resp.Header.Get("CF-Mitigated")), "challenge")
 			prxCtx, prxCancel := context.WithTimeout(ctx, 3200*time.Millisecond)
 			proxyCode, proxyLoc := probeCFProxyHead(prxCtx, domain)
 			prxCancel()
-			return compareDirectVsProxyCF(domain, directCode, directLoc, proxyCode, proxyLoc)
+			return compareDirectVsProxyCF(domain, directCode, directLoc, directChallenge, proxyCode, proxyLoc)
 		}
 		lastReason = "非CF边缘 · 走代理"
 	}

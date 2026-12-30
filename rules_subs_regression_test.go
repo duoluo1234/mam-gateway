@@ -417,22 +417,32 @@ func TestApplyCFDirectProxyCustomEntriesCleansLegacyAndStripsExact(t *testing.T)
 
 func TestCompareDirectVsProxyCFDetectsGeoBlockAndRedirect(t *testing.T) {
 	// 1. Geo-block cross-domain redirect (like cnbeta.com.tw -> msn.com on CN IP, 200 on proxy)
-	mode, reason := compareDirectVsProxyCF("www.cnbeta.com.tw", 302, "https://www.msn.com/zh-cn/channel/source/cnBeta", 200, "")
+	mode, reason := compareDirectVsProxyCF("www.cnbeta.com.tw", 302, "https://www.msn.com/zh-cn/channel/source/cnBeta", false, 200, "")
 	if mode != "proxy" || !strings.Contains(reason, "锁区跳转") {
 		t.Fatalf("expected proxy/锁区跳转, got %s / %s", mode, reason)
 	}
 	// 2. Geo-block HTTP 403/451 on CN IP, 200 on proxy
-	mode, reason = compareDirectVsProxyCF("api.example.com", 403, "", 200, "")
+	mode, reason = compareDirectVsProxyCF("api.example.com", 403, "", false, 200, "")
 	if mode != "proxy" || !strings.Contains(reason, "地区受限") {
 		t.Fatalf("expected proxy/地区受限, got %s / %s", mode, reason)
 	}
 	// 3. Same-site login redirect on both direct and proxy (like PT sites)
-	mode, _ = compareDirectVsProxyCF("open.cd", 302, "https://open.cd/login.php", 302, "https://open.cd/login.php")
+	mode, _ = compareDirectVsProxyCF("open.cd", 302, "https://open.cd/login.php", false, 302, "https://open.cd/login.php")
 	if mode != "direct" {
 		t.Fatalf("expected direct for same-site redirect, got %s", mode)
 	}
-	// 4. Proxy unavailable gracefully trusts direct reachability
-	mode, _ = compareDirectVsProxyCF("open.cd", 200, "", 0, "")
+	// 4. Generic CF bot challenge (cf-mitigated: challenge) should not be mistaken for geo-block
+	mode, _ = compareDirectVsProxyCF("kp.m-team.cc", 403, "", true, 200, "")
+	if mode != "direct" {
+		t.Fatalf("expected direct for generic CF challenge, got %s", mode)
+	}
+	// 5. Anti-bot cross-domain 302 on proxy (e.g. PT kicking curl to google.com) is not proof of geo-block
+	mode, _ = compareDirectVsProxyCF("kp.m-team.cc", 403, "", false, 302, "https://www.google.com/")
+	if mode != "direct" {
+		t.Fatalf("expected direct when proxy also got anti-bot cross-domain redirect, got %s", mode)
+	}
+	// 6. Proxy unavailable gracefully trusts direct reachability
+	mode, _ = compareDirectVsProxyCF("open.cd", 200, "", false, 0, "")
 	if mode != "direct" {
 		t.Fatalf("expected direct when proxy probe unavailable, got %s", mode)
 	}
