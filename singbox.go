@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,11 +24,14 @@ import (
 )
 
 const (
-	singboxBinPath = "/usr/local/bin/sing-box"
-	singboxBakPath = "/usr/local/bin/sing-box.bak"
-	singboxCfgPath = "/etc/sing-box/config.json"
-	singboxSvcName = "sing-box.service"
-	mihomoSvcName  = "mihomo.service"
+	singboxBinPath         = "/usr/local/bin/sing-box"
+	singboxOfficialBinPath = "/usr/local/bin/sing-box-official"
+	singboxRef1ndBinPath   = "/usr/local/bin/sing-box-ref1nd"
+	singboxBakPath         = "/usr/local/bin/sing-box.bak"
+	singboxFlavorFile      = "/etc/sing-box/.flavor"
+	singboxCfgPath         = "/etc/sing-box/config.json"
+	singboxSvcName         = "sing-box.service"
+	mihomoSvcName          = "mihomo.service"
 )
 
 var (
@@ -56,13 +61,15 @@ func invalidateBackendCache() {
 }
 
 type BackendInfo struct {
-	Active     string `json:"active"` // "mihomo" | "sing-box" | "none"
-	Mihomo     string `json:"mihomo"`
-	SingBox    string `json:"singbox"`
-	MihomoVer  string `json:"mihomo_version"`
-	SingVer    string `json:"singbox_version"`
-	SingFlavor string `json:"singbox_flavor,omitempty"` // "official" | "ref1nd"
-	SingReady  bool   `json:"singbox_installed"`
+	Active        string `json:"active"` // "mihomo" | "sing-box" | "none"
+	Mihomo        string `json:"mihomo"`
+	SingBox       string `json:"singbox"`
+	MihomoVer     string `json:"mihomo_version"`
+	SingVer       string `json:"singbox_version"`
+	SingFlavor    string `json:"singbox_flavor,omitempty"` // "official" | "ref1nd"
+	SingReady     bool   `json:"singbox_installed"`
+	OfficialReady bool   `json:"singbox_official_cached"`
+	Ref1ndReady   bool   `json:"singbox_ref1nd_cached"`
 }
 
 type SingBoxCompileReport struct {
@@ -131,18 +138,24 @@ func getBackendInfo() BackendInfo {
 	sFlavor := "official"
 	if strings.Contains(strings.ToLower(sVer), "ref1nd") {
 		sFlavor = "ref1nd"
-	} else if fb, ferr := os.ReadFile("/etc/sing-box/.flavor"); ferr == nil && strings.TrimSpace(string(fb)) == "ref1nd" {
+	} else if fb, ferr := os.ReadFile(singboxFlavorFile); ferr == nil && strings.TrimSpace(string(fb)) == "ref1nd" {
 		sFlavor = "ref1nd"
 	}
+	_, errOff := os.Stat(singboxOfficialBinPath)
+	_, errRef := os.Stat(singboxRef1ndBinPath)
+	offReady := errOff == nil || (sReady && sFlavor == "official")
+	refReady := errRef == nil || (sReady && sFlavor == "ref1nd")
 
 	info := BackendInfo{
-		Active:     active,
-		Mihomo:     mState,
-		SingBox:    sState,
-		MihomoVer:  mVer,
-		SingVer:    sVer,
-		SingFlavor: sFlavor,
-		SingReady:  sReady,
+		Active:        active,
+		Mihomo:        mState,
+		SingBox:       sState,
+		MihomoVer:     mVer,
+		SingVer:       sVer,
+		SingFlavor:    sFlavor,
+		SingReady:     sReady,
+		OfficialReady: offReady,
+		Ref1ndReady:   refReady,
 	}
 	backendCache.mu.Lock()
 	backendCache.info = info
@@ -1312,21 +1325,128 @@ func flushLocalDNSCache() {
 	_ = flushMosDNSCache()
 }
 
+func singboxCachePathForFlavor(flavor string) string {
+	if flavor == "ref1nd" {
+		return singboxRef1ndBinPath
+	}
+	return singboxOfficialBinPath
+}
+
+func copyFileAtomicMode(src, dst string, mode os.FileMode) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if len(data) < 1024*1024 {
+		return fmt.Errorf("内核文件 %s 体积异常", src)
+	}
+	return atomicWriteFile(dst, data, mode)
+}
+
+// archiveCurrentSingBoxToFlavorCache 将当前 /usr/local/bin/sing-box 归档到对应分支缓存文件，
+// 避免官方版与 reF1nd 互切时重复在线下载。
+func archiveCurrentSingBoxToFlavorCache() {
+	if _, err := os.Stat(singboxBinPath); err != nil {
+		return
+	}
+	curVer := detectSingBoxVersion(singboxBinPath)
+	curFlavor := "official"
+	if strings.Contains(strings.ToLower(curVer), "ref1nd") {
+		curFlavor = "ref1nd"
+	} else if fb, ferr := os.ReadFile(singboxFlavorFile); ferr == nil && strings.TrimSpace(string(fb)) == "ref1nd" {
+		curFlavor = "ref1nd"
+	}
+	cachePath := singboxCachePathForFlavor(curFlavor)
+	if _, err := os.Stat(cachePath); os.IsNotExist(err) {
+		_ = copyFileAtomicMode(singboxBinPath, cachePath, 0o755)
+	}
+}
+
+// ensureSingBoxFlavorBinary 确保 /usr/local/bin/sing-box 就绪为指定分支（"official" | "ref1nd"）。
+// 若本地缓存已存在则纯本地秒切（0 下载）；仅首次缺失时在线下载一次并校验 SHA-256 永久缓存。
+func ensureSingBoxFlavorBinary(wantFlavor string) (bool, error) {
+	if wantFlavor != "ref1nd" {
+		wantFlavor = "official"
+	}
+	archiveCurrentSingBoxToFlavorCache()
+	cachePath := singboxCachePathForFlavor(wantFlavor)
+	downloaded := false
+	if _, err := os.Stat(cachePath); err != nil {
+		// 首次缺失：从上游 Release 下载并校验 SHA-256
+		st, _, rs, _, _, err := fetchSingBoxReleases(false)
+		if err != nil {
+			return false, err
+		}
+		var rel *KernelRelease
+		if wantFlavor == "ref1nd" {
+			rel = rs
+		} else {
+			rel = st
+		}
+		if rel == nil || rel.DownloadURL == "" || rel.SHA256 == "" {
+			return false, fmt.Errorf("未找到可用的 %s 分支安装包或缺少 SHA-256 校验值", wantFlavor)
+		}
+		resp, err := downloadViaProxy(rel.DownloadURL)
+		if err != nil {
+			return false, fmt.Errorf("下载 %s 失败: %w", wantFlavor, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return false, fmt.Errorf("下载 %s 返回 HTTP %d", wantFlavor, resp.StatusCode)
+		}
+		rawPkg, err := io.ReadAll(io.LimitReader(resp.Body, 180*1024*1024))
+		if err != nil {
+			return false, fmt.Errorf("读取 %s 安装包失败: %w", wantFlavor, err)
+		}
+		sum := sha256.Sum256(rawPkg)
+		gotSHA := hex.EncodeToString(sum[:])
+		if !strings.EqualFold(gotSHA, rel.SHA256) {
+			return false, fmt.Errorf("SHA-256 校验不匹配（期望 %s，实际 %s）", rel.SHA256, gotSHA)
+		}
+		tfBin, err := os.CreateTemp("", "mam-sb-cache-*")
+		if err != nil {
+			return false, err
+		}
+		tmpBin := tfBin.Name()
+		_ = tfBin.Close()
+		defer os.Remove(tmpBin)
+		if err := unpackSingBoxBinary(bytes.NewReader(rawPkg), tmpBin); err != nil {
+			return false, err
+		}
+		if err := os.Chmod(tmpBin, 0o755); err != nil {
+			return false, err
+		}
+		if detectSingBoxVersion(tmpBin) == "" {
+			return false, fmt.Errorf("解压后的 %s 内核无法运行", wantFlavor)
+		}
+		if err := copyFileAtomicMode(tmpBin, cachePath, 0o755); err != nil {
+			return false, err
+		}
+		downloaded = true
+	}
+	if err := copyFileAtomicMode(cachePath, singboxBinPath, 0o755); err != nil {
+		return downloaded, err
+	}
+	_ = os.MkdirAll("/etc/sing-box", 0o755)
+	_ = atomicWriteFile(singboxFlavorFile, []byte(wantFlavor+"\n"), 0o644)
+	return downloaded, nil
+}
+
 func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
 		return
 	}
 	var body struct {
-		Target string `json:"target"` // "mihomo" | "sing-box"
+		Target string `json:"target"` // "mihomo" | "sing-box" | "ref1nd"
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
 		return
 	}
 	target := strings.TrimSpace(body.Target)
-	if target != "mihomo" && target != "sing-box" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "target must be mihomo or sing-box"})
+	if target != "mihomo" && target != "sing-box" && target != "ref1nd" {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "target must be mihomo, sing-box, or ref1nd"})
 		return
 	}
 
@@ -1336,14 +1456,39 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 	// 切换内核前自动按 L1→L5 稳定归位跨层乱序规则（如 IP 规则误排在 GFW/海外兜底之前），切换后免手动点修复排序
 	_ = ensureNormalizedRulesStateOrder()
 
-	cur := getBackendInfo().Active
-	if target == "sing-box" {
+	curInfo := getBackendInfo()
+	cur := curInfo.Active
+	if target == "sing-box" || target == "ref1nd" {
+		wantFlavor := "official"
+		wantLabel := "sing-box 官方版"
+		if target == "ref1nd" {
+			wantFlavor = "ref1nd"
+			wantLabel = "sing-box reF1nd"
+		}
+		prevBin, _ := os.ReadFile(singboxBinPath)
+		prevFlavor := curInfo.SingFlavor
+		if prevFlavor == "" {
+			prevFlavor = "official"
+		}
+		downloaded, ferr := ensureSingBoxFlavorBinary(wantFlavor)
+		if ferr != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "准备 " + wantLabel + " 内核失败: " + ferr.Error()})
+			return
+		}
 		cfgBytes, rep, err := compileSingBoxConfig()
 		if err != nil {
+			if len(prevBin) > 0 {
+				_ = atomicWriteFile(singboxBinPath, prevBin, 0o755)
+				_ = atomicWriteFile(singboxFlavorFile, []byte(prevFlavor+"\n"), 0o644)
+			}
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error(), "report": rep})
 			return
 		}
 		if _, err := validateSingBoxConfig(cfgBytes); err != nil {
+			if len(prevBin) > 0 {
+				_ = atomicWriteFile(singboxBinPath, prevBin, 0o755)
+				_ = atomicWriteFile(singboxFlavorFile, []byte(prevFlavor+"\n"), 0o644)
+			}
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error(), "report": rep})
 			return
 		}
@@ -1354,15 +1499,22 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = exec.Command("systemctl", "stop", mihomoSvcName).Run()
 		_ = exec.Command("systemctl", "disable", mihomoSvcName).Run()
-		if out, err := exec.Command("systemctl", "enable", "--now", singboxSvcName).CombinedOutput(); err != nil || !waitClashAPIReady(8*time.Second) {
-			// Rollback to mihomo
-			_ = exec.Command("systemctl", "stop", singboxSvcName).Run()
-			_ = exec.Command("systemctl", "disable", singboxSvcName).Run()
+		_ = exec.Command("systemctl", "enable", singboxSvcName).Run()
+		if out, err := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); err != nil || !waitClashAPIReady(8*time.Second) {
+			// Rollback to previous core/flavor
+			if len(prevBin) > 0 {
+				_ = atomicWriteFile(singboxBinPath, prevBin, 0o755)
+				_ = atomicWriteFile(singboxFlavorFile, []byte(prevFlavor+"\n"), 0o644)
+			}
 			if cur == "mihomo" {
+				_ = exec.Command("systemctl", "stop", singboxSvcName).Run()
+				_ = exec.Command("systemctl", "disable", singboxSvcName).Run()
 				_ = exec.Command("systemctl", "enable", "--now", mihomoSvcName).Run()
 				_ = atomicWriteFile("/etc/mihomo/.ldm-active-proxy", []byte("mihomo\n"), 0o644)
+			} else {
+				_ = exec.Command("systemctl", "restart", singboxSvcName).Run()
 			}
-			writeJSON(w, 500, map[string]any{"ok": false, "error": "sing-box 启动或 Clash API 探活失败，已自动回滚: " + strings.TrimSpace(string(out))})
+			writeJSON(w, 500, map[string]any{"ok": false, "error": wantLabel + " 启动或 Clash API 探活失败，已自动回滚: " + strings.TrimSpace(string(out))})
 			return
 		}
 		_ = atomicWriteFile("/etc/mihomo/.ldm-active-proxy", []byte("sing-box\n"), 0o644)
@@ -1371,7 +1523,11 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 		if policyMgr != nil {
 			go policyMgr.evalAllSmart(false)
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "active": "sing-box", "report": rep, "msg": "已无缝切换至 sing-box 内核（已同步刷新 DNS 缓存）"})
+		modeNote := "本地秒切"
+		if downloaded {
+			modeNote = "已缓存至本地，后续秒切"
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "active": "sing-box", "flavor": wantFlavor, "report": rep, "msg": fmt.Sprintf("已切换至 %s（%s）", wantLabel, modeNote)})
 		return
 	}
 
@@ -1822,7 +1978,8 @@ func handleSingBoxKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 		flavor = "ref1nd"
 	}
 	_ = os.MkdirAll("/etc/sing-box", 0o755)
-	_ = atomicWriteFile("/etc/sing-box/.flavor", []byte(flavor+"\n"), 0o644)
+	_ = copyFileAtomicMode(singboxBinPath, singboxCachePathForFlavor(flavor), 0o755)
+	_ = atomicWriteFile(singboxFlavorFile, []byte(flavor+"\n"), 0o644)
 	invalidateBackendCache()
 	writeJSON(w, 200, map[string]any{"ok": true, "version": ver, "flavor": flavor})
 }
@@ -1871,7 +2028,8 @@ func handleSingBoxKernelUpload(w http.ResponseWriter, r *http.Request) {
 		flavor = "ref1nd"
 	}
 	_ = os.MkdirAll("/etc/sing-box", 0o755)
-	_ = atomicWriteFile("/etc/sing-box/.flavor", []byte(flavor+"\n"), 0o644)
+	_ = copyFileAtomicMode(singboxBinPath, singboxCachePathForFlavor(flavor), 0o755)
+	_ = atomicWriteFile(singboxFlavorFile, []byte(flavor+"\n"), 0o644)
 	invalidateBackendCache()
 	writeJSON(w, 200, map[string]any{"ok": true, "version": ver, "flavor": flavor})
 }

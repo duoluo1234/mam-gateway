@@ -801,35 +801,14 @@
         if (want === curTriple) return;
         var allBtns = document.querySelectorAll('[data-side-core]');
         var setDisabled = function (v) { allBtns.forEach(function (b) { b.disabled = v; }); };
-        if (want === 'mihomo') {
-          setDisabled(true);
-          toast('正在切换代理内核至 Mihomo…');
-          try {
-            var r1 = await api('/backend/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'mihomo' }) });
-            toast((r1 && r1.msg) || '已切换至 Mihomo 内核');
-            if (typeof refreshHeader === 'function') refreshHeader();
-            if (typeof loadCurrentSection === 'function') loadCurrentSection();
-          } catch (e) { toast('切换 Mihomo 失败：' + e.message, true); }
-          finally { setDisabled(false); }
-          return;
-        }
-        var wantFlavor = (want === 'ref1nd') ? 'ref1nd' : 'official';
-        var wantLabel = (want === 'ref1nd') ? 'sing-box reF1nd 增强分支' : 'sing-box 官方稳定版';
-        var needDownload = (curFlavor !== wantFlavor) || !window._sideSingReady;
+        var apiTarget = want === 'singbox' ? 'sing-box' : want;
+        var wantLabel = want === 'mihomo' ? 'Mihomo' : (want === 'ref1nd' ? 'sing-box reF1nd' : 'sing-box 官方版');
+        var needFirstDownload = (want === 'ref1nd' && !window._sideRef1ndCached) || (want === 'singbox' && !window._sideOfficialCached);
         setDisabled(true);
+        toast(needFirstDownload ? ('首次切换：正在下载缓存 ' + wantLabel + '，后续秒切…') : ('正在切换至 ' + wantLabel + '…'));
         try {
-          if (needDownload) {
-            toast('正在下载并校验 ' + wantLabel + '，请稍候…');
-            await api('/singbox/upgrade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channel: want === 'ref1nd' ? 'ref1nd_stable' : 'stable' }) });
-          } else {
-            toast('正在切换代理内核至 ' + wantLabel + '…');
-          }
-          if (curCore !== 'sing-box') {
-            var r2 = await api('/backend/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'sing-box' }) });
-            toast((r2 && r2.msg) || ('已切换至 ' + wantLabel));
-          } else {
-            toast('已热替换并运行 ' + wantLabel);
-          }
+          var res = await api('/backend/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: apiTarget }) });
+          toast((res && res.msg) || ('已切换至 ' + wantLabel));
           if (typeof refreshHeader === 'function') refreshHeader();
           if (typeof loadCurrentSection === 'function') loadCurrentSection();
         } catch (e) {
@@ -980,6 +959,8 @@
       window._sideActiveCore = activeCore;
       window._sideSingFlavor = singFlavor;
       window._sideSingReady = !!bk.singbox_installed;
+      window._sideOfficialCached = !!bk.singbox_official_cached;
+      window._sideRef1ndCached = !!bk.singbox_ref1nd_cached;
       var activeTriple = (activeCore === 'sing-box') ? (singFlavor === 'ref1nd' ? 'ref1nd' : 'singbox') : 'mihomo';
       var coreTag = document.getElementById('wis-side-core-tag');
       if (coreTag) coreTag.textContent = activeTriple === 'ref1nd' ? 'reF1nd' : (activeTriple === 'singbox' ? 'sing-box' : 'Mihomo');
