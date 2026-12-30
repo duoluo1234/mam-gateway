@@ -1123,43 +1123,65 @@ func lookupRealIPv4Trusted(ctx context.Context, domain string) net.IP {
 
 // probeCFDirectReachable 强制从物理网卡直连（不走代理）向 CF 优选边缘 IP 发起带真实 SNI 的 TLS 握手与 HEAD 探测，
 // 验证该域名在国内直连下是否真实无 SNI 阻断且具备 Cloudflare 边缘特征（cf-ray / server: cloudflare）。
-func probeCFDirectReachable(ctx context.Context, domain, cfIP string) (string, string) {
-	targetIP := strings.TrimSpace(cfIP)
-	if targetIP == "" {
+func probeCFDirectReachable(ctx context.Context, domain string, cfIPs ...string) (string, string) {
+	var targets []string
+	for _, raw := range cfIPs {
+		ip := strings.TrimSpace(raw)
+		if ip != "" {
+			targets = append(targets, ip)
+		}
+	}
+	if len(targets) == 0 {
 		return "proxy", "缺少CF优选IP · 走代理"
 	}
 	physIface := detectPhysicalIface()
-	dialer := newPhysicalDirectDialer(2200*time.Millisecond, physIface, "tcp")
-	rawConn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(targetIP, "443"))
-	if err != nil {
-		return "proxy", "直连超时/受阻 · 走代理"
-	}
-	defer rawConn.Close()
-	_ = rawConn.SetDeadline(time.Now().Add(2500 * time.Millisecond))
+	lastReason := "直连超时/受阻 · 走代理"
+	for _, targetIP := range targets {
+		pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		dialer := newPhysicalDirectDialer(3*time.Second, physIface, "tcp")
+		rawConn, err := dialer.DialContext(pctx, "tcp", net.JoinHostPort(targetIP, "443"))
+		if err != nil {
+			cancel()
+			lastReason = "直连超时/受阻 · 走代理"
+			continue
+		}
+		_ = rawConn.SetDeadline(time.Now().Add(3500 * time.Millisecond))
 
-	tlsConn := tls.Client(rawConn, &tls.Config{
-		ServerName:         domain,
-		InsecureSkipVerify: false,
-		MinVersion:         tls.VersionTLS12,
-	})
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		return "proxy", "SNI受阻/证书不符 · 走代理"
+		tlsConn := tls.Client(rawConn, &tls.Config{
+			ServerName:         domain,
+			NextProtos:         []string{"http/1.1"},
+			InsecureSkipVerify: false,
+			MinVersion:         tls.VersionTLS12,
+		})
+		if err := tlsConn.HandshakeContext(pctx); err != nil {
+			_ = rawConn.Close()
+			cancel()
+			lastReason = "SNI受阻/证书不符 · 走代理"
+			continue
+		}
+		reqStr := fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: mam-cf-probe/1.0\r\nConnection: close\r\n\r\n", domain)
+		if _, err := tlsConn.Write([]byte(reqStr)); err != nil {
+			_ = tlsConn.Close()
+			cancel()
+			lastReason = "SNI重置 · 走代理"
+			continue
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(tlsConn, 8192)), nil)
+		_ = tlsConn.Close()
+		cancel()
+		if err != nil {
+			lastReason = "直连响应异常 · 走代理"
+			continue
+		}
+		_ = resp.Body.Close()
+		cfRay := strings.TrimSpace(resp.Header.Get("CF-Ray"))
+		srv := strings.ToLower(strings.TrimSpace(resp.Header.Get("Server")))
+		if cfRay != "" || strings.Contains(srv, "cloudflare") {
+			return "direct", "直连可达 · CF-Ray"
+		}
+		lastReason = "非CF边缘 · 走代理"
 	}
-	reqStr := fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: mam-cf-probe/1.0\r\nConnection: close\r\n\r\n", domain)
-	if _, err := tlsConn.Write([]byte(reqStr)); err != nil {
-		return "proxy", "SNI重置 · 走代理"
-	}
-	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(tlsConn, 8192)), nil)
-	if err != nil {
-		return "proxy", "直连响应异常 · 走代理"
-	}
-	defer resp.Body.Close()
-	cfRay := strings.TrimSpace(resp.Header.Get("CF-Ray"))
-	srv := strings.ToLower(strings.TrimSpace(resp.Header.Get("Server")))
-	if cfRay != "" || strings.Contains(srv, "cloudflare") {
-		return "direct", "直连可达 · CF-Ray"
-	}
-	return "proxy", "非CF边缘 · 走代理"
+	return "proxy", lastReason
 }
 
 func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
@@ -1172,15 +1194,14 @@ func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 	}
 	bestIPs := selectBestCFBindingIPs(st.CFRanked, st.CFFamily)
 	bestCF := strings.Join(bestIPs, " / ")
-	probeEdgeIP := ""
+	var probeEdgeIPs []string
 	for _, ipStr := range bestIPs {
 		if p := net.ParseIP(ipStr); p != nil && p.To4() != nil {
-			probeEdgeIP = p.String()
-			break
+			probeEdgeIPs = append(probeEdgeIPs, p.String())
 		}
 	}
-	if probeEdgeIP == "" && len(bestIPs) > 0 {
-		probeEdgeIP = bestIPs[0]
+	if len(probeEdgeIPs) == 0 && len(bestIPs) > 0 {
+		probeEdgeIPs = append(probeEdgeIPs, bestIPs[0])
 	}
 	now := time.Now().Format("2006-01-02 15:04:05")
 	added := 0
@@ -1190,7 +1211,7 @@ func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 	for i, cd := range st.CFDiscovered {
 		if strings.TrimSpace(cd.RouteMode) == "" {
 			toRecheck = append(toRecheck, i)
-			if len(toRecheck) >= 24 {
+			if len(toRecheck) >= 80 {
 				break
 			}
 		}
@@ -1205,7 +1226,7 @@ func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 		}
 		var rmu sync.Mutex
 		var rres []recheckRes
-		rsem := make(chan struct{}, 6)
+		rsem := make(chan struct{}, 8)
 		var rwg sync.WaitGroup
 		for _, idx := range toRecheck {
 			dom := strings.ToLower(strings.TrimSpace(st.CFDiscovered[idx].Domain))
@@ -1217,20 +1238,22 @@ func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 				defer rwg.Done()
 				rsem <- struct{}{}
 				defer func() { <-rsem }()
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				ip := lookupRealIPv4Trusted(ctx, d)
+				dnsCtx, dnsCancel := context.WithTimeout(context.Background(), 4*time.Second)
+				ip := lookupRealIPv4Trusted(dnsCtx, d)
+				dnsCancel()
 				if ip == nil || !isCloudflareIP(ip) {
 					rmu.Lock()
 					rres = append(rres, recheckRes{idx: i, isCF: false})
 					rmu.Unlock()
 					return
 				}
-				edge := probeEdgeIP
-				if edge == "" {
-					edge = ip.String()
+				edges := append([]string{}, probeEdgeIPs...)
+				if len(edges) == 0 {
+					edges = []string{ip.String()}
 				}
-				mode, reason := probeCFDirectReachable(ctx, d, edge)
+				probeCtx, probeCancel := context.WithTimeout(context.Background(), 8*time.Second)
+				mode, reason := probeCFDirectReachable(probeCtx, d, edges...)
+				probeCancel()
 				rmu.Lock()
 				rres = append(rres, recheckRes{idx: i, isCF: true, origIP: ip.String(), routeMode: mode, reason: reason})
 				rmu.Unlock()
@@ -1295,7 +1318,7 @@ func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 	}
 	var mu sync.Mutex
 	var hits []hit
-	sem := make(chan struct{}, 6)
+	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	for _, cand := range toProbe {
 		wg.Add(1)
@@ -1303,14 +1326,17 @@ func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if ip := lookupRealIPv4Trusted(ctx, c.Domain); ip != nil && isCloudflareIP(ip) {
-				edge := probeEdgeIP
-				if edge == "" {
-					edge = ip.String()
+			dnsCtx, dnsCancel := context.WithTimeout(context.Background(), 4*time.Second)
+			ip := lookupRealIPv4Trusted(dnsCtx, c.Domain)
+			dnsCancel()
+			if ip != nil && isCloudflareIP(ip) {
+				edges := append([]string{}, probeEdgeIPs...)
+				if len(edges) == 0 {
+					edges = []string{ip.String()}
 				}
-				mode, reason := probeCFDirectReachable(ctx, c.Domain, edge)
+				probeCtx, probeCancel := context.WithTimeout(context.Background(), 8*time.Second)
+				mode, reason := probeCFDirectReachable(probeCtx, c.Domain, edges...)
+				probeCancel()
 				mu.Lock()
 				hits = append(hits, hit{dom: c.Domain, clientIP: c.ClientIP, ip: ip.String(), routeMode: mode, reason: reason})
 				mu.Unlock()
