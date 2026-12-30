@@ -790,18 +790,12 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 		srsDetour = "🐟 漏网之鱼"
 	}
 
-	mosCfg := loadMosDNSConfig()
-	isRealIP := mosCfg.Mode != "" && mosCfg.Mode != "fakeip"
-
 	// 1. Hijack DNS inbound (127.0.0.1:7874 for LocalDNS Fake-IP), sniff, and block mixed-in SSRF to loopback/link-local
-	sniffRule := map[string]any{"action": "sniff"}
-	if isRealIP {
-		sniffRule["override_destination"] = true
-	}
+	// Note: sing-box 1.11+ route rule {"action": "sniff"} has no "override_destination" field (sniffing updates destination automatically).
 	routeRules = append(routeRules,
 		map[string]any{"inbound": "dns-in", "action": "hijack-dns"},
 		map[string]any{"inbound": "mixed-in", "ip_cidr": []string{"127.0.0.0/8", "::1/128", "169.254.0.0/16", "fe80::/10"}, "action": "reject"},
-		sniffRule,
+		map[string]any{"action": "sniff"},
 		map[string]any{"protocol": "dns", "action": "hijack-dns"},
 	)
 
