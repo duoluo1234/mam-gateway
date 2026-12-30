@@ -858,12 +858,7 @@ func applyCFDirectProxyCustomEntries(existing []string, activeManualDirect, lega
 			changed = true
 			continue
 		}
-		// 同时修正历史遗留的 exact: 前缀为 Mihomo 原生裸域名精确匹配
-		if strings.HasPrefix(lower, "exact:") {
-			item = dom
-			lower = dom
-			changed = true
-		}
+		// 保留 exact: / +. 前缀以与 formatPayloadYAML 的磁盘精确/后缀约定保持一致
 		if !seen[lower] {
 			seen[lower] = true
 			out = append(out, item)
@@ -871,8 +866,9 @@ func applyCFDirectProxyCustomEntries(existing []string, activeManualDirect, lega
 	}
 	var toAdd []string
 	for dom := range activeManualDirect {
-		if !seen[dom] && !seen["+."+dom] {
-			toAdd = append(toAdd, dom)
+		exactKey := "exact:" + dom
+		if !seen[exactKey] && !seen["+."+dom] && !seen[dom] {
+			toAdd = append(toAdd, exactKey)
 		}
 	}
 	sort.Strings(toAdd)
@@ -881,6 +877,61 @@ func applyCFDirectProxyCustomEntries(existing []string, activeManualDirect, lega
 		changed = true
 	}
 	return out, changed
+}
+
+// ensureCFAutoDirectInMihomoConfig 确保升级用户的现存 /etc/mihomo/config.yaml 自动包含 cf-auto-direct 分层规则，
+// 无需用户手动去分流规则页重新保存一次。
+func ensureCFAutoDirectInMihomoConfig() bool {
+	if mihomoCfgPath == nil || strings.TrimSpace(*mihomoCfgPath) == "" {
+		return false
+	}
+	raw, err := os.ReadFile(*mihomoCfgPath)
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	cfg := string(raw)
+	changed := false
+	if !strings.Contains(cfg, "cf-auto-direct:") {
+		anchor := "  custom-proxy:\n    type: file\n    behavior: domain\n    path: ./rules/custom-proxy.yaml\n"
+		inject := anchor + "  cf-auto-direct:\n    type: file\n    behavior: domain\n    path: ./rules/cf-auto-direct.yaml\n"
+		if strings.Contains(cfg, anchor) {
+			cfg = strings.Replace(cfg, anchor, inject, 1)
+			changed = true
+		}
+	}
+	if !strings.Contains(cfg, "RULE-SET,cf-auto-direct,DIRECT") {
+		lines := strings.Split(cfg, "\n")
+		inserted := false
+		for i, ln := range lines {
+			if strings.Contains(ln, "RULE-SET,mrs-gfw,") {
+				out := make([]string, 0, len(lines)+1)
+				out = append(out, lines[:i+1]...)
+				out = append(out, "  - RULE-SET,cf-auto-direct,DIRECT")
+				out = append(out, lines[i+1:]...)
+				cfg = strings.Join(out, "\n")
+				inserted = true
+				changed = true
+				break
+			}
+		}
+		if !inserted {
+			for i, ln := range lines {
+				if strings.Contains(ln, "RULE-SET,mrs-non-cn,") || strings.Contains(ln, "MATCH,") {
+					out := make([]string, 0, len(lines)+1)
+					out = append(out, lines[:i]...)
+					out = append(out, "  - RULE-SET,cf-auto-direct,DIRECT")
+					out = append(out, lines[i:]...)
+					cfg = strings.Join(out, "\n")
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	if changed {
+		_ = atomicWriteFile(*mihomoCfgPath, []byte(cfg), 0o600)
+	}
+	return changed
 }
 
 func syncCFDirectToProxyCustom(activeCFAutoDirect, activeManualDirect, legacyCFManaged map[string]bool) error {
@@ -893,11 +944,11 @@ func syncCFDirectToProxyCustom(activeCFAutoDirect, activeManualDirect, legacyCFM
 		return err
 	}
 
-	// 1. 写入分层隔离的 cf-auto-direct.yaml（在 Mihomo/sing-box 中排在 AI/TG/GFW 规则之后）
+	// 1. 写入分层隔离的 cf-auto-direct.yaml（使用 exact: 前缀落盘为精确裸域名，不误扩大为子域通配）
 	cfAutoFile := filepath.Join(*customDir, "cf-auto-direct.yaml")
 	var cfList []string
 	for dom := range activeCFAutoDirect {
-		cfList = append(cfList, dom)
+		cfList = append(cfList, "exact:"+dom)
 	}
 	sort.Strings(cfList)
 	cfNext := formatPayloadYAML(cfList)
@@ -922,7 +973,8 @@ func syncCFDirectToProxyCustom(activeCFAutoDirect, activeManualDirect, legacyCFM
 			return err
 		}
 	}
-	if !cfChanged && !customChanged {
+	mihomoCfgInjected := ensureCFAutoDirectInMihomoConfig()
+	if !cfChanged && !customChanged && !mihomoCfgInjected {
 		return nil
 	}
 	if getBackendInfo().Active == "sing-box" {
@@ -1346,10 +1398,13 @@ func scanAndBindCFDomains(st *DNSHostsOptState) (int, int) {
 	now := time.Now().Format("2006-01-02 15:04:05")
 	added := 0
 
-	// 1. 复检历史遗留且未做过 TLS/SNI 探活的记录（自动清除历史被 GFW 污染误抓的非 CF 域名）
+	// 1. 复检历史未探活或因瞬时超时抖动判为 proxy 的记录（自动清除被 GFW 污染误抓的非 CF 域名）
 	var toRecheck []int
 	for i, cd := range st.CFDiscovered {
-		if strings.TrimSpace(cd.RouteMode) == "" {
+		mode := strings.TrimSpace(cd.RouteMode)
+		reason := strings.TrimSpace(cd.RouteReason)
+		isTransientFail := mode == "proxy" && (strings.Contains(reason, "超时") || strings.Contains(reason, "响应异常"))
+		if mode == "" || isTransientFail {
 			toRecheck = append(toRecheck, i)
 			if len(toRecheck) >= 80 {
 				break
@@ -1797,15 +1852,23 @@ func handleDNSHostsOptAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		added, total := scanAndBindCFDomains(&st)
+		// 写回前在互斥锁内重读最新磁盘状态，仅合并扫描结果，绝不覆盖并发期间用户修改的 Hosts / CFExcluded / 开关
 		dnsHostsOptMu.Lock()
-		_ = saveDNSHostsOptState(st)
-		err := syncOptimizedHostsToMosDNS(st)
+		latest := loadDNSHostsOptState()
+		if len(latest.CFRanked) == 0 && len(st.CFRanked) > 0 {
+			latest.CFRanked = st.CFRanked
+			latest.CFLastRunAt = st.CFLastRunAt
+		}
+		latest.CFDiscovered = st.CFDiscovered
+		latest.CFScanLastAt = st.CFScanLastAt
+		_ = saveDNSHostsOptState(latest)
+		err := syncOptimizedHostsToMosDNS(latest)
 		dnsHostsOptMu.Unlock()
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "added": added, "total": total, "state": st})
+		writeJSON(w, 200, map[string]any{"ok": true, "added": added, "total": total, "state": latest})
 
 	default:
 		writeJSON(w, 404, map[string]any{"ok": false, "error": "unknown hosts-opt endpoint"})

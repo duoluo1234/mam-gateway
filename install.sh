@@ -595,6 +595,9 @@ mkdir -p /etc/mosdns/rules /etc/mihomo/rules /etc/sing-box /etc/wireguard /etc/m
 for f in direct_domains.txt proxy_domains.txt realip_domains.txt block_domains.txt pcdn_domains.txt hosts.txt; do
   [[ -f "/etc/mosdns/rules/$f" ]] || touch "/etc/mosdns/rules/$f"
 done
+for f in custom-direct.yaml custom-proxy.yaml cf-auto-direct.yaml; do
+  [[ -f "/etc/mihomo/rules/$f" ]] || printf 'payload: []\n' > "/etc/mihomo/rules/$f"
+done
 
 RAW_BASE="https://raw.githubusercontent.com/${REPO}/main"
 for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_cn.txt ad_block.txt geoip_cn.txt; do

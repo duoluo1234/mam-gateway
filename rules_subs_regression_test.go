@@ -402,11 +402,16 @@ func TestApplyCFDirectProxyCustomEntriesCleansLegacyAndStripsExact(t *testing.T)
 	if strings.Contains(joined, "openai.com") || strings.Contains(joined, "api.telegram.org") {
 		t.Fatalf("legacy CF entries should be cleaned from custom-direct: %v", got)
 	}
-	if strings.Contains(joined, "exact:") {
-		t.Fatalf("exact: prefix should be stripped for Mihomo behavior:domain: %v", got)
+	if !strings.Contains(joined, "+.user-manual.example") || !strings.Contains(joined, "exact:legacy-keep.example") || !strings.Contains(joined, "exact:my-emby.example") {
+		t.Fatalf("manual entries should preserve exact/suffix semantics: %v", got)
 	}
-	if !strings.Contains(joined, "+.user-manual.example") || !strings.Contains(joined, "legacy-keep.example") || !strings.Contains(joined, "my-emby.example") {
-		t.Fatalf("manual entries missing: %v", got)
+	// Verify formatPayloadYAML writes exact: entries as bare domain (not +. wildcard) and empty list as payload: []
+	formatted := formatPayloadYAML(got)
+	if strings.Contains(formatted, "+.my-emby.example") || !strings.Contains(formatted, "'my-emby.example'") {
+		t.Fatalf("exact entry must be written as bare domain in YAML, got:\n%s", formatted)
+	}
+	if emptyYAML := formatPayloadYAML(nil); emptyYAML != "payload: []\n" {
+		t.Fatalf("empty payload YAML should be 'payload: []\\n', got %q", emptyYAML)
 	}
 }
 

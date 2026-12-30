@@ -864,6 +864,9 @@ func formatPayloadYAML(domains []string) string {
 		seen[entry] = true
 		b.WriteString("  - '" + entry + "'\n")
 	}
+	if len(seen) == 0 {
+		return "payload: []\n"
+	}
 	return b.String()
 }
 
@@ -1140,6 +1143,15 @@ func handleRulesDryRun(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	cfAutoMatchedRule := ""
+	if cfB, err := os.ReadFile(filepath.Join(*customDir, "cf-auto-direct.yaml")); err == nil {
+		for _, d := range parsePayloadYAML(string(cfB)) {
+			if customEntryMatches(host, d) {
+				cfAutoMatchedRule = d
+				break
+			}
+		}
+	}
 
 	// 2. Scan live Mihomo rules for explicit domain rules or fallback MATCH
 	var fallbackProxy string
@@ -1249,6 +1261,15 @@ func handleRulesDryRun(w http.ResponseWriter, r *http.Request) {
 			result["source"] = srcTag
 			result["note"] = srcNote
 		}
+	}
+
+	if !result["matched"].(bool) && cfAutoMatchedRule != "" {
+		result["matched"] = true
+		result["ruleType"] = "CF-AUTO-DIRECT"
+		result["rule"] = cfAutoMatchedRule
+		result["proxy"] = "DIRECT"
+		result["source"] = "cf-auto-direct"
+		result["note"] = "命中 CF 自动优选分层直连规则（位于 AI / Telegram / GFW 代理规则之后）"
 	}
 
 	if !result["matched"].(bool) {

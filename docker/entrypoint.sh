@@ -13,6 +13,9 @@ mkdir -p /run/mam /var/log/mam /var/lib/mam /etc/mam /etc/mosdns/rules /etc/miho
 for f in direct_domains.txt proxy_domains.txt realip_domains.txt block_domains.txt pcdn_domains.txt hosts.txt; do
   [[ -f "/etc/mosdns/rules/$f" ]] || touch "/etc/mosdns/rules/$f"
 done
+for f in custom-direct.yaml custom-proxy.yaml cf-auto-direct.yaml; do
+  [[ -f "/etc/mihomo/rules/$f" ]] || printf 'payload: []\n' > "/etc/mihomo/rules/$f"
+done
 
 if [[ -f /opt/mam-defaults/rules.tar.gz ]] && [[ ! -s /etc/mosdns/rules/geosite_cn.txt ]]; then
   mkdir -p /tmp/mam-rules-unpack
