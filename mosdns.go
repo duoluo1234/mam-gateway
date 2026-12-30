@@ -1145,6 +1145,24 @@ func handleMosDNSConfig(w http.ResponseWriter, r *http.Request) {
 		ensureMihomoOverrideDestination()
 	}
 	_ = syncQUICBlockToProxyConfig(isProxyQUICBlockConfigured(), cfg.Mode)
+	if getBackendInfo().Active == "sing-box" {
+		mihomoTxnMu.Lock()
+		if cfgBytes, _, cerr := compileSingBoxConfig(); cerr == nil {
+			if _, verr := validateSingBoxConfig(cfgBytes); verr == nil {
+				prevSB, _ := os.ReadFile(singboxCfgPath)
+				if atomicWriteFile(singboxCfgPath, cfgBytes, 0o600) == nil {
+					if out, rerr := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); rerr != nil || !waitClashAPIReady(6*time.Second) {
+						if len(prevSB) > 0 {
+							_ = atomicWriteFile(singboxCfgPath, prevSB, 0o600)
+							_ = exec.Command("systemctl", "restart", singboxSvcName).Run()
+						}
+						log.Printf("[mosdns] 切换解析模式后同步重启 sing-box 失败（已回滚）: %v (%s)", rerr, strings.TrimSpace(string(out)))
+					}
+				}
+			}
+		}
+		mihomoTxnMu.Unlock()
+	}
 	writeJSON(w, 200, map[string]any{
 		"ok":      true,
 		"config":  cfg,

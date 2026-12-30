@@ -533,6 +533,16 @@
         '<button type="button" class="wis-side-close" id="wis-side-close" title="收起侧栏" aria-label="收起侧栏">✕</button>' +
       '</div>' +
       '<nav class="wis-nav" aria-label="主导航">' + navHtml + '</nav>' +
+      '<div class="wis-side-foot-detail" id="wis-side-dnsmode" style="margin:0 10px 8px;padding:8px 10px;border-radius:12px;border:1px solid rgba(148,163,184,.18);background:rgba(15,23,42,.38)">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-size:11px">' +
+          '<span class="wis-muted" style="font-weight:600">分流解析模式</span>' +
+          '<span class="wis-mono wis-muted" id="wis-side-dnsmode-tag" style="font-size:10.5px">--</span>' +
+        '</div>' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px">' +
+          '<button type="button" class="wis-btn sm" id="wis-dm-realip" data-side-dm="realip" style="height:26px;padding:0 6px;font-size:11px;justify-content:center" title="Real-IP 智能分流（未知先查境外 0 泄漏，命中 CN IP 切国内 CDN）">Real-IP</button>' +
+          '<button type="button" class="wis-btn sm" id="wis-dm-fakeip" data-side-dm="fakeip" style="height:26px;padding:0 6px;font-size:11px;justify-content:center" title="Fake-IP 极速模式（境外域名返 198.18.0.0/15，免二次 DNS 延迟）">Fake-IP</button>' +
+        '</div>' +
+      '</div>' +
       '<div class="wis-side-foot" id="wis-side-foot" title="点击查看网关运行摘要">' +
         '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0">' +
           '<div style="display:flex;align-items:center;gap:7px;min-width:0"><span class="wis-dot" id="wis-side-dot" style="flex:none"></span><span class="wis-side-foot-t wis-side-foot-meta" id="wis-side-st" style="font-weight:700">检测中…</span></div>' +
@@ -768,6 +778,31 @@
       if (drawerOpen) setDrawerOpen(false);
       openHealthSummaryModal();
     };
+    document.querySelectorAll('[data-side-dm]').forEach(function (btn) {
+      btn.onclick = async function () {
+        var targetMode = btn.getAttribute('data-side-dm');
+        var curTag = (document.getElementById('wis-side-dnsmode-tag') || {}).textContent || '';
+        if ((targetMode === 'realip' && curTag === 'Real-IP') || (targetMode === 'fakeip' && curTag === 'Fake-IP')) return;
+        var realBtn = document.getElementById('wis-dm-realip');
+        var fakeBtn = document.getElementById('wis-dm-fakeip');
+        if (realBtn) realBtn.disabled = true;
+        if (fakeBtn) fakeBtn.disabled = true;
+        try {
+          var cur = await api('/mosdns/config');
+          var cfg = (cur && cur.config) || {};
+          cfg.mode = targetMode;
+          await api('/mosdns/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
+          toast('已切换分流解析模式为 ' + (targetMode === 'fakeip' ? 'Fake-IP' : 'Real-IP') + ' 并同步生效');
+          if (typeof refreshHeader === 'function') refreshHeader();
+          if (window._activeSection === 'dns' && typeof loadCurrentSection === 'function') loadCurrentSection();
+        } catch (e) {
+          toast('切换解析模式失败：' + e.message, true);
+        } finally {
+          if (realBtn) realBtn.disabled = false;
+          if (fakeBtn) fakeBtn.disabled = false;
+        }
+      };
+    });
 
     // Global Ctrl+K / Cmd+K and '/' shortcut
     window.addEventListener('keydown', function (e) {
@@ -871,6 +906,13 @@
       var dnsSt = document.getElementById('wis-dns-st');
       var dnsMeta = document.getElementById('wis-dns-meta');
       var ldnsInfo = d.mosdns || {};
+      var ldnsMode = (ldnsInfo.mode === 'fakeip') ? 'fakeip' : 'realip';
+      var dmTag = document.getElementById('wis-side-dnsmode-tag');
+      var dmReal = document.getElementById('wis-dm-realip');
+      var dmFake = document.getElementById('wis-dm-fakeip');
+      if (dmTag) dmTag.textContent = ldnsMode === 'fakeip' ? 'Fake-IP' : 'Real-IP';
+      if (dmReal) dmReal.classList.toggle('pri', ldnsMode === 'realip');
+      if (dmFake) dmFake.classList.toggle('pri', ldnsMode === 'fakeip');
       var ldnsVer = ldnsInfo.version || '';
       var ldnsProc = procs.find(function (p) { return p.key === 'mosdns'; });
       var ldnsMemTxt = (ldnsProc && typeof ldnsProc.mem_mb === 'number' && ldnsProc.mem_mb > 0) ? (' · ' + Math.round(ldnsProc.mem_mb) + ' MB') : '';

@@ -1280,35 +1280,48 @@ type MRSCatalogCache struct {
 var catalogMu sync.Mutex
 
 func ghGetJSON(targetURL string) ([]byte, error) {
+	doReq := func(cli *http.Client) ([]byte, int, error) {
+		req, err := http.NewRequest("GET", targetURL, nil)
+		if err != nil {
+			return nil, 0, err
+		}
+		req.Header.Set("User-Agent", "mam-panel")
+		if token := githubAPIToken(); token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := cli.Do(req)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		if err != nil {
+			return nil, resp.StatusCode, err
+		}
+		return b, resp.StatusCode, nil
+	}
 	proxyURL, _ := url.Parse("http://127.0.0.1:7890")
-	cli := &http.Client{
+	cliProxy := &http.Client{
 		Timeout:   15 * time.Second,
 		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
 	}
-	req, err := http.NewRequest("GET", targetURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "mam-panel")
-	if token := githubAPIToken(); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := cli.Do(req)
-	if err != nil {
-		// Fallback direct
+	b, status, err := doReq(cliProxy)
+	// 代理失败、超时、或出口 IP 触发 GitHub 匿名限流 (403/429) / 5xx 时，自动回退直连重试
+	if err != nil || status == 403 || status == 429 || status >= 500 {
 		cliDirect := &http.Client{Timeout: 12 * time.Second}
-		resp, err = cliDirect.Do(req)
-		if err != nil {
-			return nil, err
+		if b2, st2, err2 := doReq(cliDirect); err2 == nil && st2 < 400 {
+			return b2, nil
+		} else if err != nil && err2 != nil {
+			return nil, err2
+		} else if err != nil {
+			b, status, err = b2, st2, nil
 		}
 	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("github api %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	if status >= 400 {
+		return nil, fmt.Errorf("github api %d: %s", status, strings.TrimSpace(string(b)))
 	}
 	return b, nil
 }
