@@ -528,6 +528,13 @@ func syncPinnedNodeGroups(cfgText string, st RulesState) (string, map[string]str
 	}
 	sort.Strings(provNames)
 
+	fallbackTarget := "DIRECT"
+	if known["🚀 默认代理"] {
+		fallbackTarget = "🚀 默认代理"
+	} else if known["🐟 漏网之鱼"] {
+		fallbackTarget = "🐟 漏网之鱼"
+	}
+
 	pinnedMap := map[string]string{}
 	var pinnedOrder []string
 	for _, it := range st.Items {
@@ -539,8 +546,13 @@ func syncPinnedNodeGroups(cfgText string, st RulesState) (string, map[string]str
 			continue
 		}
 		if _, exists := pinnedMap[t]; !exists {
-			pinnedMap[t] = "🎯 " + t
-			pinnedOrder = append(pinnedOrder, t)
+			if len(provNames) == 0 {
+				// 无订阅/无地区组（如全新开箱态）时，不可生成悬空 🎯 虚拟组，安全降级到默认代理组/DIRECT
+				pinnedMap[t] = fallbackTarget
+			} else {
+				pinnedMap[t] = "🎯 " + t
+				pinnedOrder = append(pinnedOrder, t)
+			}
 		}
 	}
 	if len(pinnedOrder) == 0 || len(provNames) == 0 {

@@ -805,11 +805,23 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 	seenRS := map[string]bool{}
 
 	// Determine detour for remote .srs rule-sets so CN networks never fail fetching raw.githubusercontent.com
+	hasRealProxyNodes := rep.Converted > 0
 	srsDetour := "DIRECT"
-	if groupNames["🚀 默认代理"] {
-		srsDetour = "🚀 默认代理"
-	} else if groupNames["🐟 漏网之鱼"] {
-		srsDetour = "🐟 漏网之鱼"
+	if hasRealProxyNodes {
+		if groupNames["🚀 默认代理"] {
+			srsDetour = "🚀 默认代理"
+		} else if groupNames["🐟 漏网之鱼"] {
+			srsDetour = "🐟 漏网之鱼"
+		}
+	}
+	resolveSRSURL := func(rawURL string) string {
+		if !hasRealProxyNodes {
+			const ghPrefix = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/"
+			if strings.HasPrefix(rawURL, ghPrefix) {
+				return "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/" + strings.TrimPrefix(rawURL, ghPrefix)
+			}
+		}
+		return rawURL
 	}
 
 	mosCfg := loadMosDNSConfig()
@@ -911,7 +923,7 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 				"tag":             cnIPTag,
 				"type":            "remote",
 				"format":          "binary",
-				"url":             "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs",
+				"url":             resolveSRSURL("https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs"),
 				"download_detour": srsDetour,
 				"update_interval": "24h",
 			})
@@ -924,7 +936,7 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 				"tag":             cnSiteTag,
 				"type":            "remote",
 				"format":          "binary",
-				"url":             "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.srs",
+				"url":             resolveSRSURL("https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.srs"),
 				"download_detour": srsDetour,
 				"update_interval": "24h",
 			})
@@ -1000,7 +1012,7 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 			if it.URL == "" || it.Key == "" {
 				continue
 			}
-			srsURL := mrsURLToSRS(it.URL)
+			srsURL := resolveSRSURL(mrsURLToSRS(it.URL))
 			if !seenRS[it.Key] {
 				seenRS[it.Key] = true
 				ruleSets = append(ruleSets, map[string]any{
