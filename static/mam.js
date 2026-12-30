@@ -533,7 +533,7 @@
         '<button type="button" class="wis-side-close" id="wis-side-close" title="收起侧栏" aria-label="收起侧栏">✕</button>' +
       '</div>' +
       '<nav class="wis-nav" aria-label="主导航">' + navHtml + '</nav>' +
-      '<div class="wis-side-foot-detail" id="wis-side-dnsmode" style="margin:0 10px 8px;padding:8px 10px;border-radius:12px;border:1px solid rgba(148,163,184,.18);background:rgba(15,23,42,.38)">' +
+      '<div class="wis-side-foot-detail" id="wis-side-dnsmode" style="margin:8px 0 0;padding:10px;border-radius:12px;border:1px solid var(--w-line);background:var(--w-fill);box-sizing:border-box">' +
         '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-size:11px">' +
           '<span class="wis-muted" style="font-weight:600">分流解析模式</span>' +
           '<span class="wis-mono wis-muted" id="wis-side-dnsmode-tag" style="font-size:10.5px">--</span>' +
