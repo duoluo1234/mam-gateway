@@ -944,8 +944,8 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 			continue
 		}
 		itKey := sanitizeKey(it.Key)
-		if !cfAutoInserted {
-			if (!sbHasGFW && (itKey == "mrs-cloudflare" || itKey == "mrs-non-cn")) ||
+		if !cfAutoInserted && !sbHasGFW {
+			if itKey == "mrs-cloudflare" || itKey == "mrs-non-cn" ||
 				it.Kind == "mrs_ipcidr" || it.Kind == "yaml_ipcidr" {
 				insertSingBoxCFAuto()
 			}
@@ -1115,12 +1115,25 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 		}}, routeRules...)
 	}
 
+	mosCfg := loadMosDNSConfig()
+	isFakeIPMode := mosCfg.Mode == "" || mosCfg.Mode == "fakeip"
+
 	dnsServers := []map[string]any{
 		{"type": "https", "tag": "dns-local", "server": "223.5.5.5", "path": "/dns-query"},
-		{"type": "fakeip", "tag": "dns-fakeip", "inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18"},
 	}
-	dnsRules := []map[string]any{
-		{"inbound": "dns-in", "query_type": []string{"A", "AAAA"}, "server": "dns-fakeip"},
+	dnsRules := []map[string]any{}
+	if isFakeIPMode {
+		dnsServers = append(dnsServers, map[string]any{
+			"type":        "fakeip",
+			"tag":         "dns-fakeip",
+			"inet4_range": "198.18.0.0/15",
+			"inet6_range": "fc00::/18",
+		})
+		dnsRules = append(dnsRules, map[string]any{
+			"inbound":    "dns-in",
+			"query_type": []string{"A", "AAAA"},
+			"server":     "dns-fakeip",
+		})
 	}
 	// 对齐 Mihomo hosts 托管块：利用 sing-box 原生 hosts DNS server 保障 Real-IP sniff 覆盖目标后
 	// 直连拨号 0ms 内存命中优选 IP，不再经 223.5.5.5 重解回慢速默认 IP。
@@ -1195,7 +1208,7 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 			"cache_file": map[string]any{
 				"enabled":      true,
 				"path":         "/etc/sing-box/cache.db",
-				"store_fakeip": true,
+				"store_fakeip": isFakeIPMode,
 			},
 			"clash_api": map[string]any{
 				"external_controller": "127.0.0.1:9090",

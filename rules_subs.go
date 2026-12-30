@@ -441,8 +441,8 @@ func buildRulesSectionYAMLWithPinned(st RulesState, pinnedTargets map[string]str
 			continue
 		}
 		key := sanitizeKey(it.Key)
-		if !cfAutoInserted {
-			if (!hasGFWRule && (key == "mrs-cloudflare" || key == "mrs-non-cn")) ||
+		if !cfAutoInserted && !hasGFWRule {
+			if key == "mrs-cloudflare" || key == "mrs-non-cn" ||
 				it.Kind == "mrs_ipcidr" || it.Kind == "yaml_ipcidr" {
 				insertCFAuto()
 			}
