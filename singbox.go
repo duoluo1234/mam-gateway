@@ -2087,6 +2087,16 @@ func handleSingBoxKernelRollback(w http.ResponseWriter, r *http.Request) {
 	}
 	if isRunning {
 		_ = exec.Command("systemctl", "start", singboxSvcName).Run()
+		_ = waitProxyServiceReady(singboxSvcName, 20*time.Second)
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "version": detectSingBoxVersion(singboxBinPath)})
+	rbVer := detectSingBoxVersion(singboxBinPath)
+	rbFlavor := "official"
+	if strings.Contains(strings.ToLower(rbVer), "ref1nd") {
+		rbFlavor = "ref1nd"
+	}
+	_ = os.MkdirAll("/etc/sing-box", 0o755)
+	_ = copyFileAtomicMode(singboxBinPath, singboxCachePathForFlavor(rbFlavor), 0o755)
+	_ = atomicWriteFile(singboxFlavorFile, []byte(rbFlavor+"\n"), 0o644)
+	invalidateBackendCache()
+	writeJSON(w, 200, map[string]any{"ok": true, "version": rbVer, "flavor": rbFlavor})
 }
