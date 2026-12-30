@@ -806,7 +806,7 @@ func applyConfigWithRollbackOpts(newCfg string, flushConns bool) error {
 			_ = atomicWriteFile(*mihomoCfgPath, oldBytes, 0o600)
 			return werr
 		}
-		if out, err := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); err != nil || !waitClashAPIReady(8*time.Second) {
+		if out, err := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); err != nil || !waitProxyServiceReady(singboxSvcName, 20*time.Second) {
 			_ = atomicWriteFile(*mihomoCfgPath, oldBytes, 0o600)
 			if len(oldSB) > 0 {
 				_ = atomicWriteFile(singboxCfgPath, oldSB, 0o600)

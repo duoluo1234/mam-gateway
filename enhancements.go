@@ -1598,7 +1598,7 @@ func restartCoreServices() error {
 			}
 		}
 		if allActive {
-			if waitClashAPIReady(6 * time.Second) {
+			if waitProxyServiceReady(proxySvc, 20*time.Second) {
 				invalidateBackendCache()
 				return nil
 			}

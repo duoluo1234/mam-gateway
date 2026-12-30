@@ -1151,7 +1151,7 @@ func handleMosDNSConfig(w http.ResponseWriter, r *http.Request) {
 			if _, verr := validateSingBoxConfig(cfgBytes); verr == nil {
 				prevSB, _ := os.ReadFile(singboxCfgPath)
 				if atomicWriteFile(singboxCfgPath, cfgBytes, 0o600) == nil {
-					if out, rerr := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); rerr != nil || !waitClashAPIReady(6*time.Second) {
+					if out, rerr := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); rerr != nil || !waitProxyServiceReady(singboxSvcName, 20*time.Second) {
 						if len(prevSB) > 0 {
 							_ = atomicWriteFile(singboxCfgPath, prevSB, 0o600)
 							_ = exec.Command("systemctl", "restart", singboxSvcName).Run()

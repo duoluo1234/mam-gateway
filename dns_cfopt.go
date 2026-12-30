@@ -40,8 +40,9 @@ const (
 )
 
 var (
-	dnsHostsOptMu sync.Mutex
-	cfOptRunMu    sync.Mutex
+	dnsHostsOptMu           sync.Mutex
+	cfOptRunMu              sync.Mutex
+	lastSingBoxCFOptRestart time.Time
 )
 
 var defaultCloudflareIPv4CIDRs = []string{
@@ -1095,10 +1096,18 @@ func syncCFDirectToProxyCustom(activeCFAutoDirect, activeManualDirect, legacyCFM
 			return fmt.Errorf("校验 sing-box 配置失败: %w", verr)
 		}
 		prevSB, _ := os.ReadFile(singboxCfgPath)
+		if string(prevSB) == string(cfgBytes) {
+			return nil
+		}
 		if werr := atomicWriteFile(singboxCfgPath, cfgBytes, 0o600); werr != nil {
 			return fmt.Errorf("写入 sing-box 配置失败: %w", werr)
 		}
-		if out, rerr := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); rerr != nil || !waitClashAPIReady(6*time.Second) {
+		// sing-box 无热重载 API：若距上次同步重启不足 3 分钟且并非手工切核，仅落盘不频繁硬重启踢断全屋长流
+		if !lastSingBoxCFOptRestart.IsZero() && time.Since(lastSingBoxCFOptRestart) < 3*time.Minute {
+			return nil
+		}
+		lastSingBoxCFOptRestart = time.Now()
+		if out, rerr := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); rerr != nil || !waitProxyServiceReady(singboxSvcName, 20*time.Second) {
 			if len(prevSB) > 0 {
 				_ = atomicWriteFile(singboxCfgPath, prevSB, 0o600)
 				_ = exec.Command("systemctl", "restart", singboxSvcName).Run()

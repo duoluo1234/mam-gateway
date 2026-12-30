@@ -1311,10 +1311,26 @@ func handleBackendCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func waitClashAPIReady(timeout time.Duration) bool {
+	return waitProxyServiceReady("", timeout)
+}
+
+// waitProxyServiceReady 轮询本机 Clash API (/version) 直到就绪：
+// - 一旦返回 HTTP 200 立即放行（不浪费额外等待）；
+// - 若指定了 systemd 服务名且其状态明确变为 failed/inactive，立即提前返回 false 触发快速回滚；
+// - 若进程仍处于 active/activating（例如 sing-box 正在加载 45 个 .srs 规则集），耐心等满 timeout 绝不误杀。
+func waitProxyServiceReady(svcName string, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
+	// 给进程 1 秒的冷启动宽限期再检查 is-active
+	startedAt := time.Now()
 	for time.Now().Before(deadline) {
 		if _, code, err := mihomoReq("GET", "/version", nil); err == nil && code == 200 {
 			return true
+		}
+		if svcName != "" && time.Since(startedAt) > 1500*time.Millisecond {
+			st := strings.TrimSpace(runCmd("systemctl", "is-active", svcName))
+			if st == "failed" || st == "inactive" || st == "deactivating" {
+				return false
+			}
 		}
 		time.Sleep(350 * time.Millisecond)
 	}
@@ -1458,12 +1474,20 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 
 	curInfo := getBackendInfo()
 	cur := curInfo.Active
+	if target == "mihomo" && cur == "mihomo" {
+		writeJSON(w, 200, map[string]any{"ok": true, "active": "mihomo", "msg": "当前已在运行 Mihomo 内核"})
+		return
+	}
 	if target == "sing-box" || target == "ref1nd" {
 		wantFlavor := "official"
 		wantLabel := "sing-box 官方版"
 		if target == "ref1nd" {
 			wantFlavor = "ref1nd"
 			wantLabel = "sing-box reF1nd"
+		}
+		if cur == "sing-box" && curInfo.SingFlavor == wantFlavor {
+			writeJSON(w, 200, map[string]any{"ok": true, "active": "sing-box", "flavor": wantFlavor, "msg": "当前已在运行 " + wantLabel})
+			return
 		}
 		prevBin, _ := os.ReadFile(singboxBinPath)
 		prevFlavor := curInfo.SingFlavor
@@ -1500,7 +1524,7 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 		_ = exec.Command("systemctl", "stop", mihomoSvcName).Run()
 		_ = exec.Command("systemctl", "disable", mihomoSvcName).Run()
 		_ = exec.Command("systemctl", "enable", singboxSvcName).Run()
-		if out, err := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); err != nil || !waitClashAPIReady(8*time.Second) {
+		if out, err := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); err != nil || !waitProxyServiceReady(singboxSvcName, 20*time.Second) {
 			// Rollback to previous core/flavor
 			if len(prevBin) > 0 {
 				_ = atomicWriteFile(singboxBinPath, prevBin, 0o755)
@@ -1536,7 +1560,7 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 	_ = syncHostsOptToMihomoConfig(collectEffectiveHostsOptMap(loadDNSHostsOptState()))
 	_ = exec.Command("systemctl", "stop", singboxSvcName).Run()
 	_ = exec.Command("systemctl", "disable", singboxSvcName).Run()
-	if out, err := exec.Command("systemctl", "enable", "--now", mihomoSvcName).CombinedOutput(); err != nil || !waitClashAPIReady(8*time.Second) {
+	if out, err := exec.Command("systemctl", "enable", "--now", mihomoSvcName).CombinedOutput(); err != nil || !waitProxyServiceReady(mihomoSvcName, 12*time.Second) {
 		_ = exec.Command("systemctl", "stop", mihomoSvcName).Run()
 		if cur == "sing-box" {
 			_ = exec.Command("systemctl", "enable", "--now", singboxSvcName).Run()
@@ -1820,7 +1844,7 @@ func validateAndSwapSingBox(tmpBin string) (string, error) {
 	}
 	// 5. Restart & health check; auto-rollback on failure
 	_ = exec.Command("systemctl", "start", singboxSvcName).Run()
-	if waitClashAPIReady(8 * time.Second) {
+	if waitProxyServiceReady(singboxSvcName, 20*time.Second) {
 		invalidateBackendCache()
 		return ver, nil
 	}
