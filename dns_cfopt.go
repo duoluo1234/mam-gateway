@@ -290,6 +290,87 @@ func probeTCPOrCFEdge(ipStr string, port int, checkCFTrace bool, physIface strin
 	return lat, kv["colo"], true
 }
 
+const cfGeneralSiteProbeHost = "www.jsdelivr.com"
+
+// isCFEdgeRestrictedError 判断响应是否为 Cloudflare 边缘 IP 受限错误（如 error code: 1034 / 1003）。
+// 部分 CF 特殊段（如 108.162.192.0/18、172.64.32.x 等）对 speed.cloudflare.com 返回 200，
+// 但绑定到普通第三方 CF 站点时会稳定返回 HTTP 403 + "error code: 1034"。
+func isCFEdgeRestrictedError(statusCode int, bodySnippet string) bool {
+	if statusCode != http.StatusForbidden {
+		return false
+	}
+	lower := strings.ToLower(bodySnippet)
+	return strings.Contains(lower, "error code: 1034") ||
+		strings.Contains(lower, "error code: 1003") ||
+		strings.Contains(lower, "edge ip restricted")
+}
+
+// isCFHeadLikelyEdgeRestricted 根据 HEAD 响应头识别无响应体的 Cloudflare 1034/1003 拒绝特征
+// （HTTP 403 + text/plain + 极短 Content-Length 且无 cf-mitigated: challenge）。
+func isCFHeadLikelyEdgeRestricted(resp *http.Response) bool {
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("CF-Mitigated")), "challenge") {
+		return false
+	}
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	if !strings.Contains(ct, "text/plain") {
+		return false
+	}
+	return resp.ContentLength > 0 && resp.ContentLength <= 32
+}
+
+// probeCFEdgeAllowsGeneralSites 用公共普通第三方 CF 站点验真该边缘 IP 是否允许常规域名接入，
+// 防止仅对 speed.cloudflare.com 可用、对普通站点报 1034 的残缺 IP 混入优选榜单。
+func probeCFEdgeAllowsGeneralSites(ipStr string, physIface string) bool {
+	parsed := net.ParseIP(strings.TrimSpace(ipStr))
+	if !isAllowedHostsProbeIP(parsed) {
+		return false
+	}
+	network := "tcp4"
+	if parsed.To4() == nil {
+		network = "tcp6"
+	}
+	addr := net.JoinHostPort(parsed.String(), "443")
+	dialer := newPhysicalDirectDialer(1800*time.Millisecond, physIface, network)
+	rawConn, err := dialer.Dial(network, addr)
+	if err != nil {
+		return false
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(2500 * time.Millisecond))
+
+	tlsConn := tls.Client(rawConn, &tls.Config{
+		ServerName:         cfGeneralSiteProbeHost,
+		NextProtos:         []string{"http/1.1"},
+		InsecureSkipVerify: false,
+		MinVersion:         tls.VersionTLS12,
+	})
+	if err := tlsConn.Handshake(); err != nil {
+		return false
+	}
+	reqStr := fmt.Sprintf("GET / HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: text/html,*/*;q=0.8\r\nConnection: close\r\n\r\n", cfGeneralSiteProbeHost, cfProbeBrowserUA)
+	if _, err := tlsConn.Write([]byte(reqStr)); err != nil {
+		return false
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(tlsConn, 8192)), nil)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	snippetBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+	if isCFEdgeRestrictedError(resp.StatusCode, string(snippetBytes)) {
+		return false
+	}
+	if isCFHeadLikelyEdgeRestricted(resp) {
+		return false
+	}
+	cfRay := strings.TrimSpace(resp.Header.Get("CF-Ray"))
+	srv := strings.ToLower(strings.TrimSpace(resp.Header.Get("Server")))
+	return cfRay != "" || strings.Contains(srv, "cloudflare") || (resp.StatusCode >= 200 && resp.StatusCode < 400)
+}
+
 func probeCFEdgeDownloadSpeed(ipStr string, physIface string) float64 {
 	parsed := net.ParseIP(strings.TrimSpace(ipStr))
 	if !isAllowedHostsProbeIP(parsed) {
@@ -438,7 +519,7 @@ func runCloudflareIPOptimization(family string, cidrs []string, prevRanked ...CF
 		addCand(strings.TrimSpace(prev.IP))
 	}
 	// Include popular well-known Cloudflare Anycast IPs + 7 random samples per CIDR
-	for _, wellKnown := range []string{"104.16.132.229", "104.17.112.188", "172.64.32.1", "162.159.192.1", "2606:4700::6810:84e5"} {
+	for _, wellKnown := range []string{"104.16.132.229", "104.17.112.188", "162.159.192.1", "2606:4700::6810:84e5"} {
 		addCand(wellKnown)
 	}
 	for _, c := range cidrs {
@@ -466,6 +547,10 @@ func runCloudflareIPOptimization(family string, cidrs []string, prevRanked ...CF
 			defer func() { <-sem }()
 			ms, colo, ok := probeTCPOrCFEdge(ip, 443, true, physIface)
 			if !ok {
+				return
+			}
+			// 剔除仅对 speed.cloudflare.com 可用但对普通第三方站点报 1034 的受限边缘 IP
+			if !probeCFEdgeAllowsGeneralSites(ip, physIface) {
 				return
 			}
 			fam := "v4"
@@ -901,14 +986,28 @@ func ensureCFAutoDirectInMihomoConfig() bool {
 	cfg := string(raw)
 	changed := false
 	if !strings.Contains(cfg, "cf-auto-direct:") {
+		const providerDef = "  cf-auto-direct:\n    type: file\n    behavior: domain\n    path: ./rules/cf-auto-direct.yaml\n"
 		anchor := "  custom-proxy:\n    type: file\n    behavior: domain\n    path: ./rules/custom-proxy.yaml\n"
-		inject := anchor + "  cf-auto-direct:\n    type: file\n    behavior: domain\n    path: ./rules/cf-auto-direct.yaml\n"
-		if strings.Contains(cfg, anchor) {
-			cfg = strings.Replace(cfg, anchor, inject, 1)
+		switch {
+		case strings.Contains(cfg, anchor):
+			cfg = strings.Replace(cfg, anchor, anchor+providerDef, 1)
+			changed = true
+		case strings.Contains(cfg, "rule-providers: {}\n"):
+			cfg = strings.Replace(cfg, "rule-providers: {}\n", "rule-providers:\n"+providerDef, 1)
+			changed = true
+		case strings.Contains(cfg, "rule-providers:\n"):
+			cfg = strings.Replace(cfg, "rule-providers:\n", "rule-providers:\n"+providerDef, 1)
 			changed = true
 		}
 	}
-	if !strings.Contains(cfg, "RULE-SET,cf-auto-direct,DIRECT") {
+	// 仅在 rule-providers 已确认存在 cf-auto-direct 定义时，才注入 RULE-SET，杜绝悬空引用炸毁 Mihomo
+	if strings.Contains(cfg, "cf-auto-direct:") && !strings.Contains(cfg, "RULE-SET,cf-auto-direct,DIRECT") {
+		// 确保目标规则文件已落盘，避免 Mihomo 启动报文件缺失
+		cfFile := filepath.Join(filepath.Dir(*mihomoCfgPath), "rules", "cf-auto-direct.yaml")
+		if _, statErr := os.Stat(cfFile); os.IsNotExist(statErr) {
+			_ = os.MkdirAll(filepath.Dir(cfFile), 0755)
+			_ = os.WriteFile(cfFile, []byte("payload:\n"), 0644)
+		}
 		lines := strings.Split(cfg, "\n")
 		inserted := false
 		for i, ln := range lines {
@@ -1498,6 +1597,10 @@ func probeCFDirectReachable(ctx context.Context, domain string, cfIPs ...string)
 		cfRay := strings.TrimSpace(resp.Header.Get("CF-Ray"))
 		srv := strings.ToLower(strings.TrimSpace(resp.Header.Get("Server")))
 		if cfRay != "" || strings.Contains(srv, "cloudflare") {
+			if isCFHeadLikelyEdgeRestricted(resp) {
+				lastReason = "边缘IP受限(1034) · 走代理"
+				continue
+			}
 			directCode := resp.StatusCode
 			directLoc := strings.TrimSpace(resp.Header.Get("Location"))
 			directChallenge := strings.EqualFold(strings.TrimSpace(resp.Header.Get("CF-Mitigated")), "challenge")
