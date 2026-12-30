@@ -9694,13 +9694,12 @@
         if (btnUn) {
           var d2 = String(btnUn.getAttribute('data-cf-unexcl') || '').toLowerCase();
           cfExcl = cfExcl.filter(function (x) { return String(x || '').toLowerCase() !== d2; });
-          cfDisc.forEach(function (item) {
-            if (String(item.domain || '').toLowerCase() === d2) {
-              item.route_mode = 'direct';
-              item.route_reason = '手工恢复优选';
-            }
-          });
-          try { await saveState(); toast('已恢复 ' + d2 + ' 参与 CF 优选'); loadDNSHostsOptPage(); } catch (e) { toast(e.message, true); }
+          try {
+            await saveState();
+            var rcRes = await api('/dns/cfopt/recheck', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ domain: d2 }) });
+            toast('已移出排除并完成 6 关重测：' + ((rcRes && rcRes.route_reason) || '已更新'));
+            loadDNSHostsOptPage();
+          } catch (e) { toast(e.message, true); loadDNSHostsOptPage(); }
         }
       }
       var cfTbodyEl = document.getElementById('cfdisc-tbody');

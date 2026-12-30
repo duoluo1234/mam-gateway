@@ -478,6 +478,17 @@ func TestSyncHostsOptToMihomoConfigRoundTrip(t *testing.T) {
 	if strings.Contains(string(b2), mihomoHostsOptBegin) || strings.Contains(string(b2), "open.cd") {
 		t.Fatalf("managed hosts block should be removed:\n%s", string(b2))
 	}
+	// Existing hosts: block + use-hosts: false should update cleanly without leaking blank lines across repeated writes
+	orig2 := "hosts:\n  'lan.local': '192.168.0.1'\ndns:\n  use-hosts: false\n"
+	_ = os.WriteFile(tmp, []byte(orig2), 0o600)
+	for i := 0; i < 3; i++ {
+		syncHostsOptToMihomoConfig(map[string][]string{"open.cd": {"104.24.137.79"}})
+	}
+	b3, _ := os.ReadFile(tmp)
+	got3 := string(b3)
+	if !strings.Contains(got3, "use-hosts: true") || strings.Contains(got3, "use-hosts: false") || strings.Contains(got3, "  \n") {
+		t.Fatalf("repeated hosts sync should fix use-hosts: false and not leak trailing indent lines:\n%q", got3)
+	}
 }
 
 func TestApplyCFParentDomainCohesionAndPrune(t *testing.T) {

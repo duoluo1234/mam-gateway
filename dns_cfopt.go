@@ -960,14 +960,18 @@ func syncHostsOptToMihomoConfig(hostsMap map[string][]string) bool {
 	orig := string(raw)
 	cfg := orig
 
-	// 1. 剥离已有托管块
+	// 1. 剥离已有托管块（连同起始标记前的同行缩进空格一并剥离，防止反复同步堆积空行）
 	if bIdx := strings.Index(cfg, mihomoHostsOptBegin); bIdx >= 0 {
+		lineStart := bIdx
+		for lineStart > 0 && (cfg[lineStart-1] == ' ' || cfg[lineStart-1] == '\t') {
+			lineStart--
+		}
 		if eIdx := strings.Index(cfg[bIdx:], mihomoHostsOptEnd); eIdx >= 0 {
 			after := bIdx + eIdx + len(mihomoHostsOptEnd)
 			if after < len(cfg) && cfg[after] == '\n' {
 				after++
 			}
-			cfg = cfg[:bIdx] + cfg[after:]
+			cfg = cfg[:lineStart] + cfg[after:]
 		}
 	}
 
@@ -980,8 +984,10 @@ func syncHostsOptToMihomoConfig(hostsMap map[string][]string) bool {
 	}
 	sort.Strings(doms)
 	if len(doms) > 0 {
-		// 确保 dns: 段下开启 use-hosts: true
-		if !strings.Contains(cfg, "use-hosts:") {
+		// 确保 dns: 段下开启 use-hosts: true（若原配置显式为 false 也自动修正）
+		if strings.Contains(cfg, "use-hosts: false") {
+			cfg = strings.Replace(cfg, "use-hosts: false", "use-hosts: true", 1)
+		} else if !strings.Contains(cfg, "use-hosts:") {
 			cfg = strings.Replace(cfg, "\ndns:\n", "\ndns:\n  use-hosts: true\n", 1)
 		}
 		var blk strings.Builder
@@ -1088,11 +1094,16 @@ func syncCFDirectToProxyCustom(activeCFAutoDirect, activeManualDirect, legacyCFM
 		if _, verr := validateSingBoxConfig(cfgBytes); verr != nil {
 			return fmt.Errorf("校验 sing-box 配置失败: %w", verr)
 		}
+		prevSB, _ := os.ReadFile(singboxCfgPath)
 		if werr := atomicWriteFile(singboxCfgPath, cfgBytes, 0o600); werr != nil {
 			return fmt.Errorf("写入 sing-box 配置失败: %w", werr)
 		}
-		if out, rerr := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); rerr != nil {
-			return fmt.Errorf("重启 sing-box 失败: %v (%s)", rerr, strings.TrimSpace(string(out)))
+		if out, rerr := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); rerr != nil || !waitClashAPIReady(6*time.Second) {
+			if len(prevSB) > 0 {
+				_ = atomicWriteFile(singboxCfgPath, prevSB, 0o600)
+				_ = exec.Command("systemctl", "restart", singboxSvcName).Run()
+			}
+			return fmt.Errorf("重启 sing-box 或探活失败（已自动回滚）: %v (%s)", rerr, strings.TrimSpace(string(out)))
 		}
 	} else {
 		reloadPayload, _ := json.Marshal(map[string]string{"path": *mihomoCfgPath})
@@ -1813,18 +1824,21 @@ func startDNSHostsOptScheduler() {
 				continue
 			}
 			lastAutoRun = time.Now()
+			var newRanked []CFOptRankedIP
 			if st.CFEnabled {
-				ranked := runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR, st.CFRanked...)
-				if len(ranked) > 0 {
-					st.CFRanked = ranked
-					st.CFLastRunAt = time.Now().Format("2006-01-02 15:04:05")
-					syncCFDiscoveredBoundIP(&st)
-				}
+				newRanked = runCloudflareIPOptimization(st.CFFamily, st.CFCandidateCIDR, st.CFRanked...)
 			}
-			probeAndRankHostsEntries(&st)
+			// 写回前在互斥锁内重读最新磁盘状态，仅合并测速结果，绝不覆盖并发期间用户编辑的规则与排除名单
 			dnsHostsOptMu.Lock()
-			_ = saveDNSHostsOptState(st)
-			_ = syncOptimizedHostsToMosDNS(st)
+			latest := loadDNSHostsOptState()
+			if len(newRanked) > 0 {
+				latest.CFRanked = newRanked
+				latest.CFLastRunAt = time.Now().Format("2006-01-02 15:04:05")
+				syncCFDiscoveredBoundIP(&latest)
+			}
+			probeAndRankHostsEntries(&latest)
+			_ = saveDNSHostsOptState(latest)
+			_ = syncOptimizedHostsToMosDNS(latest)
 			dnsHostsOptMu.Unlock()
 		}
 	}()
@@ -1840,9 +1854,10 @@ func startDNSHostsOptScheduler() {
 				continue
 			}
 			now := time.Now()
-			needSave := false
+			rankedUpdated := false
+			scanUpdated := false
 
-			// Health-check current Top 1 CF edge IP every 5 minutes; if unreachable, failover re-optimize
+			// Health-check current Top 1 CF edge IP every 5 minutes; if unreachable, failover to Top 2/3 or re-optimize
 			if lastHealth.IsZero() || now.Sub(lastHealth) >= 5*time.Minute {
 				lastHealth = now
 				if len(st.CFRanked) == 0 {
@@ -1851,7 +1866,7 @@ func startDNSHostsOptScheduler() {
 						st.CFRanked = ranked
 						st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
 						syncCFDiscoveredBoundIP(&st)
-						needSave = true
+						rankedUpdated = true
 					}
 				} else {
 					physIface := detectPhysicalIface()
@@ -1865,8 +1880,7 @@ func startDNSHostsOptScheduler() {
 									st.CFRanked[0], st.CFRanked[idx] = st.CFRanked[idx], st.CFRanked[0]
 									st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
 									syncCFDiscoveredBoundIP(&st)
-									probeAndRankHostsEntries(&st)
-									needSave = true
+									rankedUpdated = true
 									promoted = true
 									break
 								}
@@ -1877,8 +1891,7 @@ func startDNSHostsOptScheduler() {
 									st.CFRanked = ranked
 									st.CFLastRunAt = now.Format("2006-01-02 15:04:05")
 									syncCFDiscoveredBoundIP(&st)
-									probeAndRankHostsEntries(&st)
-									needSave = true
+									rankedUpdated = true
 								}
 							}
 						}
@@ -1897,15 +1910,40 @@ func startDNSHostsOptScheduler() {
 					lastScan = now
 					added, _ := scanAndBindCFDomains(&st)
 					if added > 0 {
-						needSave = true
+						scanUpdated = true
 					}
 				}
 			}
 
-			if needSave {
+			if rankedUpdated || scanUpdated {
 				dnsHostsOptMu.Lock()
-				_ = saveDNSHostsOptState(st)
-				_ = syncOptimizedHostsToMosDNS(st)
+				latest := loadDNSHostsOptState()
+				if rankedUpdated {
+					latest.CFRanked = st.CFRanked
+					latest.CFLastRunAt = st.CFLastRunAt
+					syncCFDiscoveredBoundIP(&latest)
+					probeAndRankHostsEntries(&latest)
+				}
+				if scanUpdated {
+					// 保留用户在扫描窗口期内刚刚手工设置的「手工强制直连」标记
+					manualDirect := map[string]CFDiscoveredDomain{}
+					for _, cur := range latest.CFDiscovered {
+						if strings.Contains(cur.RouteReason, "手工强制直连") {
+							manualDirect[strings.ToLower(strings.TrimSpace(cur.Domain))] = cur
+						}
+					}
+					for i := range st.CFDiscovered {
+						dom := strings.ToLower(strings.TrimSpace(st.CFDiscovered[i].Domain))
+						if md, ok := manualDirect[dom]; ok {
+							st.CFDiscovered[i].RouteMode = md.RouteMode
+							st.CFDiscovered[i].RouteReason = md.RouteReason
+						}
+					}
+					latest.CFDiscovered = st.CFDiscovered
+					latest.CFScanLastAt = st.CFScanLastAt
+				}
+				_ = saveDNSHostsOptState(latest)
+				_ = syncOptimizedHostsToMosDNS(latest)
 				dnsHostsOptMu.Unlock()
 			}
 		}
