@@ -533,14 +533,28 @@
         '<button type="button" class="wis-side-close" id="wis-side-close" title="收起侧栏" aria-label="收起侧栏">✕</button>' +
       '</div>' +
       '<nav class="wis-nav" aria-label="主导航">' + navHtml + '</nav>' +
-      '<div class="wis-side-foot-detail" id="wis-side-dnsmode" style="margin:8px 0 0;padding:10px;border-radius:12px;border:1px solid var(--w-line);background:var(--w-fill);box-sizing:border-box">' +
-        '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-size:11px">' +
-          '<span class="wis-muted" style="font-weight:600">分流解析模式</span>' +
-          '<span class="wis-mono wis-muted" id="wis-side-dnsmode-tag" style="font-size:10.5px">--</span>' +
+      '<div class="wis-side-foot-detail" id="wis-side-dnsmode" style="margin:8px 0 0;padding:10px;border-radius:12px;border:1px solid var(--w-line);background:var(--w-fill);box-sizing:border-box;display:flex;flex-direction:column;gap:8px">' +
+        '<div>' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;font-size:11px">' +
+            '<span class="wis-muted" style="font-weight:600">代理内核</span>' +
+            '<span class="wis-mono wis-muted" id="wis-side-core-tag" style="font-size:10.5px">--</span>' +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px">' +
+            '<button type="button" class="wis-btn sm" id="wis-core-mihomo" data-side-core="mihomo" style="height:26px;padding:0 4px;font-size:11px;justify-content:center" title="切换至 Mihomo (Meta) 内核">Mihomo</button>' +
+            '<button type="button" class="wis-btn sm" id="wis-core-singbox" data-side-core="singbox" style="height:26px;padding:0 4px;font-size:11px;justify-content:center" title="切换至 sing-box 官方稳定版内核">sing-box</button>' +
+            '<button type="button" class="wis-btn sm" id="wis-core-ref1nd" data-side-core="ref1nd" style="height:26px;padding:0 4px;font-size:11px;justify-content:center" title="切换至 sing-box reF1nd 增强分支">reF1nd</button>' +
+          '</div>' +
         '</div>' +
-        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px">' +
-          '<button type="button" class="wis-btn sm" id="wis-dm-realip" data-side-dm="realip" style="height:26px;padding:0 6px;font-size:11px;justify-content:center" title="Real-IP 智能分流（未知先查境外 0 泄漏，命中 CN IP 切国内 CDN）">Real-IP</button>' +
-          '<button type="button" class="wis-btn sm" id="wis-dm-fakeip" data-side-dm="fakeip" style="height:26px;padding:0 6px;font-size:11px;justify-content:center" title="Fake-IP 极速模式（境外域名返 198.18.0.0/15，免二次 DNS 延迟）">Fake-IP</button>' +
+        '<div style="height:1px;background:rgba(255,255,255,.08)"></div>' +
+        '<div>' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;font-size:11px">' +
+            '<span class="wis-muted" style="font-weight:600">分流解析模式</span>' +
+            '<span class="wis-mono wis-muted" id="wis-side-dnsmode-tag" style="font-size:10.5px">--</span>' +
+          '</div>' +
+          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px">' +
+            '<button type="button" class="wis-btn sm" id="wis-dm-realip" data-side-dm="realip" style="height:26px;padding:0 6px;font-size:11px;justify-content:center" title="Real-IP 智能分流（未知先查境外 0 泄漏，命中 CN IP 切国内 CDN）">Real-IP</button>' +
+            '<button type="button" class="wis-btn sm" id="wis-dm-fakeip" data-side-dm="fakeip" style="height:26px;padding:0 6px;font-size:11px;justify-content:center" title="Fake-IP 极速模式（境外域名返 198.18.0.0/15，免二次 DNS 延迟）">Fake-IP</button>' +
+          '</div>' +
         '</div>' +
       '</div>' +
       '<div class="wis-side-foot" id="wis-side-foot" title="点击查看网关运行摘要">' +
@@ -778,6 +792,55 @@
       if (drawerOpen) setDrawerOpen(false);
       openHealthSummaryModal();
     };
+    document.querySelectorAll('[data-side-core]').forEach(function (btn) {
+      btn.onclick = async function () {
+        var want = btn.getAttribute('data-side-core'); // mihomo | singbox | ref1nd
+        var curCore = window._sideActiveCore || 'mihomo';
+        var curFlavor = window._sideSingFlavor || 'official';
+        var curTriple = (curCore === 'sing-box') ? (curFlavor === 'ref1nd' ? 'ref1nd' : 'singbox') : 'mihomo';
+        if (want === curTriple) return;
+        var allBtns = document.querySelectorAll('[data-side-core]');
+        var setDisabled = function (v) { allBtns.forEach(function (b) { b.disabled = v; }); };
+        if (want === 'mihomo') {
+          if (!confirm('确认切换代理内核至 Mihomo？')) return;
+          setDisabled(true);
+          try {
+            var r1 = await api('/backend/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'mihomo' }) });
+            toast((r1 && r1.msg) || '已切换至 Mihomo 内核');
+            if (typeof refreshHeader === 'function') refreshHeader();
+            if (typeof loadCurrentSection === 'function') loadCurrentSection();
+          } catch (e) { toast('切换 Mihomo 失败：' + e.message, true); }
+          finally { setDisabled(false); }
+          return;
+        }
+        var wantFlavor = (want === 'ref1nd') ? 'ref1nd' : 'official';
+        var wantLabel = (want === 'ref1nd') ? 'sing-box reF1nd 增强分支' : 'sing-box 官方稳定版';
+        var needDownload = (curFlavor !== wantFlavor) || !window._sideSingReady;
+        var confirmMsg = needDownload
+          ? ('确认下载热替换为 ' + wantLabel + (curCore !== 'sing-box' ? ' 并切换运行' : '') + '？（自动校验 SHA-256，失败自动回滚）')
+          : ('确认切换代理内核至 ' + wantLabel + '？');
+        if (!confirm(confirmMsg)) return;
+        setDisabled(true);
+        try {
+          if (needDownload) {
+            toast('正在下载并校验 ' + wantLabel + '，请稍候…');
+            await api('/singbox/upgrade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channel: want === 'ref1nd' ? 'ref1nd_stable' : 'stable' }) });
+          }
+          if (curCore !== 'sing-box') {
+            var r2 = await api('/backend/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'sing-box' }) });
+            toast((r2 && r2.msg) || ('已切换至 ' + wantLabel));
+          } else {
+            toast('已热替换并运行 ' + wantLabel);
+          }
+          if (typeof refreshHeader === 'function') refreshHeader();
+          if (typeof loadCurrentSection === 'function') loadCurrentSection();
+        } catch (e) {
+          toast('切换 ' + wantLabel + ' 失败：' + e.message, true);
+        } finally {
+          setDisabled(false);
+        }
+      };
+    });
     document.querySelectorAll('[data-side-dm]').forEach(function (btn) {
       btn.onclick = async function () {
         var targetMode = btn.getAttribute('data-side-dm');
@@ -913,6 +976,21 @@
       if (dmTag) dmTag.textContent = ldnsMode === 'fakeip' ? 'Fake-IP' : 'Real-IP';
       if (dmReal) dmReal.classList.toggle('pri', ldnsMode === 'realip');
       if (dmFake) dmFake.classList.toggle('pri', ldnsMode === 'fakeip');
+
+      var bk = d.backend || {};
+      var singFlavor = (bk.singbox_flavor === 'ref1nd' || /ref1nd/i.test(String(bk.singbox_version || ''))) ? 'ref1nd' : 'official';
+      window._sideActiveCore = activeCore;
+      window._sideSingFlavor = singFlavor;
+      window._sideSingReady = !!bk.singbox_installed;
+      var activeTriple = (activeCore === 'sing-box') ? (singFlavor === 'ref1nd' ? 'ref1nd' : 'singbox') : 'mihomo';
+      var coreTag = document.getElementById('wis-side-core-tag');
+      if (coreTag) coreTag.textContent = activeTriple === 'ref1nd' ? 'reF1nd' : (activeTriple === 'singbox' ? 'sing-box' : 'Mihomo');
+      var cMi = document.getElementById('wis-core-mihomo');
+      var cSb = document.getElementById('wis-core-singbox');
+      var cRf = document.getElementById('wis-core-ref1nd');
+      if (cMi) cMi.classList.toggle('pri', activeTriple === 'mihomo');
+      if (cSb) cSb.classList.toggle('pri', activeTriple === 'singbox');
+      if (cRf) cRf.classList.toggle('pri', activeTriple === 'ref1nd');
       var ldnsVer = ldnsInfo.version || '';
       var ldnsProc = procs.find(function (p) { return p.key === 'mosdns'; });
       var ldnsMemTxt = (ldnsProc && typeof ldnsProc.mem_mb === 'number' && ldnsProc.mem_mb > 0) ? (' · ' + Math.round(ldnsProc.mem_mb) + ' MB') : '';

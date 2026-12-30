@@ -56,12 +56,13 @@ func invalidateBackendCache() {
 }
 
 type BackendInfo struct {
-	Active    string `json:"active"` // "mihomo" | "sing-box" | "none"
-	Mihomo    string `json:"mihomo"`
-	SingBox   string `json:"singbox"`
-	MihomoVer string `json:"mihomo_version"`
-	SingVer   string `json:"singbox_version"`
-	SingReady bool   `json:"singbox_installed"`
+	Active     string `json:"active"` // "mihomo" | "sing-box" | "none"
+	Mihomo     string `json:"mihomo"`
+	SingBox    string `json:"singbox"`
+	MihomoVer  string `json:"mihomo_version"`
+	SingVer    string `json:"singbox_version"`
+	SingFlavor string `json:"singbox_flavor,omitempty"` // "official" | "ref1nd"
+	SingReady  bool   `json:"singbox_installed"`
 }
 
 type SingBoxCompileReport struct {
@@ -127,13 +128,21 @@ func getBackendInfo() BackendInfo {
 		sVer = ""
 	}
 
+	sFlavor := "official"
+	if strings.Contains(strings.ToLower(sVer), "ref1nd") {
+		sFlavor = "ref1nd"
+	} else if fb, ferr := os.ReadFile("/etc/sing-box/.flavor"); ferr == nil && strings.TrimSpace(string(fb)) == "ref1nd" {
+		sFlavor = "ref1nd"
+	}
+
 	info := BackendInfo{
-		Active:    active,
-		Mihomo:    mState,
-		SingBox:   sState,
-		MihomoVer: mVer,
-		SingVer:   sVer,
-		SingReady: sReady,
+		Active:     active,
+		Mihomo:     mState,
+		SingBox:    sState,
+		MihomoVer:  mVer,
+		SingVer:    sVer,
+		SingFlavor: sFlavor,
+		SingReady:  sReady,
 	}
 	backendCache.mu.Lock()
 	backendCache.info = info
@@ -1808,7 +1817,14 @@ func handleSingBoxKernelUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "version": ver})
+	flavor := "official"
+	if body.Channel == "ref1nd_stable" || body.Channel == "ref1nd_alpha" || strings.Contains(strings.ToLower(ver), "ref1nd") {
+		flavor = "ref1nd"
+	}
+	_ = os.MkdirAll("/etc/sing-box", 0o755)
+	_ = atomicWriteFile("/etc/sing-box/.flavor", []byte(flavor+"\n"), 0o644)
+	invalidateBackendCache()
+	writeJSON(w, 200, map[string]any{"ok": true, "version": ver, "flavor": flavor})
 }
 
 func handleSingBoxKernelUpload(w http.ResponseWriter, r *http.Request) {
@@ -1850,7 +1866,14 @@ func handleSingBoxKernelUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "version": ver})
+	flavor := "official"
+	if strings.Contains(strings.ToLower(ver), "ref1nd") {
+		flavor = "ref1nd"
+	}
+	_ = os.MkdirAll("/etc/sing-box", 0o755)
+	_ = atomicWriteFile("/etc/sing-box/.flavor", []byte(flavor+"\n"), 0o644)
+	invalidateBackendCache()
+	writeJSON(w, 200, map[string]any{"ok": true, "version": ver, "flavor": flavor})
 }
 
 func handleSingBoxKernelRollback(w http.ResponseWriter, r *http.Request) {
