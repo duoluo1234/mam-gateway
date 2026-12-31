@@ -1214,6 +1214,43 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 		}
 	}
 
+	dpCfg := loadDataPlaneConfig()
+	var primaryInbound map[string]any
+	if dpCfg.Mode == "tproxy" {
+		listenIP := "::"
+		if !dpCfg.EnableIPv6 {
+			listenIP = "0.0.0.0"
+		}
+		primaryInbound = map[string]any{
+			"type":        "tproxy",
+			"tag":         "tproxy-in",
+			"listen":      listenIP,
+			"listen_port": dpCfg.TProxyPort,
+		}
+	} else {
+		primaryInbound = map[string]any{
+			"type":                  "tun",
+			"tag":                   "tun-in",
+			"interface_name":        "utun",
+			"address":               []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"},
+			"mtu":                   9000,
+			"auto_route":            true,
+			"strict_route":          false,
+			"stack":                 "system",
+			"route_exclude_address": []string{"192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "100.64.0.0/10", "223.5.5.5/32", "223.6.6.6/32", "1.12.12.12/32", "119.29.29.29/32", "180.184.1.1/32", "120.53.53.53/32", "fe80::/10", "fd00::/8"},
+		}
+	}
+	routeObj := map[string]any{
+		"rules":                   routeRules,
+		"rule_set":                ruleSets,
+		"final":                   finalTag,
+		"auto_detect_interface":   true,
+		"default_domain_resolver": "dns-local",
+	}
+	if dpCfg.Mode == "tproxy" {
+		routeObj["default_mark"] = dpCfg.RoutingMark
+	}
+
 	sbCfg := map[string]any{
 		"log": map[string]any{
 			"level":     "warn",
@@ -1226,17 +1263,7 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 			"strategy": "prefer_ipv4",
 		},
 		"inbounds": append([]map[string]any{
-			{
-				"type":                  "tun",
-				"tag":                   "tun-in",
-				"interface_name":        "utun",
-				"address":               []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"},
-				"mtu":                   9000,
-				"auto_route":            true,
-				"strict_route":          false,
-				"stack":                 "system",
-				"route_exclude_address": []string{"192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "100.64.0.0/10", "223.5.5.5/32", "223.6.6.6/32", "1.12.12.12/32", "119.29.29.29/32", "180.184.1.1/32", "120.53.53.53/32", "fe80::/10", "fd00::/8"},
-			},
+			primaryInbound,
 			{
 				"type":        "mixed",
 				"tag":         "mixed-in",
@@ -1251,13 +1278,7 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 			},
 		}, buildSingBoxCustomInbounds()...),
 		"outbounds": finalOutbounds,
-		"route": map[string]any{
-			"rules":                   routeRules,
-			"rule_set":                ruleSets,
-			"final":                   finalTag,
-			"auto_detect_interface":   true,
-			"default_domain_resolver": "dns-local",
-		},
+		"route":     routeObj,
 		"experimental": map[string]any{
 			"cache_file": map[string]any{
 				"enabled":      true,

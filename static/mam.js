@@ -5024,6 +5024,18 @@
             '</div>' +
             '<input type="checkbox" id="sp-quic-chk" checked style="flex:0 0 auto">' +
           '</div>' +
+          '<div class="wis-tile" style="margin-top:10px;padding:12px 16px">' +
+            '<div class="wis-row" style="justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">' +
+              '<div>' +
+                '<div style="font-size:13.5px;font-weight:600;color:var(--w-fg)">数据面转发引擎 <span class="wis-pill" id="sp-dp-pill" style="margin-left:6px">检测中</span></div>' +
+                '<div class="wis-muted" id="sp-dp-desc" style="font-size:12px;margin-top:3px">TUN 通用兼容所有内核与 ICMP；TPROXY 零虚拟网卡直通内核 TCP/UDP 栈（2.5G/10G x86 推荐，不代理 ICMP ping，切换失败自动回滚）</div>' +
+              '</div>' +
+              '<div class="wis-row" style="gap:8px;flex:0 0 auto">' +
+                '<button type="button" class="wis-btn sm" id="sp-dp-tun">TUN 通用模式</button>' +
+                '<button type="button" class="wis-btn sm" id="sp-dp-tproxy">TPROXY 极速模式</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
         '</div>' +
         renderKernelMgrCard({
           id: 'mihomo', prefix: 'mk', apiBase: '/kernel', k: mk, upInfo: mihUpInfo,
@@ -5047,6 +5059,60 @@
         if (ve) ve.textContent = (k.current_version || 'v5') + ' · ' + (k.cpu_isa || '');
         var rb = document.getElementById('mosk-rb');
         if (rb && k.has_backup) { rb.style.display = ''; rb.title = '回滚至 ' + (k.backup_version || '上一版'); }
+      }).catch(function () {});
+
+      // 加载并绑定数据面转发引擎 (TUN / TPROXY)
+      api('/dataplane').then(function (r) {
+        if (!isViewLoadCurrent(loadToken)) return;
+        var cfg = (r && r.config) || { mode: 'tun', tproxy_port: 7893 };
+        var cap = (r && r.capability) || {};
+        var pill = document.getElementById('sp-dp-pill');
+        var desc = document.getElementById('sp-dp-desc');
+        var btnTun = document.getElementById('sp-dp-tun');
+        var btnTp = document.getElementById('sp-dp-tproxy');
+        var isTp = cfg.mode === 'tproxy';
+        if (pill) {
+          pill.className = 'wis-pill ' + (isTp ? 'ok' : '');
+          pill.textContent = isTp
+            ? ('TPROXY :' + (cfg.tproxy_port || 7893) + (cap.active_nft_table ? ' · nftables 已挂载' : ' · 规则待同步'))
+            : 'TUN (MTU 9000 + GSO)';
+        }
+        if (desc && !cap.supported && cap.reason) {
+          desc.textContent = '当前环境暂不支持 TPROXY：' + cap.reason;
+        }
+        if (btnTun) {
+          btnTun.className = 'wis-btn sm' + (!isTp ? ' pri' : '');
+          btnTun.disabled = !isTp;
+          btnTun.onclick = async function () {
+            btnTun.disabled = true; if (btnTp) btnTp.disabled = true;
+            btnTun.textContent = '切换 TUN 中…';
+            try {
+              var res = await api('/dataplane', { method: 'POST', body: JSON.stringify({ mode: 'tun' }) });
+              toast(res.msg || '已切换至 TUN 模式');
+              loadSettingsProxyPage();
+            } catch (e) {
+              toast('切换 TUN 失败：' + e.message, true);
+              loadSettingsProxyPage();
+            }
+          };
+        }
+        if (btnTp) {
+          btnTp.className = 'wis-btn sm' + (isTp ? ' pri' : '');
+          btnTp.disabled = isTp || !cap.supported;
+          if (!cap.supported && cap.reason) btnTp.title = cap.reason;
+          btnTp.onclick = async function () {
+            btnTp.disabled = true; if (btnTun) btnTun.disabled = true;
+            btnTp.textContent = '切换 TPROXY 中…';
+            try {
+              var res = await api('/dataplane', { method: 'POST', body: JSON.stringify({ mode: 'tproxy' }) });
+              toast(res.msg || '已切换至 TPROXY 极速模式');
+              loadSettingsProxyPage();
+            } catch (e) {
+              toast('切换 TPROXY 失败：' + e.message, true);
+              loadSettingsProxyPage();
+            }
+          };
+        }
       }).catch(function () {});
       var mosUpg = document.getElementById('mosk-upg');
       if (mosUpg) mosUpg.onclick = async function () {

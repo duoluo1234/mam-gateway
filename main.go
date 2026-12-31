@@ -1625,6 +1625,7 @@ func main() {
 	mux.HandleFunc("/api/mam/singbox/rollback", handleSingBoxKernelRollback)
 	mux.HandleFunc("/api/mam/backend/check", handleBackendCheck)
 	mux.HandleFunc("/api/mam/backend/switch", handleBackendSwitch)
+	mux.HandleFunc("/api/mam/dataplane", handleDataPlaneAPI)
 	mux.HandleFunc("/api/mam/netopt/status", handleNetOptStatus)
 	mux.HandleFunc("/api/mam/netopt/apply", handleNetOptApply)
 	mux.HandleFunc("/api/mam/netopt/auto-heal", handleNetOptAutoHeal)
@@ -1700,6 +1701,7 @@ func main() {
 		servePrecompressedAsset(htmlAsset)(w, r)
 	})
 
+	reconcileDataPlaneOnStartup()
 	startInboundActivitySampler()
 	initECMPManager()
 	startNetOptAutoHealLoop()

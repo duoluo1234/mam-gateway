@@ -1,0 +1,534 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	defaultTProxyPort  = 7893
+	defaultRoutingMark = 255
+	defaultTProxyMark  = 1
+	defaultTProxyTable = 100
+	tproxyNftTableName = "mam_tproxy"
+)
+
+var dataPlaneStatePath = "/etc/mam/dataplane.json"
+
+type DataPlaneConfig struct {
+	Mode        string `json:"mode"`         // "tun" (default) | "tproxy"
+	TProxyPort  int    `json:"tproxy_port"`  // default 7893
+	RoutingMark int    `json:"routing_mark"` // default 255 (0xff)
+	TProxyMark  int    `json:"tproxy_mark"`  // default 1
+	TableID     int    `json:"table_id"`     // default 100
+	EnableIPv6  bool   `json:"enable_ipv6"`  // default true
+	UpdatedAt   string `json:"updated_at,omitempty"`
+}
+
+type DataPlaneCapability struct {
+	Supported       bool   `json:"supported"`
+	HasNft          bool   `json:"has_nft"`
+	HasIP           bool   `json:"has_ip"`
+	HasKernelTProxy bool   `json:"has_kernel_tproxy"`
+	ActiveNftTable  bool   `json:"active_nft_table"`
+	Reason          string `json:"reason,omitempty"`
+}
+
+func defaultDataPlaneConfig() DataPlaneConfig {
+	return DataPlaneConfig{
+		Mode:        "tun",
+		TProxyPort:  defaultTProxyPort,
+		RoutingMark: defaultRoutingMark,
+		TProxyMark:  defaultTProxyMark,
+		TableID:     defaultTProxyTable,
+		EnableIPv6:  true,
+	}
+}
+
+func normalizeDataPlaneConfig(cfg DataPlaneConfig) DataPlaneConfig {
+	if cfg.Mode != "tproxy" {
+		cfg.Mode = "tun"
+	}
+	if cfg.TProxyPort < 1024 || cfg.TProxyPort > 65535 {
+		cfg.TProxyPort = defaultTProxyPort
+	}
+	if cfg.RoutingMark <= 0 || cfg.RoutingMark > 0xffff {
+		cfg.RoutingMark = defaultRoutingMark
+	}
+	if cfg.TProxyMark <= 0 || cfg.TProxyMark > 0xffff || cfg.TProxyMark == cfg.RoutingMark {
+		cfg.TProxyMark = defaultTProxyMark
+	}
+	if cfg.TableID < 10 || cfg.TableID > 250 {
+		cfg.TableID = defaultTProxyTable
+	}
+	return cfg
+}
+
+func loadDataPlaneConfig() DataPlaneConfig {
+	def := defaultDataPlaneConfig()
+	b, err := os.ReadFile(dataPlaneStatePath)
+	if err != nil || len(b) == 0 {
+		return def
+	}
+	var cfg DataPlaneConfig
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		return def
+	}
+	return normalizeDataPlaneConfig(cfg)
+}
+
+func saveDataPlaneConfig(cfg DataPlaneConfig) error {
+	cfg = normalizeDataPlaneConfig(cfg)
+	cfg.UpdatedAt = time.Now().Format(time.RFC3339)
+	b, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(dataPlaneStatePath, append(b, '\n'), 0600)
+}
+
+func isTProxyMode() bool {
+	return loadDataPlaneConfig().Mode == "tproxy"
+}
+
+func parseListenPortFromFlag() int {
+	if listenAddr == nil {
+		return 80
+	}
+	s := strings.TrimSpace(*listenAddr)
+	if idx := strings.LastIndex(s, ":"); idx >= 0 {
+		if p, err := strconv.Atoi(s[idx+1:]); err == nil && p > 0 && p <= 65535 {
+			return p
+		}
+	}
+	return 80
+}
+
+// probeTProxyCapability checks whether nft, ip, and kernel nft_tproxy are available
+// without modifying any live netfilter tables (uses `nft -c -f -`).
+func probeTProxyCapability() DataPlaneCapability {
+	cap := DataPlaneCapability{}
+	nftPath, err := exec.LookPath("nft")
+	if err == nil && nftPath != "" {
+		cap.HasNft = true
+	}
+	ipPath, err := exec.LookPath("ip")
+	if err == nil && ipPath != "" {
+		cap.HasIP = true
+	}
+	if !cap.HasNft {
+		cap.Reason = "未检测到 nftables (nft) 工具，当前环境仅支持 TUN 模式"
+		return cap
+	}
+	if !cap.HasIP {
+		cap.Reason = "未检测到 iproute2 (ip) 工具，无法配置策略路由"
+		return cap
+	}
+
+	// Check if our managed table is currently loaded
+	if err := exec.Command(nftPath, "list", "table", "inet", tproxyNftTableName).Run(); err == nil {
+		cap.ActiveNftTable = true
+	}
+
+	// Dry-run validate nft_tproxy kernel support via `nft -c -f -`
+	probeScript := "table inet __mam_tproxy_probe {\n  chain p {\n    type filter hook prerouting priority mangle; policy accept;\n    meta l4proto tcp tproxy ip to :7893 meta mark set 0x1 accept\n  }\n}\n"
+	cmd := exec.Command(nftPath, "-c", "-f", "-")
+	cmd.Stdin = strings.NewReader(probeScript)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > 160 {
+			msg = msg[:160]
+		}
+		cap.Reason = "当前宿主内核不支持 nft_tproxy 模块或权限不足"
+		if msg != "" {
+			cap.Reason += " (" + msg + ")"
+		}
+		return cap
+	}
+	cap.HasKernelTProxy = true
+	cap.Supported = true
+	return cap
+}
+
+// renderTProxyNftRules renders an idempotent, isolated `table inet mam_tproxy` nftables script.
+// Local/private/reserved subnets, DNS :53, SSH :22, panel port, and proxy outbound routing-mark
+// are bypassed; 198.18.0.0/15 (Fake-IP) and fc00::/18 (Fake-IPv6) remain routed into TPROXY.
+func renderTProxyNftRules(cfg DataPlaneConfig, panelPort int) string {
+	cfg = normalizeDataPlaneConfig(cfg)
+	if panelPort <= 0 || panelPort > 65535 {
+		panelPort = 80
+	}
+	mgmtPorts := "22"
+	if panelPort != 22 {
+		mgmtPorts = fmt.Sprintf("22, %d", panelPort)
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "table inet %s\n", tproxyNftTableName)
+	fmt.Fprintf(&sb, "delete table inet %s\n\n", tproxyNftTableName)
+	fmt.Fprintf(&sb, "table inet %s {\n", tproxyNftTableName)
+
+	// IPv4 bypass set: excludes 198.18.0.0/15 so Fake-IP always enters TPROXY
+	sb.WriteString(`  set bypass_v4 {
+    type ipv4_addr
+    flags interval
+    elements = {
+      0.0.0.0/8,
+      10.0.0.0/8,
+      100.64.0.0/10,
+      127.0.0.0/8,
+      169.254.0.0/16,
+      172.16.0.0/12,
+      192.168.0.0/16,
+      224.0.0.0/4,
+      240.0.0.0/4
+    }
+  }
+`)
+
+	// IPv6 bypass set: uses fd00::/8 (ULA) instead of fc00::/7 so Fake-IPv6 (fc00::/18) enters TPROXY
+	sb.WriteString(`  set bypass_v6 {
+    type ipv6_addr
+    flags interval
+    elements = {
+      ::/128,
+      ::1/128,
+      fd00::/8,
+      fe80::/10,
+      ff00::/8
+    }
+  }
+`)
+
+	// Prerouting chain: intercepts forwarded LAN traffic and rerouted host-local traffic
+	sb.WriteString("\n  chain prerouting {\n")
+	sb.WriteString("    type filter hook prerouting priority mangle; policy accept;\n")
+	fmt.Fprintf(&sb, "    meta mark 0x%x return\n", cfg.RoutingMark)
+	sb.WriteString("    meta l4proto { tcp, udp } th dport 53 return\n")
+	fmt.Fprintf(&sb, "    tcp dport { %s } return\n", mgmtPorts)
+	sb.WriteString("    ip daddr @bypass_v4 return\n")
+	sb.WriteString("    ip6 daddr @bypass_v6 return\n")
+	fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } tproxy ip to :%d meta mark set 0x%x accept\n", cfg.TProxyPort, cfg.TProxyMark)
+	if cfg.EnableIPv6 {
+		fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } tproxy ip6 to :%d meta mark set 0x%x accept\n", cfg.TProxyPort, cfg.TProxyMark)
+	}
+	sb.WriteString("  }\n")
+
+	// Output chain: reroutes non-marked host-local remote traffic (e.g., MosDNS DoH) into prerouting
+	sb.WriteString("\n  chain output {\n")
+	sb.WriteString("    type route hook output priority mangle; policy accept;\n")
+	sb.WriteString("    oifname \"lo\" return\n")
+	fmt.Fprintf(&sb, "    meta mark 0x%x return\n", cfg.RoutingMark)
+	sb.WriteString("    meta l4proto { tcp, udp } th dport 53 return\n")
+	fmt.Fprintf(&sb, "    tcp sport { %s } return\n", mgmtPorts)
+	sb.WriteString("    ip daddr @bypass_v4 return\n")
+	sb.WriteString("    ip6 daddr @bypass_v6 return\n")
+	if cfg.EnableIPv6 {
+		fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } meta mark set 0x%x\n", cfg.TProxyMark)
+	} else {
+		fmt.Fprintf(&sb, "    meta nfproto ipv4 meta l4proto { tcp, udp } meta mark set 0x%x\n", cfg.TProxyMark)
+	}
+	sb.WriteString("  }\n")
+	sb.WriteString("}\n")
+	return sb.String()
+}
+
+func clearTProxyNetRules(cfg DataPlaneConfig) {
+	cfg = normalizeDataPlaneConfig(cfg)
+	if nftPath, err := exec.LookPath("nft"); err == nil {
+		_ = exec.Command(nftPath, "delete", "table", "inet", tproxyNftTableName).Run()
+	}
+	if ipPath, err := exec.LookPath("ip"); err == nil {
+		markStr := fmt.Sprintf("0x%x", cfg.TProxyMark)
+		tblStr := strconv.Itoa(cfg.TableID)
+		for i := 0; i < 4; i++ {
+			if err := exec.Command(ipPath, "rule", "del", "fwmark", markStr, "table", tblStr).Run(); err != nil {
+				break
+			}
+		}
+		_ = exec.Command(ipPath, "route", "flush", "table", tblStr).Run()
+		for i := 0; i < 4; i++ {
+			if err := exec.Command(ipPath, "-6", "rule", "del", "fwmark", markStr, "table", tblStr).Run(); err != nil {
+				break
+			}
+		}
+		_ = exec.Command(ipPath, "-6", "route", "flush", "table", tblStr).Run()
+	}
+}
+
+func applyTProxyNetRules(cfg DataPlaneConfig) error {
+	cfg = normalizeDataPlaneConfig(cfg)
+	nftPath, err := exec.LookPath("nft")
+	if err != nil {
+		return fmt.Errorf("未找到 nft 命令")
+	}
+	ipPath, err := exec.LookPath("ip")
+	if err != nil {
+		return fmt.Errorf("未找到 ip 命令")
+	}
+
+	clearTProxyNetRules(cfg)
+
+	rules := renderTProxyNftRules(cfg, parseListenPortFromFlag())
+	cmd := exec.Command(nftPath, "-f", "-")
+	cmd.Stdin = bytes.NewBufferString(rules)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("加载 nftables TPROXY 规则失败: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+
+	markStr := fmt.Sprintf("0x%x", cfg.TProxyMark)
+	tblStr := strconv.Itoa(cfg.TableID)
+	if out, err := exec.Command(ipPath, "rule", "add", "fwmark", markStr, "table", tblStr).CombinedOutput(); err != nil {
+		clearTProxyNetRules(cfg)
+		return fmt.Errorf("添加 IPv4 TPROXY 策略路由失败: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if out, err := exec.Command(ipPath, "route", "replace", "local", "0.0.0.0/0", "dev", "lo", "table", tblStr).CombinedOutput(); err != nil {
+		clearTProxyNetRules(cfg)
+		return fmt.Errorf("添加 IPv4 local 路由失败: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if cfg.EnableIPv6 {
+		_ = exec.Command(ipPath, "-6", "rule", "add", "fwmark", markStr, "table", tblStr).Run()
+		_ = exec.Command(ipPath, "-6", "route", "replace", "local", "::/0", "dev", "lo", "table", tblStr).Run()
+	}
+	return nil
+}
+
+// applyDataPlaneToMihomoConfig updates top-level tproxy-port / routing-mark and tun.enable
+// cleanly without duplicating YAML keys.
+func applyDataPlaneToMihomoConfig(cfgText string, cfg DataPlaneConfig) string {
+	cfg = normalizeDataPlaneConfig(cfg)
+	cfgText = strings.ReplaceAll(cfgText, "\r\n", "\n")
+	lines := strings.Split(cfgText, "\n")
+
+	// 1. Strip any existing top-level tproxy-port and routing-mark lines to prevent duplicates
+	var filtered []string
+	for _, raw := range lines {
+		if !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "\t") {
+			trim := strings.TrimSpace(raw)
+			if strings.HasPrefix(trim, "tproxy-port:") || strings.HasPrefix(trim, "routing-mark:") {
+				continue
+			}
+		}
+		filtered = append(filtered, raw)
+	}
+
+	// 2. Toggle `enable:` inside the top-level `tun:` section
+	inTun := false
+	tunEnableSet := false
+	targetEnable := "true"
+	if cfg.Mode == "tproxy" {
+		targetEnable = "false"
+	}
+	for i, raw := range filtered {
+		trim := strings.TrimSpace(raw)
+		if !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "\t") && strings.HasSuffix(trim, ":") {
+			inTun = (trim == "tun:")
+			continue
+		}
+		if inTun && strings.HasPrefix(raw, "  ") && !strings.HasPrefix(raw, "    ") && strings.HasPrefix(trim, "enable:") {
+			filtered[i] = "  enable: " + targetEnable
+			tunEnableSet = true
+		}
+	}
+	if !tunEnableSet && cfg.Mode == "tproxy" {
+		// If tun: existed without an explicit enable: line, insert one
+		for i, raw := range filtered {
+			if strings.TrimSpace(raw) == "tun:" {
+				tail := append([]string{"  enable: false"}, filtered[i+1:]...)
+				filtered = append(filtered[:i+1], tail...)
+				break
+			}
+		}
+	}
+
+	// 3. When mode == "tproxy", insert tproxy-port & routing-mark right after mixed-port (or at top)
+	if cfg.Mode == "tproxy" {
+		inject := []string{
+			fmt.Sprintf("tproxy-port: %d", cfg.TProxyPort),
+			fmt.Sprintf("routing-mark: %d", cfg.RoutingMark),
+		}
+		insertIdx := 0
+		for i, raw := range filtered {
+			if !strings.HasPrefix(raw, " ") && strings.HasPrefix(strings.TrimSpace(raw), "mixed-port:") {
+				insertIdx = i + 1
+				break
+			}
+		}
+		out := make([]string, 0, len(filtered)+len(inject))
+		out = append(out, filtered[:insertIdx]...)
+		out = append(out, inject...)
+		out = append(out, filtered[insertIdx:]...)
+		filtered = out
+	}
+
+	return strings.Join(filtered, "\n")
+}
+
+// reconcileDataPlaneOnStartup restores nftables/iproute2 TPROXY rules after reboot when persisted mode is tproxy.
+func reconcileDataPlaneOnStartup() {
+	cfg := loadDataPlaneConfig()
+	if cfg.Mode != "tproxy" {
+		return
+	}
+	if err := applyTProxyNetRules(cfg); err != nil {
+		log.Printf("[dataplane] 启动恢复 TPROXY 规则失败: %v", err)
+	} else {
+		log.Printf("[dataplane] 启动已自动恢复 TPROXY nftables 规则与策略路由 (port=%d, mark=0x%x)", cfg.TProxyPort, cfg.RoutingMark)
+	}
+}
+
+func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		cfg := loadDataPlaneConfig()
+		cap := probeTProxyCapability()
+		writeJSON(w, 200, map[string]any{
+			"ok":         true,
+			"config":     cfg,
+			"capability": cap,
+			"active_core": getBackendInfo().Active,
+		})
+		return
+	case http.MethodPost:
+		var body struct {
+			Mode       string `json:"mode"`
+			TProxyPort int    `json:"tproxy_port,omitempty"`
+			EnableIPv6 *bool  `json:"enable_ipv6,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		targetMode := strings.TrimSpace(strings.ToLower(body.Mode))
+		if targetMode != "tun" && targetMode != "tproxy" {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "mode must be tun or tproxy"})
+			return
+		}
+
+		mihomoTxnMu.Lock()
+		defer mihomoTxnMu.Unlock()
+
+		oldCfg := loadDataPlaneConfig()
+		newCfg := oldCfg
+		newCfg.Mode = targetMode
+		if body.TProxyPort >= 1024 && body.TProxyPort <= 65535 {
+			newCfg.TProxyPort = body.TProxyPort
+		}
+		if body.EnableIPv6 != nil {
+			newCfg.EnableIPv6 = *body.EnableIPv6
+		}
+		newCfg = normalizeDataPlaneConfig(newCfg)
+
+		if newCfg.Mode == "tproxy" {
+			cap := probeTProxyCapability()
+			if !cap.Supported {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": cap.Reason, "capability": cap})
+				return
+			}
+		}
+
+		// Backup existing Mihomo & sing-box configs for atomic rollback
+		oldMihomo, mihErr := os.ReadFile(*mihomoCfgPath)
+		if mihErr != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "读取 Mihomo 配置失败: " + mihErr.Error()})
+			return
+		}
+		oldSingBox, _ := os.ReadFile(singboxCfgPath)
+		activeCore := getBackendInfo().Active
+
+		rollback := func(reason string) {
+			_ = saveDataPlaneConfig(oldCfg)
+			_ = atomicWriteFile(*mihomoCfgPath, oldMihomo, 0600)
+			if len(oldSingBox) > 0 {
+				_ = atomicWriteFile(singboxCfgPath, oldSingBox, 0600)
+			}
+			if oldCfg.Mode == "tproxy" {
+				_ = applyTProxyNetRules(oldCfg)
+			} else {
+				clearTProxyNetRules(newCfg)
+			}
+			if activeCore == "sing-box" {
+				_ = exec.Command("systemctl", "restart", singboxSvcName).Run()
+			} else {
+				_ = exec.Command("systemctl", "restart", mihomoSvcName).Run()
+			}
+			invalidateBackendCache()
+			writeJSON(w, 500, map[string]any{"ok": false, "error": reason + "（已自动回滚至原模式）"})
+		}
+
+		// 1. Persist new dataplane state & update Mihomo config
+		if err := saveDataPlaneConfig(newCfg); err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "保存数据面配置失败: " + err.Error()})
+			return
+		}
+		updatedMihomo := applyDataPlaneToMihomoConfig(string(oldMihomo), newCfg)
+		if err := atomicWriteFile(*mihomoCfgPath, []byte(updatedMihomo), 0600); err != nil {
+			rollback("写入 Mihomo 配置失败: " + err.Error())
+			return
+		}
+
+		// 2. If sing-box is active, recompile & validate sing-box config with new dataplane mode
+		if activeCore == "sing-box" {
+			sbBytes, rep, err := compileSingBoxConfig()
+			if err != nil {
+				rollback("编译 sing-box 配置失败: " + rep.Error)
+				return
+			}
+			if out, err := validateSingBoxConfig(sbBytes); err != nil {
+				rollback("sing-box 配置校验失败: " + err.Error() + " " + out)
+				return
+			}
+			if err := atomicWriteFile(singboxCfgPath, sbBytes, 0600); err != nil {
+				rollback("写入 sing-box 配置失败: " + err.Error())
+				return
+			}
+		}
+
+		// 3. Apply or clear nftables/iproute2 TPROXY rules
+		if newCfg.Mode == "tproxy" {
+			if err := applyTProxyNetRules(newCfg); err != nil {
+				rollback(err.Error())
+				return
+			}
+		} else {
+			clearTProxyNetRules(oldCfg)
+		}
+
+		// 4. Restart active proxy core & probe readiness
+		svc := mihomoSvcName
+		if activeCore == "sing-box" {
+			svc = singboxSvcName
+		}
+		if out, err := exec.Command("systemctl", "restart", svc).CombinedOutput(); err != nil {
+			rollback(fmt.Sprintf("重启 %s 失败: %v (%s)", svc, err, strings.TrimSpace(string(out))))
+			return
+		}
+		if !waitProxyServiceReady(svc, 20*time.Second) {
+			rollback(fmt.Sprintf("%s 启动或 Clash API 探活超时", svc))
+			return
+		}
+		invalidateBackendCache()
+
+		msg := "已切换至 TUN 通用数据面模式（已清理 TPROXY 规则）"
+		if newCfg.Mode == "tproxy" {
+			msg = fmt.Sprintf("已切换至 TPROXY 极速数据面模式（端口 :%d，nftables 规则已挂载）", newCfg.TProxyPort)
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok":         true,
+			"msg":        msg,
+			"config":     newCfg,
+			"capability": probeTProxyCapability(),
+		})
+	default:
+		writeJSON(w, 405, map[string]any{"ok": false, "error": "method not allowed"})
+	}
+}
