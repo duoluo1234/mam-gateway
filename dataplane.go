@@ -209,10 +209,12 @@ func renderTProxyNftRules(cfg DataPlaneConfig, panelPort int) string {
   }
 `)
 
-	// Prerouting chain: intercepts forwarded LAN traffic and rerouted host-local traffic
+	// Prerouting chain: intercepts forwarded LAN traffic into TPROXY without touching host-local processes (e.g. mam-ecmp)
 	sb.WriteString("\n  chain prerouting {\n")
 	sb.WriteString("    type filter hook prerouting priority mangle; policy accept;\n")
+	sb.WriteString("    meta l4proto { tcp, udp } socket transparent 1 meta mark set 0x" + fmt.Sprintf("%x", cfg.TProxyMark) + " accept\n")
 	fmt.Fprintf(&sb, "    meta mark 0x%x return\n", cfg.RoutingMark)
+	sb.WriteString("    fib daddr type local return\n")
 	sb.WriteString("    meta l4proto { tcp, udp } th dport 53 return\n")
 	fmt.Fprintf(&sb, "    tcp dport { %s } return\n", mgmtPorts)
 	sb.WriteString("    ip daddr @bypass_v4 return\n")
@@ -220,22 +222,6 @@ func renderTProxyNftRules(cfg DataPlaneConfig, panelPort int) string {
 	fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } tproxy ip to :%d meta mark set 0x%x accept\n", cfg.TProxyPort, cfg.TProxyMark)
 	if cfg.EnableIPv6 {
 		fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } tproxy ip6 to :%d meta mark set 0x%x accept\n", cfg.TProxyPort, cfg.TProxyMark)
-	}
-	sb.WriteString("  }\n")
-
-	// Output chain: reroutes non-marked host-local remote traffic (e.g., MosDNS DoH) into prerouting
-	sb.WriteString("\n  chain output {\n")
-	sb.WriteString("    type route hook output priority mangle; policy accept;\n")
-	sb.WriteString("    oifname \"lo\" return\n")
-	fmt.Fprintf(&sb, "    meta mark 0x%x return\n", cfg.RoutingMark)
-	sb.WriteString("    meta l4proto { tcp, udp } th dport 53 return\n")
-	fmt.Fprintf(&sb, "    tcp sport { %s } return\n", mgmtPorts)
-	sb.WriteString("    ip daddr @bypass_v4 return\n")
-	sb.WriteString("    ip6 daddr @bypass_v6 return\n")
-	if cfg.EnableIPv6 {
-		fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } meta mark set 0x%x\n", cfg.TProxyMark)
-	} else {
-		fmt.Fprintf(&sb, "    meta nfproto ipv4 meta l4proto { tcp, udp } meta mark set 0x%x\n", cfg.TProxyMark)
 	}
 	sb.WriteString("  }\n")
 	sb.WriteString("}\n")
@@ -350,10 +336,11 @@ func applyDataPlaneToMihomoConfig(cfgText string, cfg DataPlaneConfig) string {
 		}
 	}
 
-	// 3. When mode == "tproxy", insert tproxy-port & routing-mark right after mixed-port (or at top)
+	// 3. When mode == "tproxy", insert routing-mark right after mixed-port (or at top).
+	// TPROXY listener itself is rendered inside `listeners:` (with explicit `listen: "::"`)
+	// so `allow-lan: false` continues protecting mixed-port 7890 on loopback only.
 	if cfg.Mode == "tproxy" {
 		inject := []string{
-			fmt.Sprintf("tproxy-port: %d", cfg.TProxyPort),
 			fmt.Sprintf("routing-mark: %d", cfg.RoutingMark),
 		}
 		insertIdx := 0
@@ -471,6 +458,7 @@ func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		updatedMihomo := applyDataPlaneToMihomoConfig(string(oldMihomo), newCfg)
+		updatedMihomo = replaceListenersSectionInConfig(updatedMihomo, loadInboundsState())
 		if err := atomicWriteFile(*mihomoCfgPath, []byte(updatedMihomo), 0600); err != nil {
 			rollback("写入 Mihomo 配置失败: " + err.Error())
 			return

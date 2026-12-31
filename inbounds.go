@@ -177,11 +177,24 @@ func buildMihomoListenersYAML(st InboundsState) string {
 		}
 	}
 	dnsBindings := mosdnsSocksBindings(loadMosDNSConfig())
-	if len(enabled) == 0 && len(dnsBindings) == 0 {
+	dpCfg := loadDataPlaneConfig()
+	needTProxy := dpCfg.Mode == "tproxy"
+	if len(enabled) == 0 && len(dnsBindings) == 0 && !needTProxy {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString("listeners:\n")
+	if needTProxy {
+		tpListen := "::"
+		if !dpCfg.EnableIPv6 {
+			tpListen = "0.0.0.0"
+		}
+		b.WriteString("  - name: \"mam-tproxy-in\"\n")
+		b.WriteString("    type: tproxy\n")
+		b.WriteString(fmt.Sprintf("    port: %d\n", dpCfg.TProxyPort))
+		b.WriteString(fmt.Sprintf("    listen: %q\n", tpListen))
+		b.WriteString("    udp: true\n")
+	}
 	for _, db := range dnsBindings {
 		b.WriteString(fmt.Sprintf("  - name: %q\n", db.Tag))
 		b.WriteString("    type: socks\n")

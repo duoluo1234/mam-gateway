@@ -26,8 +26,8 @@ proxy-groups:
 	tpCfg.RoutingMark = 255
 
 	toTP := applyDataPlaneToMihomoConfig(base, tpCfg)
-	if !strings.Contains(toTP, "tproxy-port: 7893\n") {
-		t.Fatalf("expected tproxy-port in config:\n%s", toTP)
+	if strings.Contains(toTP, "tproxy-port:") {
+		t.Fatalf("top-level tproxy-port should not be written (handled via listeners):\n%s", toTP)
 	}
 	if !strings.Contains(toTP, "routing-mark: 255\n") {
 		t.Fatalf("expected routing-mark in config:\n%s", toTP)
@@ -38,8 +38,8 @@ proxy-groups:
 
 	// Idempotent re-apply must not duplicate keys
 	toTP2 := applyDataPlaneToMihomoConfig(toTP, tpCfg)
-	if strings.Count(toTP2, "tproxy-port:") != 1 || strings.Count(toTP2, "routing-mark:") != 1 {
-		t.Fatalf("duplicate tproxy keys detected:\n%s", toTP2)
+	if strings.Count(toTP2, "routing-mark:") != 1 {
+		t.Fatalf("duplicate routing-mark key detected:\n%s", toTP2)
 	}
 
 	// Switch back to TUN
@@ -62,17 +62,21 @@ func TestRenderTProxyNftRules(t *testing.T) {
 	mustHave := []string{
 		"table inet mam_tproxy",
 		"delete table inet mam_tproxy",
+		"socket transparent 1 meta mark set 0x1 accept",
+		"fib daddr type local return",
 		"meta mark 0xff return",
 		"th dport 53 return",
 		"tcp dport { 22, 8080 } return",
 		"tproxy ip to :7893 meta mark set 0x1 accept",
 		"tproxy ip6 to :7893 meta mark set 0x1 accept",
-		"type route hook output priority mangle",
 	}
 	for _, m := range mustHave {
 		if !strings.Contains(rules, m) {
 			t.Fatalf("missing %q in nft rules:\n%s", m, rules)
 		}
+	}
+	if strings.Contains(rules, "hook output") {
+		t.Fatalf("output hook must not hijack host-local daemons like mam-ecmp:\n%s", rules)
 	}
 	// Fake-IP 198.18.0.0/15 must NOT be in bypass_v4
 	if strings.Contains(rules, "198.18.") {
