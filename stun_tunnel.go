@@ -108,6 +108,11 @@ type STUNTunnelRule struct {
 	KeepAliveSec     int    `json:"keepalive_sec"`                // Default 25s
 	WebhookURL       string `json:"webhook_url"`                  // Optional; notified when public IP:Port changes
 	WebhookBody      string `json:"webhook_body"`                 // Optional template with #{ip} #{port} #{addr} #{name} #{proto}
+	// 联动通知: "" (legacy: webhook if WebhookURL set) | "webhook" | "qbittorrent" | "transmission"
+	NotifyMode     string `json:"notify_mode,omitempty"`
+	NotifyURL      string `json:"notify_url,omitempty"`      // qB/TR WebUI base URL, e.g. http://192.168.1.20:8080
+	NotifyUsername string `json:"notify_username,omitempty"` // Optional; empty = no auth
+	NotifyPassword string `json:"notify_password,omitempty"` // Secret: stored in external-access.json (0600), masked in API
 }
 
 type STUNTunnelStatus struct {
@@ -118,6 +123,7 @@ type STUNTunnelStatus struct {
 	LastBeatAt       string `json:"last_beat_at,omitempty"`
 	LastChangeAt     string `json:"last_change_at,omitempty"`
 	LastWebhook      string `json:"last_webhook,omitempty"`
+	LastNotify       string `json:"last_notify,omitempty"`
 	LastDNSSync      string `json:"last_dns_sync,omitempty"`
 	LastRedirectSync string `json:"last_redirect_sync,omitempty"`
 	LastError        string `json:"last_error,omitempty"`
@@ -154,6 +160,7 @@ type stunRunner struct {
 	lastBeatAt       string
 	lastChangeAt     string
 	lastWebhook      string
+	lastNotify       string
 	lastDNSSync      string
 	lastRedirectSync string
 	lastError        string
@@ -908,7 +915,22 @@ func (rn *stunRunner) updateMapping(ip string, port int, viaServer string) {
 		}
 	}
 
-	if changed && strings.TrimSpace(rule.WebhookURL) != "" {
+	if changed && (isSTUNNotifyClientMode(rule.NotifyMode)) {
+		go func() {
+			st, err := fireSTUNNotifyWithRetry(rule, port)
+			rn.mu.Lock()
+			if err != nil {
+				rn.lastNotify = "失败: " + err.Error()
+				appendSTUNLog(rule.Name, "联动通知失败："+err.Error())
+			} else {
+				rn.lastNotify = st
+				appendSTUNLog(rule.Name, "联动通知已同步 ("+st+")")
+			}
+			rn.mu.Unlock()
+		}()
+	}
+
+	if changed && strings.TrimSpace(rule.WebhookURL) != "" && !isSTUNNotifyClientMode(rule.NotifyMode) {
 		go func() {
 			st, err := fireSTUNWebhook(rule, ip, port)
 			rn.mu.Lock()
@@ -988,6 +1010,7 @@ func (rn *stunRunner) snapshot() STUNTunnelStatus {
 		LastBeatAt:       rn.lastBeatAt,
 		LastChangeAt:     rn.lastChangeAt,
 		LastWebhook:      rn.lastWebhook,
+		LastNotify:       rn.lastNotify,
 		LastDNSSync:      rn.lastDNSSync,
 		LastRedirectSync: rn.lastRedirectSync,
 		LastError:        rn.lastError,

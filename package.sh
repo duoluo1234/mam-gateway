@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
 ARCH="${ARCH:-amd64}"
-VER="${VER:-v1.8.10}"
+VER="${VER:-v1.9.0}"
 OUT_DIR="$ROOT/dist"
 PKG_NAME="mam-gateway-${VER}-linux-${ARCH}"
 STAGE="$OUT_DIR/${PKG_NAME}"

@@ -10156,9 +10156,32 @@
               '<input id="stun-redir-host" class="wis-inp wis-mono" placeholder="可选：302跳转域名 (如 go.example.com)" style="width:225px" title="固定免记端口域名：外网访问 https://该域名 时由 Cloudflare 自动 302 跳转到当前最新公网端口，大流量直连你家">' +
               '<select id="stun-redir-scheme" class="wis-sel" style="width:92px" title="302 跳转目标协议"><option value="http">跳 http</option><option value="https">跳 https</option></select>' +
               '<input id="stun-server" class="wis-inp wis-mono" placeholder="可选：自建 STUN (如 IP:3478)" style="width:185px" title="留空使用内置公共 STUN；填写自建 RFC 5389 STUN 地址 (IP:端口 或 域名:端口) 后仅走自建不回退">' +
-              '<input id="stun-webhook" class="wis-inp wis-mono" placeholder="可选：端口变动 Webhook URL" style="flex:1;min-width:165px">' +
-              '<button type="button" class="wis-btn sm pri" id="stun-add">+ 添加穿透</button>' +
+              '<button type="button" class="wis-btn sm pri" id="stun-add" style="margin-left:auto">+ 添加穿透</button>' +
               '<button type="button" class="wis-btn sm" id="stun-cancel-edit" style="display:none">取消</button>' +
+            '</div>' +
+            '<div id="stun-notify-box" style="margin-bottom:10px;padding:8px 10px;border-radius:10px;background:rgba(15,23,42,.35);border:1px solid rgba(148,163,184,.16)">' +
+              '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">' +
+                '<span style="font-size:12px;font-weight:600;white-space:nowrap">🔔 联动通知</span>' +
+                '<div id="stun-notify-seg" role="tablist" aria-label="联动方式" style="display:inline-flex;flex-wrap:wrap;border:1px solid var(--w-line);border-radius:10px;overflow:hidden">' +
+                  '<button type="button" data-stun-notify-mode="" style="border:0;background:var(--w-accent);color:var(--w-on-accent);font-weight:600;padding:6px 14px;font-size:12.5px;cursor:pointer">不启用</button>' +
+                  '<button type="button" data-stun-notify-mode="webhook" style="border:0;border-left:1px solid var(--w-line);background:transparent;color:var(--w-muted);padding:6px 14px;font-size:12.5px;cursor:pointer">Webhook</button>' +
+                  '<button type="button" data-stun-notify-mode="qbittorrent" style="border:0;border-left:1px solid var(--w-line);background:transparent;color:var(--w-muted);padding:6px 14px;font-size:12.5px;cursor:pointer">qBittorrent</button>' +
+                  '<button type="button" data-stun-notify-mode="transmission" style="border:0;border-left:1px solid var(--w-line);background:transparent;color:var(--w-muted);padding:6px 14px;font-size:12.5px;cursor:pointer">Transmission</button>' +
+                  '<button type="button" data-stun-notify-mode="deluge" style="border:0;border-left:1px solid var(--w-line);background:transparent;color:var(--w-muted);padding:6px 14px;font-size:12.5px;cursor:pointer">Deluge</button>' +
+                  '<button type="button" data-stun-notify-mode="utorrent" style="border:0;border-left:1px solid var(--w-line);background:transparent;color:var(--w-muted);padding:6px 14px;font-size:12.5px;cursor:pointer">μTorrent</button>' +
+                  '<button type="button" data-stun-notify-mode="aria2" style="border:0;border-left:1px solid var(--w-line);background:transparent;color:var(--w-muted);padding:6px 14px;font-size:12.5px;cursor:pointer">aria2</button>' +
+                '</div>' +
+                '<span class="wis-muted" id="stun-notify-hint" style="font-size:11.5px;flex:1;min-width:220px">公网端口变化时不做联动通知。</span>' +
+              '</div>' +
+              '<div id="stun-notify-webhook" style="display:none;margin-top:8px">' +
+                '<input id="stun-webhook" class="wis-inp wis-mono" placeholder="端口变动 Webhook URL（支持 #{ip} #{port} #{addr} 模板变量）" style="width:100%;box-sizing:border-box">' +
+              '</div>' +
+              '<div id="stun-notify-bt" style="display:none;margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center">' +
+                '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap"><span id="stun-notify-url-label">WebUI 地址</span> <span style="color:#f87171">*</span><input id="stun-notify-url" class="wis-inp wis-mono" placeholder="http://192.168.1.20:8080" style="width:235px"></label>' +
+                '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap">用户名<input id="stun-notify-user" class="wis-inp" placeholder="可选（免认证留空）" autocomplete="off" style="width:150px"></label>' +
+                '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap"><span id="stun-notify-pass-label">密码</span><input id="stun-notify-pass" type="password" class="wis-inp" placeholder="可选（免认证留空）" autocomplete="new-password" style="width:175px"></label>' +
+                '<button type="button" class="wis-btn sm" id="stun-notify-test">测试连接</button>' +
+              '</div>' +
             '</div>' +
             '<datalist id="stun-ddns-list">' + (ddns || []).map(function (d) {
               var dom = String((d && d.domain) || '').trim();
@@ -10182,14 +10205,21 @@
                 if (ss.last_beat_at) statusLine.push('心跳 ' + ss.last_beat_at);
                 if (ss.last_dns_sync) statusLine.push('DNS ' + ss.last_dns_sync);
                 if (ss.last_redirect_sync) statusLine.push('CF ' + ss.last_redirect_sync);
-                if (ss.last_webhook) statusLine.push('Hook ' + ss.last_webhook);
+                if (ss.last_notify) statusLine.push('联动 ' + ss.last_notify);
+                else if (ss.last_webhook) statusLine.push('Hook ' + ss.last_webhook);
                 var trafficLine = (ss.active_conns || 0) + ' 连接 · ↓' + fmtBytes(ss.rx_bytes || 0) + ' / ↑' + fmtBytes(ss.tx_bytes || 0);
                 var syncBadge = sr.router_synced
                   ? ('<span class="wis-pill ok" style="font-size:10.5px;white-space:nowrap" title="已联动主路由放行 (' + esc(sr.router_synced_type || 'Router') + ' · ' + esc(sr.router_synced_at || '') + ')">主路由已放行 ✓</span>')
                   : '<span class="wis-pill warn" style="font-size:10.5px;white-space:nowrap" title="旁路由部署请点击上方「联动主路由放行」下发 DNAT 与防火墙放行">待放行</span>';
+                var notifyLabels = { webhook: 'Webhook', qbittorrent: 'qBittorrent', transmission: 'Transmission', deluge: 'Deluge', utorrent: 'μTorrent', aria2: 'aria2' };
+                var notifyMode0 = String(sr.notify_mode || '').toLowerCase();
+                if (!notifyMode0 && sr.webhook_url) notifyMode0 = 'webhook';
+                var notifyBadge = notifyLabels[notifyMode0]
+                  ? ('<span class="wis-pill acc" style="font-size:10.5px;white-space:nowrap" title="联动通知：' + esc(notifyLabels[notifyMode0]) + ((sr.notify_url || sr.webhook_url) ? (' · ' + esc(sr.notify_url || sr.webhook_url)) : '') + '">🔔 ' + esc(notifyLabels[notifyMode0]) + '</span>')
+                  : '';
                 return '<tr data-stun-row="' + si + '" style="cursor:pointer" title="点击此行回显到上方表单进行修改">' +
                   '<td><input type="checkbox" data-stun-en="' + si + '" ' + (sr.enabled ? 'checked' : '') + '></td>' +
-                  '<td><div style="display:flex;flex-direction:column;align-items:flex-start;gap:4px"><b>' + esc(sr.name || 'STUN穿透') + '</b>' + syncBadge + '</div></td>' +
+                  '<td><div style="display:flex;flex-direction:column;align-items:flex-start;gap:4px"><b>' + esc(sr.name || 'STUN穿透') + '</b><div style="display:flex;gap:4px;flex-wrap:wrap">' + syncBadge + notifyBadge + '</div></div></td>' +
                   '<td class="wis-mono" style="font-size:11.5px;white-space:nowrap"><div style="display:flex;flex-direction:column;align-items:flex-start;gap:3px">' +
                     '<div><span class="wis-pill acc">' + esc((sr.protocol || 'tcp').toUpperCase()) + '</span> :' + sr.listen_port + '</div>' +
                     '<div class="wis-muted" style="font-size:11px">→ ' + esc(sr.target_addr) + '</div>' +
@@ -10205,7 +10235,7 @@
                     '<div>' + esc(trafficLine) + '</div>' +
                   '</div></td>' +
                   '<td style="text-align:right;white-space:nowrap">' +
-                    (sr.webhook_url ? ('<button type="button" class="wis-btn sm" data-stun-wh="' + si + '" style="margin-right:4px">测试Hook</button>') : '') +
+                    ((sr.webhook_url || notifyMode0 === 'webhook') ? ('<button type="button" class="wis-btn sm" data-stun-wh="' + si + '" style="margin-right:4px">测试Hook</button>') : '') +
                     '<button type="button" class="wis-btn sm" data-stun-del="' + si + '" style="color:#f87171">删除</button>' +
                   '</td>' +
                 '</tr>';
@@ -10220,7 +10250,7 @@
             '<b>1. 先测 NAT 类型：</b>点击右上角「🔍 检测当前 NAT 类型」。只有 <b>Full Cone (NAT1 / 全锥型)</b> 宽带支持任意外网客户端直连打洞；若为 <b>NAT3 / NAT4</b>（或主路由未开 Full Cone），建议直接使用「☁️ CF Tunnel」。',
             '<b>2. 协议、保活与自建 STUN：</b><b>TCP</b> 适合 VLESS+REALITY / Trojan / Web 反代（内置 <code>SO_KEEPALIVE</code> 长连接保活防运营商 CGNAT 回收端口）；<b>UDP</b> 适合 WireGuard / Hysteria2。支持填写自建 RFC 5389 STUN 服务器（如 <code>IP:3478</code>，填后仅走自建不回退公共服务器）；点击任意规则行可回显到上方表单修改全部参数。',
             '<b>3. 旁路由主路由放行与自动回收：</b>添加规则后点击「🔗 联动主路由放行」（或勾选右侧 <b>「自动放行」</b>），将本机源端口（如 <code>15556</code>）在主路由做好 <code>DNAT + 防火墙 Forward 放行</code>；开启自动放行后，新增、停用、删除或改端口均自动同步并回收主路由上已失效的 <code>【m@mSTUN】</code> 规则。',
-            '<b>4. Webhook 端口变动通知：</b>支持自定义 URL 推送 JSON，模板可用变量 <code>#{ip}</code>、<code>#{port}</code>、<code>#{addr}</code>、<code>#{name}</code>、<code>#{proto}</code>，可对接通知机器人、Sub-Store 或 Cloudflare Worker 302 跳转。',
+            '<b>4. 联动通知（端口变动）：</b>可选 <b>Webhook</b>（自定义 URL 推送 JSON，模板变量 <code>#{ip}</code>、<code>#{port}</code>、<code>#{addr}</code>、<code>#{name}</code>、<code>#{proto}</code>，可对接通知机器人、Sub-Store 或 Cloudflare Worker 302 跳转），或直连 <b>qBittorrent / Transmission / Deluge / μTorrent / aria2</b> 的 WebUI/RPC 自动同步新监听端口（aria2 密码栏填 RPC secret、用户名可留空）；BitComet / eMule 无可靠 API，请用 Webhook 对接。',
             '<b>5. 导出联动：</b>可在规则上填写「对外域名」（支持选择已有 DDNS 域名），回家入站的「导出回家配置」会自动列出目标端口匹配的 TCP STUN 规则，并使用该域名和当前公网端口；没填对外域名时，会优先匹配解析到当前 STUN 公网 IP 的 DDNS 域名，否则回退为公网 IP。STUN 公网端口变化后，在导出弹窗点「刷新 STUN 地址」重新生成客户端配置。',
             '<b>6. 固定域名 302 自动跳转（免记端口 · 零中转服务器 · Cloudflare 免费版直接可用）：</b><br>' +
               '• <b>怎么用：</b>在规则里填写一个固定跳转域名（如 <code>go.example.com</code>，随时可点击该行回显到上方更换）。STUN 每次打洞拿到新端口后，面板会自动为该域名建好小黄云占位 DNS（<code>AAAA 100::</code>），并更新 Cloudflare <b>Dynamic Redirect Rule（302）</b>；你在外面永远只打开 <code>https://go.example.com</code>（无需记任何端口号），Cloudflare 边缘秒回 302 跳去最新的 <code>http://对外域名或公网IP:最新端口</code>，后续全部测速/视频大流量 <b>100% 直连你家不走中转</b>。<br>' +
@@ -10704,6 +10734,116 @@
       var stunEditingIdx = -1;
       var stunAdd = document.getElementById('stun-add');
       var stunCancelEdit = document.getElementById('stun-cancel-edit');
+      // --- STUN 联动通知（notify_mode: ''|webhook|qbittorrent|transmission|deluge|utorrent|aria2）---
+      var stunNotifyMode = '';
+      var stunNotifyPassSaved = false;
+      var stunNotifyBTModes = ['qbittorrent', 'transmission', 'deluge', 'utorrent', 'aria2'];
+      var stunNotifyHints = {
+        '': '公网端口变化时不做联动通知。',
+        webhook: '公网端口变化时向该 URL 推送通知（支持 #{ip} #{port} #{addr} 模板变量）。',
+        qbittorrent: '公网端口变化时自动同步到 qBittorrent 的监听端口（需开启 WebUI）。',
+        transmission: '公网端口变化时自动同步到 Transmission 的监听端口（需开启远程访问 / RPC）。',
+        deluge: '公网端口变化时自动同步到 Deluge 的监听端口（需开启 WebUI）。',
+        utorrent: '公网端口变化时自动同步到 μTorrent 的监听端口（需开启 WebUI）。',
+        aria2: '公网端口变化时通过 RPC 自动同步 aria2 的监听端口；密码栏填 RPC secret，用户名可留空。'
+      };
+      var stunNotifyURLPlaceholders = {
+        qbittorrent: 'http://192.168.1.20:8080',
+        transmission: 'http://192.168.1.20:9091',
+        deluge: 'http://192.168.1.20:8112',
+        utorrent: 'http://192.168.1.20:8080',
+        aria2: 'http://192.168.1.20:6800/jsonrpc'
+      };
+      function setSTUNNotifyMode(mode) {
+        mode = String(mode || '').toLowerCase();
+        if (mode !== 'webhook' && stunNotifyBTModes.indexOf(mode) < 0) mode = '';
+        stunNotifyMode = mode;
+        root.querySelectorAll('[data-stun-notify-mode]').forEach(function (b) {
+          var active = b.getAttribute('data-stun-notify-mode') === mode;
+          b.style.background = active ? 'var(--w-accent)' : 'transparent';
+          b.style.color = active ? 'var(--w-on-accent)' : 'var(--w-muted)';
+          b.style.fontWeight = active ? '600' : '400';
+          b.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        var whPane = document.getElementById('stun-notify-webhook');
+        if (whPane) whPane.style.display = (mode === 'webhook') ? '' : 'none';
+        var btPane = document.getElementById('stun-notify-bt');
+        if (btPane) btPane.style.display = (stunNotifyBTModes.indexOf(mode) >= 0) ? 'flex' : 'none';
+        var hint = document.getElementById('stun-notify-hint');
+        if (hint) hint.textContent = stunNotifyHints[mode] || '';
+        var isAria2 = mode === 'aria2';
+        var urlLabel = document.getElementById('stun-notify-url-label');
+        if (urlLabel) urlLabel.textContent = isAria2 ? 'RPC 地址' : 'WebUI 地址';
+        var passLabel = document.getElementById('stun-notify-pass-label');
+        if (passLabel) passLabel.textContent = isAria2 ? 'RPC secret' : '密码';
+        var urlEl = document.getElementById('stun-notify-url');
+        if (urlEl && stunNotifyURLPlaceholders[mode]) urlEl.placeholder = stunNotifyURLPlaceholders[mode];
+        var userEl = document.getElementById('stun-notify-user');
+        if (userEl) userEl.placeholder = isAria2 ? '可留空（aria2 无用户名）' : '可选（免认证留空）';
+        var passEl = document.getElementById('stun-notify-pass');
+        if (passEl) {
+          passEl.placeholder = stunNotifyPassSaved
+            ? (isAria2 ? '已保存 RPC secret（留空保持不变）' : '已保存密码（留空保持不变）')
+            : (isAria2 ? 'RPC secret（可选，未设 secret 留空）' : '可选（免认证留空）');
+        }
+      }
+      function collectSTUNNotify() {
+        var wh = (document.getElementById('stun-webhook') && document.getElementById('stun-webhook').value || '').trim();
+        if (stunNotifyMode === 'webhook') {
+          // Webhook URL 走既有 webhook_url；notify_url 只装 BT 客户端 WebUI 地址
+          return { notify_mode: 'webhook', notify_url: '', notify_username: '', notify_password: '__CLEAR__', webhook_url: wh };
+        }
+        if (stunNotifyBTModes.indexOf(stunNotifyMode) >= 0) {
+          return {
+            notify_mode: stunNotifyMode,
+            notify_url: (document.getElementById('stun-notify-url') && document.getElementById('stun-notify-url').value || '').trim(),
+            notify_username: (document.getElementById('stun-notify-user') && document.getElementById('stun-notify-user').value || '').trim(),
+            // 编辑时密码不回显：留空传 '' 表示保持已保存密码，填了才更新
+            notify_password: (document.getElementById('stun-notify-pass') && document.getElementById('stun-notify-pass').value) || '',
+            webhook_url: ''
+          };
+        }
+        return { notify_mode: '', notify_url: '', notify_username: '', notify_password: '__CLEAR__', webhook_url: '' };
+      }
+      root.querySelectorAll('[data-stun-notify-mode]').forEach(function (b) {
+        b.onclick = function () { setSTUNNotifyMode(b.getAttribute('data-stun-notify-mode')); };
+      });
+      setSTUNNotifyMode('');
+      var stunNotifyTest = document.getElementById('stun-notify-test');
+      if (stunNotifyTest) {
+        stunNotifyTest.onclick = async function () {
+          var nf = collectSTUNNotify();
+          if (stunNotifyBTModes.indexOf(nf.notify_mode) < 0) return;
+          if (!nf.notify_url) { toast('请先填写联动通知的 ' + (nf.notify_mode === 'aria2' ? 'RPC 地址' : 'WebUI 地址'), true); return; }
+          var editing = (stunEditingIdx >= 0 && stunList[stunEditingIdx]) ? stunList[stunEditingIdx] : null;
+          var lp0 = Number(document.getElementById('stun-lport').value) || 0;
+          var rule = Object.assign({}, editing || {}, {
+            name: document.getElementById('stun-name').value.trim() || (editing && editing.name) || ('STUN-' + lp0),
+            protocol: document.getElementById('stun-proto').value,
+            listen_port: lp0,
+            target_addr: document.getElementById('stun-target').value.trim(),
+            public_host: document.getElementById('stun-host').value.trim(),
+            sync_dns_a: !!(document.getElementById('stun-sync-a') && document.getElementById('stun-sync-a').checked),
+            redirect_host: (document.getElementById('stun-redir-host') && document.getElementById('stun-redir-host').value || '').trim(),
+            redirect_scheme: (document.getElementById('stun-redir-scheme') && document.getElementById('stun-redir-scheme').value) || 'http',
+            stun_server: (document.getElementById('stun-server') && document.getElementById('stun-server').value || '').trim()
+          }, nf);
+          if (!editing) delete rule.id;
+          stunNotifyTest.disabled = true;
+          stunNotifyTest.textContent = '⏳ 测试中…';
+          try {
+            var rr = await api('/external/stun/test-notify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rule: rule }) });
+            if (rr && rr.ok === false) throw new Error(rr.error || rr.message || '连接失败');
+            var detail = rr && (rr.message || rr.status || rr.detail);
+            toast('联动通知测试成功' + (detail ? '：' + detail : ''));
+          } catch (e) {
+            toast('联动通知测试失败：' + e.message, true);
+          } finally {
+            stunNotifyTest.disabled = false;
+            stunNotifyTest.textContent = '测试连接';
+          }
+        };
+      }
       function resetSTUNForm() {
         stunEditingIdx = -1;
         var el;
@@ -10717,6 +10857,11 @@
         if ((el = document.getElementById('stun-redir-scheme'))) el.value = 'http';
         if ((el = document.getElementById('stun-server'))) el.value = '';
         if ((el = document.getElementById('stun-webhook'))) el.value = '';
+        if ((el = document.getElementById('stun-notify-url'))) el.value = '';
+        if ((el = document.getElementById('stun-notify-user'))) el.value = '';
+        if ((el = document.getElementById('stun-notify-pass'))) el.value = '';
+        stunNotifyPassSaved = false;
+        setSTUNNotifyMode('');
         if (stunAdd) stunAdd.textContent = '+ 添加穿透';
         if (stunCancelEdit) stunCancelEdit.style.display = 'none';
         root.querySelectorAll('tr[data-stun-row]').forEach(function (tr) { tr.style.background = ''; });
@@ -10742,7 +10887,15 @@
           if ((el = document.getElementById('stun-redir-host'))) el.value = r0.redirect_host || '';
           if ((el = document.getElementById('stun-redir-scheme'))) el.value = (r0.redirect_scheme || 'http').toLowerCase();
           if ((el = document.getElementById('stun-server'))) el.value = r0.stun_server || '';
-          if ((el = document.getElementById('stun-webhook'))) el.value = r0.webhook_url || '';
+          var notifyMode1 = String(r0.notify_mode || '').toLowerCase();
+          if (!notifyMode1 && r0.webhook_url) notifyMode1 = 'webhook';
+          if ((el = document.getElementById('stun-webhook'))) el.value = r0.webhook_url || (notifyMode1 === 'webhook' ? (r0.notify_url || '') : '');
+          if ((el = document.getElementById('stun-notify-url'))) el.value = (notifyMode1 && notifyMode1 !== 'webhook') ? (r0.notify_url || '') : '';
+          if ((el = document.getElementById('stun-notify-user'))) el.value = r0.notify_username || '';
+          // 密码不回显明文（后端回 ********）：输入框留空，保存传空表示保持不变
+          if ((el = document.getElementById('stun-notify-pass'))) el.value = '';
+          stunNotifyPassSaved = !!r0.notify_password;
+          setSTUNNotifyMode(notifyMode1);
           if (stunAdd) stunAdd.textContent = '💾 保存修改';
           if (stunCancelEdit) stunCancelEdit.style.display = '';
         };
@@ -10756,10 +10909,15 @@
           var redirHost = (document.getElementById('stun-redir-host') && document.getElementById('stun-redir-host').value || '').trim();
           var redirScheme = (document.getElementById('stun-redir-scheme') && document.getElementById('stun-redir-scheme').value) || 'http';
           var stunSrv = (document.getElementById('stun-server') && document.getElementById('stun-server').value || '').trim();
-          var wh = document.getElementById('stun-webhook').value.trim();
+          var nf = collectSTUNNotify();
           var proto = document.getElementById('stun-proto').value;
           var name = document.getElementById('stun-name').value.trim() || ('STUN-' + lp);
           if (!lp || !tgt) { toast('请填写本机源端口与内网目标地址 (IP:端口)', true); return; }
+          if (nf.notify_mode === 'webhook' && !nf.webhook_url) { toast('已选 Webhook 联动，请填写 Webhook URL', true); return; }
+          if (stunNotifyBTModes.indexOf(nf.notify_mode) >= 0) {
+            if (!nf.notify_url) { toast('请填写联动通知的 ' + (nf.notify_mode === 'aria2' ? 'RPC 地址' : 'WebUI 地址'), true); return; }
+            if (!/^https?:\/\//i.test(nf.notify_url)) { toast('联动通知地址须以 http:// 或 https:// 开头（如 http://192.168.1.20:8080）', true); return; }
+          }
           var autoSync = !!(stunAutoSyncChk && stunAutoSyncChk.checked);
           if (stunEditingIdx >= 0 && stunList[stunEditingIdx]) {
             var old = stunList[stunEditingIdx];
@@ -10774,7 +10932,11 @@
               redirect_host: redirHost,
               redirect_scheme: redirScheme,
               stun_server: stunSrv,
-              webhook_url: wh,
+              webhook_url: nf.webhook_url,
+              notify_mode: nf.notify_mode,
+              notify_url: nf.notify_url,
+              notify_username: nf.notify_username,
+              notify_password: nf.notify_password,
               router_synced: portOrProtoChanged ? false : !!old.router_synced
             });
             var needSync = autoSync && (portOrProtoChanged || (stunList[stunEditingIdx].enabled && !stunList[stunEditingIdx].router_synced));
@@ -10796,7 +10958,11 @@
             redirect_scheme: redirScheme,
             stun_server: stunSrv,
             keepalive_sec: 25,
-            webhook_url: wh
+            webhook_url: nf.webhook_url,
+            notify_mode: nf.notify_mode,
+            notify_url: nf.notify_url,
+            notify_username: nf.notify_username,
+            notify_password: nf.notify_password
           });
           await saveExtState('STUN 穿透规则已启动');
           if (autoSync) runSTUNRouterSync(true);

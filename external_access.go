@@ -1181,6 +1181,11 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 		if st.STUNCFToken != "" {
 			st.STUNCFToken = "********"
 		}
+		for i := range st.STUNTunnels {
+			if st.STUNTunnels[i].NotifyPassword != "" {
+				st.STUNTunnels[i].NotifyPassword = "********"
+			}
+		}
 		type pfStat struct {
 			RxBytes     uint64 `json:"rx_bytes"`
 			TxBytes     uint64 `json:"tx_bytes"`
@@ -1323,6 +1328,23 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 				return
 			}
+			incoming.STUNTunnels[i].NotifyMode = normalizeSTUNNotifyMode(incoming.STUNTunnels[i].NotifyMode)
+			if isSTUNNotifyClientMode(incoming.STUNTunnels[i].NotifyMode) {
+				if err := validateSTUNNotifyURL(incoming.STUNTunnels[i].NotifyURL); err != nil {
+					externalAccessMu.Unlock()
+					writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
+			}
+			if incoming.STUNTunnels[i].NotifyPassword == "" || incoming.STUNTunnels[i].NotifyPassword == "********" {
+				for _, pr := range prev.STUNTunnels {
+					if pr.ID == incoming.STUNTunnels[i].ID {
+						incoming.STUNTunnels[i].NotifyPassword = pr.NotifyPassword
+					}
+				}
+			} else if incoming.STUNTunnels[i].NotifyPassword == "__CLEAR__" {
+				incoming.STUNTunnels[i].NotifyPassword = ""
+			}
 		}
 		// Detect removed / disabled / changed STUN redirect hosts for Cloudflare 302 cleanup
 		activeRedirKeys := map[string]bool{}
@@ -1374,6 +1396,30 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		stMsg, err := fireSTUNWebhook(req.Rule, "203.0.113.10", 54321)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "status": stMsg})
+
+	case sub == "stun/test-notify" && r.Method == http.MethodPost:
+		var req struct {
+			Rule STUNTunnelRule `json:"rule"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		if req.Rule.NotifyPassword == "" || req.Rule.NotifyPassword == "********" {
+			externalAccessMu.RLock()
+			for _, pr := range loadExternalAccessState().STUNTunnels {
+				if pr.ID == req.Rule.ID {
+					req.Rule.NotifyPassword = pr.NotifyPassword
+				}
+			}
+			externalAccessMu.RUnlock()
+		}
+		stMsg, err := testSTUNNotify(req.Rule)
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
