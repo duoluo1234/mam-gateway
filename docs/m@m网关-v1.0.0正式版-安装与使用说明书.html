@@ -256,6 +256,9 @@
       <a href="#s8">8. 全平台一键安装（LXC/Docker）</a>
       <a href="#s9">9. 主路由接入配置生成器</a>
       <a href="#s10">10. 常见问题与排障指南</a>
+      <a href="#s11">11. 备份与恢复（脱敏 / 加密全量）</a>
+      <a href="#s12">12. STUN 穿透联动通知（BT 自动改端口）</a>
+      <a href="#s13">13. v1.8.10 安全修复要点</a>
       <div class="toc-foot">
         <button class="btn" id="theme-btn" style="flex:1;justify-content:center">切换明暗主题</button>
         <a class="btn pri" href="https://github.com/duoluo1234/mam-gateway" target="_blank" style="flex:1;justify-content:center">GitHub 仓库</a>
@@ -490,6 +493,71 @@ docker compose up -d</pre>
             </tbody>
           </table>
         </div>
+      </section>
+
+      <section class="card" id="s11">
+        <h2>11. 备份与恢复（脱敏 / 加密全量）</h2>
+        <p>入口在「设置 → 配置快照与备份」。导出有两种，区别只在要不要把私密配置一起带走：</p>
+        <h3>方式一：脱敏导出（默认，不勾选）</h3>
+        <ul>
+          <li>直接点导出，下载 <code>.tar.gz</code> 备份包。</li>
+          <li>包里<b>不含</b> CF token、域名/外部访问、订阅链接、入站与 WireGuard 凭据、证书私钥、面板认证等含密文件，订阅链接也会脱敏。</li>
+          <li>适合分享、排查问题或留一份不怕泄露的配置副本。恢复后需要自己重新填入凭据和订阅。</li>
+        </ul>
+        <h3>方式二：加密全量导出（勾选「包含私密配置」）</h3>
+        <ul>
+          <li>勾选醒目的「🔐 包含私密配置」选项，设置<b>至少 8 位</b>备份密码并再输入一遍确认；没设密码或太短会被拒绝导出。</li>
+          <li>下载的是加密包 <code>.tar.gz.enc</code>，含全部自有配置：CF token、域名、订阅、入站/WireGuard 凭据、证书私钥、面板认证等。加密方式为 PBKDF2-SHA256（60 万次迭代）+ AES-256-GCM，包被改动会被检出。</li>
+          <li>适合换机迁移、重装后一键还原。<b>密码忘了加密包将无法打开</b>，没有找回办法，请把密码单独保管，不要和备份包放在一起。</li>
+        </ul>
+        <h3>导入恢复</h3>
+        <ul>
+          <li>普通 <code>.tar.gz</code> 直接恢复；加密包 <code>.tar.gz.enc</code> 会自动识别并弹出密码框，输入导出时设置的密码解密。</li>
+          <li>密码错误或包被篡改会明确报错，<b>不会写入任何文件</b>，改对密码重新导入即可。</li>
+          <li>解密后仍走导入内容校验：面板认证、证书私钥、自有 Mihomo/WireGuard 配置只允许从加密包恢复，明文包导入这些文件会被拒绝；脚本永不恢复。导入前自动留一份本机快照，恢复坏了可以回滚。</li>
+          <li>一次性引导码永不进任何备份包。</li>
+        </ul>
+        <h3>自动备份</h3>
+        <ul>
+          <li>定时自动备份默认开启：每天 1 次、保留最近 7 份（可在面板调整），只存在网关本机，目录权限 <code>0700</code>、文件权限 <code>0600</code>，只有 root 能读，不会上传到任何地方。</li>
+          <li>自动备份是<b>本机全量</b>（含私密配置），用途是配置改坏时一键回滚；从面板下载快照时仍会脱敏过滤含密文件。</li>
+          <li>注意：自动备份在本机，整机损坏就没了。重要配置请再手动导出一份加密包放到别处。</li>
+        </ul>
+      </section>
+
+      <section class="card" id="s12">
+        <h2>12. STUN 穿透联动通知（BT 下载器自动改端口）</h2>
+        <p>STUN 穿透拿到的公网端口会变。BT 下载器的监听端口如果不跟着改，外面就连不进来、没有入站连接。联动通知让网关在穿透端口变化时自动登录下载器改监听端口，不用额外部署脚本。</p>
+        <h3>怎么设置</h3>
+        <ul>
+          <li>到「入站 → 外网入口 → STUN 内网穿透」，添加或编辑一条穿透规则。</li>
+          <li>在表单下方「🔔 联动通知」里分段选择联动方式：<b>不启用 / Webhook / qBittorrent / Transmission / Deluge / μTorrent / aria2</b>。</li>
+          <li><b>WebUI 地址</b>（必填）：下载器 WebUI 的内网地址，例如 <code>http://192.168.1.20:8080</code>（qBittorrent 常用 8080，Transmission 常用 9091，Deluge 常用 8112，μTorrent 常用 8080）；aria2 时填 RPC 地址，例如 <code>http://192.168.1.20:6800/jsonrpc</code>。</li>
+          <li><b>用户名 / 密码</b>：下载器 WebUI 开了认证就填，免认证可留空；aria2 时密码栏填 RPC secret。</li>
+          <li>点「测试连接」确认能登录成功，再保存规则。之后穿透端口每次变化，网关自动改下载器监听端口（qBittorrent 同时关闭随机端口），失败自动重试 3 次，结果和日志在规则列表里能看到。</li>
+        </ul>
+        <h3>说明</h3>
+        <ul>
+          <li><b>BitComet / eMule</b> 没有可靠的远程改端口 API，界面里不列这两个选项；这类软件请用 Webhook 方式自己接脚本处理，或手动改端口。</li>
+          <li><b>Webhook</b> 保持原有用法：端口变化时向你填的地址发通知，内容可自定义模板。</li>
+          <li>下载器账号密码只保存在网关本机（权限 <code>0600</code>），界面不回显、日志不记录；备份时<b>只进加密全量包，不进脱敏包</b>。</li>
+          <li>WebUI 地址可以填内网 NAS/本机地址；指向面板自身和云元数据地址会被拦截，防止误填。</li>
+        </ul>
+      </section>
+
+      <section class="card" id="s13">
+        <h2>13. v1.8.10 安全修复要点</h2>
+        <p>v1.8.10 是安全复审残留集中修复版，建议所有用户升级，Docker 用户请拉取新镜像。要点如下（完整记录见 Release 说明）：</p>
+        <ul>
+          <li><b>mixed 入站保存失败</b>：生成的 Mihomo 配置含重复键、保存必被拒绝回滚，已修复；存量空凭据入站自动收紧为仅回环监听。</li>
+          <li><b>备份默认脱敏 + 可选加密全量</b>：默认导出排除全部含密文件、订阅链接脱敏；勾选「包含私密配置」设密码后加密打包，见第 11 节。</li>
+          <li><b>导入内容校验</b>：拒绝无认证的非回环入站、任意 sing-box/mihomo 配置植入；合法的 WireGuard/证书/MosDNS 文件正常恢复不丢件。</li>
+          <li><b>核心钉版校验</b>：MosDNS、Mihomo、sing-box 与 geoip 数据钉定版本并校验 SHA256，不再安装 latest 未校验版本；install.sh 只从已验签的发布包取文件。</li>
+          <li><b>防降级</b>：install 与面板升级校验签名与版本一致性，拒绝降级回放旧版。</li>
+          <li><b>Docker 镜像竞态</b>：镜像在 Release 资产签名发布后构建，推送前校验资产版本与 tag 一致，docker 归档纳入签名范围。</li>
+          <li><b>引导码一次性</b>：环境变量引导码使用后立即失效，不可复用。</li>
+          <li>其他：组名回退不再生成悬空引用、配置转义、损坏状态不复活默认配置、快照权限与防符号链接、原子写、登录限速返回 Retry-After、版本号不再显示 <code>+dirty</code>。</li>
+        </ul>
       </section>
     </main>
   </div>
