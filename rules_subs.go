@@ -2152,6 +2152,17 @@ func handleManagedRulesSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	// 用户在面板显式开关国内直连：记录选择，主路由一次性迁移不再复活。
+	for _, it := range body.Items {
+		if it.ID == "cn-domain" || sanitizeKey(it.Key) == "mrs-cn" {
+			if it.Enabled {
+				_ = os.Remove(cnDirectMarkerPath)
+			} else {
+				_ = os.MkdirAll(filepath.Dir(cnDirectMarkerPath), 0o755)
+				_ = atomicWriteFile(cnDirectMarkerPath, []byte("user-off\n"), 0o600)
+			}
+		}
+	}
 	persisted := loadRulesState()
 	writeJSON(w, 200, map[string]any{"ok": true, "count": len(body.Items), "conns_flushed": closeConns, "revision": stateRevision(persisted)})
 }

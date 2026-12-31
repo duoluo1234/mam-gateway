@@ -107,7 +107,8 @@ func syncCNDomainRuleToConfig(cfgPath string) error {
 	// 掩盖），搬到 mm 路由 TUN 全接管后国内直连必需。OpenWrt 上首次
 	// 同步时启用并落标记；之后用户在面板关闭不再被强行复活。
 	if routerIsOpenWrt() {
-		if _, err := os.Stat(cnDirectMarkerPath); os.IsNotExist(err) {
+		marker, _ := os.ReadFile(cnDirectMarkerPath)
+		if strings.TrimSpace(string(marker)) != "user-off" {
 			changed := false
 			for i := range st.Items {
 				if (st.Items[i].ID == "cn-domain" || sanitizeKey(st.Items[i].Key) == "mrs-cn") && !st.Items[i].Enabled {
