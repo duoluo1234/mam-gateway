@@ -351,11 +351,25 @@ func rootPasswordSet() bool {
 }
 
 var routerChpasswd = func(password string) error {
-	cmd := exec.Command("chpasswd")
-	cmd.Stdin = strings.NewReader("root:" + password + "\n")
+	// 优先 chpasswd（Debian/Ubuntu）；OpenWrt BusyBox 无 chpasswd applet，
+	// 回退 passwd root 从 stdin 读两次（真机实测 BusyBox passwd 支持）。
+	if path, err := exec.LookPath("chpasswd"); err == nil {
+		cmd := exec.Command(path)
+		cmd.Stdin = strings.NewReader("root:" + password + "\n")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("设置 root 密码失败: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	cmd := exec.Command("passwd", "root")
+	cmd.Stdin = strings.NewReader(password + "\n" + password + "\n")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("设置 root 密码失败: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if !rootPasswordSet() {
+		return fmt.Errorf("设置 root 密码失败: passwd 执行后 /etc/shadow 仍为空口令")
 	}
 	return nil
 }
