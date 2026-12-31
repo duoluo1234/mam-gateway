@@ -2,4 +2,6 @@
 
 package main
 
-func startClientDNSSniffer() {}
+func startClientDNSSniffer() {
+	setDNSQueryLogSnifferStatus("unsupported", "当前非 Linux 环境，不支持 AF_PACKET 旁路抓包")
+}

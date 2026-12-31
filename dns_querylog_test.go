@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -64,10 +65,7 @@ func buildTestDNSResponseWithCNAMEAndA(txID uint16, qname, cname string, ip [4]b
 }
 
 func TestDNSQueryLogPairAndFormat(t *testing.T) {
-	hub := &dnsQueryLogHub{
-		ring:    make([]DNSQueryLogEntry, 16),
-		pending: make(map[dnsPendingKey]dnsPendingVal),
-	}
+	hub := newDNSQueryLogHub()
 	t0 := time.Date(2027, 1, 1, 3, 0, 0, 0, time.UTC)
 	q := buildTestDNSQuery(0x1234, "time.apple.com", 1)
 	r := buildTestDNSResponseWithCNAMEAndA(0x1234, "time.apple.com", "time.g.aaplimg.com", [4]byte{17, 253, 114, 35})
@@ -103,5 +101,57 @@ func TestDNSQueryLogPairAndFormat(t *testing.T) {
 	fakeOnly, _, _, _ := hub.snapshot(10, "", "", "fakeip", "A")
 	if len(fakeOnly) != 1 || !fakeOnly[0].IsFakeIP || fakeOnly[0].Domain != "www.google.com" {
 		t.Fatalf("expected 1 fakeip entry, got %+v", fakeOnly)
+	}
+}
+
+func TestDNSQueryLogBridgeDedupAndToggle(t *testing.T) {
+	tmp := t.TempDir()
+	oldCfg := dnsQueryLogCfgPath
+	dnsQueryLogCfgPath = filepath.Join(tmp, "dns-querylog.json")
+	t.Cleanup(func() { dnsQueryLogCfgPath = oldCfg })
+
+	hub := newDNSQueryLogHub()
+	t0 := time.Date(2027, 1, 1, 3, 10, 0, 0, time.UTC)
+	q := buildTestDNSQuery(0xabcd, "www.example.com", 1)
+	r := buildTestDNSResponseWithCNAMEAndA(0xabcd, "www.example.com", "cdn.example.com", [4]byte{1, 2, 3, 4})
+
+	// Simulate bridge + physical NIC delivering the same query & response twice within microseconds
+	hub.recordQuery("192.168.0.58", 40001, q, t0)
+	hub.recordQuery("192.168.0.58", 40001, q, t0.Add(20*time.Microsecond))
+	hub.recordResponse("192.168.0.58", 40001, r, t0.Add(80*time.Microsecond))
+	hub.recordResponse("192.168.0.58", 40001, r, t0.Add(110*time.Microsecond))
+
+	entries, total, _, _ := hub.snapshot(10, "", "", "", "")
+	if total != 1 || len(entries) != 1 {
+		t.Fatalf("expected bridge/VLAN duplicate packet to be deduped to 1 entry, got total=%d len=%d", total, len(entries))
+	}
+	if entries[0].ElapsedMs != 0.08 {
+		t.Fatalf("expected elapsed based on earliest arrival (0.08ms), got %.2fms", entries[0].ElapsedMs)
+	}
+
+	// Disable capture and persist
+	if err := hub.setEnabled(false); err != nil {
+		t.Fatalf("setEnabled(false) failed: %v", err)
+	}
+	q2 := buildTestDNSQuery(0xbcde, "disabled.example.com", 1)
+	r2 := buildTestDNSResponseWithCNAMEAndA(0xbcde, "disabled.example.com", "cdn.example.com", [4]byte{5, 6, 7, 8})
+	hub.recordQuery("192.168.0.58", 40002, q2, t0.Add(time.Second))
+	hub.recordResponse("192.168.0.58", 40002, r2, t0.Add(time.Second+50*time.Microsecond))
+	_, totalAfter, _, _ := hub.snapshot(10, "", "", "", "")
+	if totalAfter != 1 {
+		t.Fatalf("disabled capture must not record new entries, got total=%d", totalAfter)
+	}
+
+	// Verify config persistence on reload
+	hub2 := newDNSQueryLogHub()
+	hub2.ensureConfigLoaded()
+	if hub2.enabled.Load() {
+		t.Fatal("expected reloaded hub to preserve enabled=false from disk")
+	}
+
+	// Verify sniffer failure status visibility
+	hub2.setSnifferStatus("failed", "CAP_NET_RAW missing")
+	if hub2.snifferState != "failed" || hub2.snifferError != "CAP_NET_RAW missing" {
+		t.Fatalf("unexpected sniffer status: %q %q", hub2.snifferState, hub2.snifferError)
 	}
 }

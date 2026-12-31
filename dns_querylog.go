@@ -7,17 +7,28 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
-	dnsQueryLogRingCap    = 1000
-	dnsPendingMapCap      = 4096
-	dnsPendingExpireAfter = 5 * time.Second
+	dnsQueryLogRingCap       = 1000
+	dnsPendingMapCap         = 4096
+	dnsPendingExpireAfter    = 5 * time.Second
+	dnsRespDedupWindow       = 1500 * time.Millisecond
+	dnsRespDedupMapCap       = 4096
 )
+
+var dnsQueryLogCfgPath = "/etc/mam/dns-querylog.json"
+
+type dnsQueryLogConfig struct {
+	Enabled bool `json:"enabled"`
+}
 
 // DNSQueryLogEntry represents one observed client DNS query/response pair.
 type DNSQueryLogEntry struct {
@@ -46,18 +57,81 @@ type dnsPendingVal struct {
 }
 
 type dnsQueryLogHub struct {
-	mu          sync.Mutex
-	ring        []DNSQueryLogEntry
-	head        int // next write index
-	count       int
-	nextID      uint64
-	pending     map[dnsPendingKey]dnsPendingVal
-	lastSweepAt time.Time
+	mu           sync.Mutex
+	ring         []DNSQueryLogEntry
+	head         int // next write index
+	count        int
+	nextID       uint64
+	pending      map[dnsPendingKey]dnsPendingVal
+	recentResp   map[dnsPendingKey]time.Time // dedup bridge/VLAN/multi-iface duplicate response packets
+	lastSweepAt  time.Time
+	enabled      atomic.Bool
+	cfgLoaded    bool
+	snifferState string // "running" | "failed" | "unsupported" | "init"
+	snifferError string
 }
 
-var globalDNSQueryLog = &dnsQueryLogHub{
-	ring:    make([]DNSQueryLogEntry, dnsQueryLogRingCap),
-	pending: make(map[dnsPendingKey]dnsPendingVal, 256),
+var globalDNSQueryLog = newDNSQueryLogHub()
+
+func newDNSQueryLogHub() *dnsQueryLogHub {
+	h := &dnsQueryLogHub{
+		ring:         make([]DNSQueryLogEntry, dnsQueryLogRingCap),
+		pending:      make(map[dnsPendingKey]dnsPendingVal, 256),
+		recentResp:   make(map[dnsPendingKey]time.Time, 256),
+		snifferState: "init",
+	}
+	h.enabled.Store(true)
+	return h
+}
+
+func (h *dnsQueryLogHub) ensureConfigLoaded() {
+	h.mu.Lock()
+	if h.cfgLoaded {
+		h.mu.Unlock()
+		return
+	}
+	h.cfgLoaded = true
+	path := dnsQueryLogCfgPath
+	h.mu.Unlock()
+
+	if data, err := os.ReadFile(path); err == nil {
+		var cfg dnsQueryLogConfig
+		if json.Unmarshal(data, &cfg) == nil {
+			h.enabled.Store(cfg.Enabled)
+		}
+	}
+}
+
+func (h *dnsQueryLogHub) setEnabled(en bool) error {
+	h.mu.Lock()
+	h.cfgLoaded = true
+	h.enabled.Store(en)
+	if !en {
+		h.pending = make(map[dnsPendingKey]dnsPendingVal, 64)
+		h.recentResp = make(map[dnsPendingKey]time.Time, 64)
+	}
+	path := dnsQueryLogCfgPath
+	h.mu.Unlock()
+
+	raw, err := json.MarshalIndent(dnsQueryLogConfig{Enabled: en}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	return atomicWriteFile(path, raw, 0600)
+}
+
+func (h *dnsQueryLogHub) setSnifferStatus(state, errMsg string) {
+	h.mu.Lock()
+	h.snifferState = state
+	h.snifferError = errMsg
+	h.mu.Unlock()
+}
+
+func setDNSQueryLogSnifferStatus(state, errMsg string) {
+	globalDNSQueryLog.setSnifferStatus(state, errMsg)
 }
 
 // parsedDNSPacket holds decoded fields from a raw UDP DNS message.
@@ -290,6 +364,9 @@ func parseDNSMessage(msg []byte) (parsedDNSPacket, bool) {
 }
 
 func (h *dnsQueryLogHub) recordQuery(clientIP string, clientPort uint16, payload []byte, now time.Time) {
+	if !h.enabled.Load() {
+		return
+	}
 	pkt, ok := parseDNSMessage(payload)
 	if !ok || pkt.IsResp || pkt.Domain == "" {
 		return
@@ -305,16 +382,31 @@ func (h *dnsQueryLogHub) recordQuery(clientIP string, clientPort uint16, payload
 				delete(h.pending, k)
 			}
 		}
+		for k, ts := range h.recentResp {
+			if now.Sub(ts) > dnsRespDedupWindow {
+				delete(h.recentResp, k)
+			}
+		}
 		// Hard cap safety if under flood
 		if len(h.pending) >= dnsPendingMapCap {
 			h.pending = make(map[dnsPendingKey]dnsPendingVal, 256)
 		}
+		if len(h.recentResp) >= dnsRespDedupMapCap {
+			h.recentResp = make(map[dnsPendingKey]time.Time, 256)
+		}
 		h.lastSweepAt = now
+	}
+	// Keep the earliest arrival timestamp when the same packet traverses bridge + physical NIC
+	if prev, exists := h.pending[key]; exists && now.Sub(prev.ts) < dnsRespDedupWindow {
+		return
 	}
 	h.pending[key] = val
 }
 
 func (h *dnsQueryLogHub) recordResponse(clientIP string, clientPort uint16, payload []byte, now time.Time) {
+	if !h.enabled.Load() {
+		return
+	}
 	pkt, ok := parseDNSMessage(payload)
 	if !ok || !pkt.IsResp {
 		return
@@ -323,6 +415,15 @@ func (h *dnsQueryLogHub) recordResponse(clientIP string, clientPort uint16, payl
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
+
+	// Deduplicate identical response packets seen across bridge/VLAN/veth interfaces within 1.5s
+	if h.recentResp == nil {
+		h.recentResp = make(map[dnsPendingKey]time.Time, 256)
+	}
+	if prevTS, dup := h.recentResp[key]; dup && now.Sub(prevTS) < dnsRespDedupWindow {
+		return
+	}
+	h.recentResp[key] = now
 
 	elapsedMs := -1.0
 	domain := pkt.Domain
@@ -442,18 +543,22 @@ func (h *dnsQueryLogHub) clear() {
 	h.head = 0
 	h.count = 0
 	h.pending = make(map[dnsPendingKey]dnsPendingVal, 256)
+	h.recentResp = make(map[dnsPendingKey]time.Time, 256)
 	h.mu.Unlock()
 }
 
 func recordDNSQueryPacket(clientIP string, clientPort uint16, payload []byte) {
+	globalDNSQueryLog.ensureConfigLoaded()
 	globalDNSQueryLog.recordQuery(clientIP, clientPort, payload, time.Now())
 }
 
 func recordDNSResponsePacket(clientIP string, clientPort uint16, payload []byte) {
+	globalDNSQueryLog.ensureConfigLoaded()
 	globalDNSQueryLog.recordResponse(clientIP, clientPort, payload, time.Now())
 }
 
 func handleDNSQueryLogAPI(w http.ResponseWriter, r *http.Request) {
+	globalDNSQueryLog.ensureConfigLoaded()
 	if r.Method == http.MethodDelete {
 		globalDNSQueryLog.clear()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已清空实时查询明细"})
@@ -461,16 +566,34 @@ func handleDNSQueryLogAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		var body struct {
-			Action string `json:"action"`
+			Action  string `json:"action"`
+			Enabled *bool  `json:"enabled"`
 		}
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
-		if body.Action == "clear" {
+		switch body.Action {
+		case "clear":
 			globalDNSQueryLog.clear()
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已清空实时查询明细"})
 			return
+		case "toggle":
+			if body.Enabled == nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing enabled field"})
+				return
+			}
+			if err := globalDNSQueryLog.setEnabled(*body.Enabled); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				return
+			}
+			msg := "已开启实时查询明细抓包"
+			if !*body.Enabled {
+				msg = "已暂停实时查询明细抓包"
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": *body.Enabled, "message": msg})
+			return
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported action"})
+			return
 		}
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported action"})
-		return
 	}
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
@@ -487,11 +610,18 @@ func handleDNSQueryLogAPI(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status")
 	qtype := r.URL.Query().Get("qtype")
 	entries, total, avgMs, subMs := globalDNSQueryLog.snapshot(limit, q, client, status, qtype)
+	globalDNSQueryLog.mu.Lock()
+	snState := globalDNSQueryLog.snifferState
+	snErr := globalDNSQueryLog.snifferError
+	globalDNSQueryLog.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"entries":       entries,
 		"total":         total,
 		"avg_ms":        avgMs,
 		"sub_ms_count":  subMs,
 		"ring_capacity": dnsQueryLogRingCap,
+		"enabled":       globalDNSQueryLog.enabled.Load(),
+		"sniffer_state": snState,
+		"sniffer_error": snErr,
 	})
 }

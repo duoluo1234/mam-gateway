@@ -8673,7 +8673,15 @@
 
       var qlTot = Number(ql.total || 0);
       var qlSubPct = qlTot > 0 ? Math.round((Number(ql.sub_ms_count || 0) / qlTot) * 100) : 0;
+      var qlEnabled = ql.enabled !== false;
+      var qlBanner = '';
+      if (ql.sniffer_state === 'failed' || ql.sniffer_state === 'unsupported') {
+        qlBanner = '<div style="margin-bottom:10px;padding:9px 12px;border-radius:10px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35);color:#fca5a5;font-size:12.5px">⚠️ 旁路抓包未就绪：' + esc(ql.sniffer_error || '当前环境不支持或缺少 CAP_NET_RAW 权限') + '（可切至「MosDNS 运行日志」使用调试抓包）</div>';
+      } else if (!qlEnabled) {
+        qlBanner = '<div style="margin-bottom:10px;padding:9px 12px;border-radius:10px;background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.30);color:#fcd34d;font-size:12.5px">⏸ 实时查询明细抓包已暂停（不再记录新的解析明细，点击右侧「开启抓包」可随时恢复）</div>';
+      }
       var queryLogHtml =
+        qlBanner +
         '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">' +
           '<div class="wis-row" style="gap:8px;flex:1;min-width:280px">' +
             '<input id="mos-qlog-q" class="wis-inp" style="flex:1;min-width:160px;box-sizing:border-box" value="' + esc(mosQLogSearch) + '" placeholder="筛选域名、应答 IP 或客户端 IP...">' +
@@ -8693,6 +8701,7 @@
           '</div>' +
           '<div class="wis-row" style="gap:6px;flex-wrap:wrap">' +
             '<span id="mos-qlog-stat" class="wis-sub wis-mono" style="margin-right:4px">近 ' + qlTot + ' 条 · 均值 ' + Number(ql.avg_ms || 0).toFixed(2) + ' ms · &lt;1ms 极速 ' + qlSubPct + '%</span>' +
+            '<button class="wis-btn sm ' + (qlEnabled ? '' : 'pri') + '" id="mos-qlog-toggle">' + (qlEnabled ? '暂停记录' : '开启记录') + '</button>' +
             '<button class="wis-btn sm ' + (mosQLogAuto ? 'pri' : '') + '" id="mos-qlog-auto">' + (mosQLogAuto ? '自动刷新: 开' : '自动刷新: 关') + '</button>' +
             '<button class="wis-btn sm" id="mos-qlog-ref">刷新</button>' +
             '<button class="wis-btn sm ghost" id="mos-qlog-clr">清空</button>' +
@@ -8747,7 +8756,7 @@
               '</div>' +
               '<div class="wis-sub" style="margin-top:4px">' +
                 (mosLogTabMode === 'querylog'
-                  ? '零侵入内核旁路抓包，实时呈现每条解析的完整 CNAME / A / AAAA 应答结果与 0.01ms 级耗时（零性能损耗）'
+                  ? '内核态 cBPF 旁路仅过滤 UDP/53 报文，实时呈现完整 CNAME / IP 应答与 0.01ms 级耗时（多接口自动去重，可随时暂停）'
                   : '日常仅记录配置加载与告警以保持 11 万 QPS；排障时可临时开启逐条调试抓包（到期自动关闭）') +
               '</div>' +
             '</div>' +
@@ -8774,6 +8783,18 @@
         if (qtSel) qtSel.onchange = function () { mosQLogType = qtSel.value; refreshDNSQueryLogTableOnly(); };
         if (stSel) stSel.onchange = function () { mosQLogStatus = stSel.value; refreshDNSQueryLogTableOnly(); };
         document.getElementById('mos-qlog-ref').onclick = refreshDNSQueryLogTableOnly;
+        var togBtn = document.getElementById('mos-qlog-toggle');
+        if (togBtn) togBtn.onclick = async function () {
+          try {
+            var r = await api('/dns/querylog', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'toggle', enabled: !qlEnabled })
+            });
+            toast(r.message || '状态已更新');
+            loadMosDNSLogsPage();
+          } catch (e) { toast(e.message, true); }
+        };
         document.getElementById('mos-qlog-auto').onclick = function () {
           mosQLogAuto = !mosQLogAuto;
           loadMosDNSLogsPage();

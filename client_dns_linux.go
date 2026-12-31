@@ -4,6 +4,8 @@ package main
 
 import (
 	"encoding/binary"
+	"fmt"
+	"log"
 	"net"
 	"sync"
 	"syscall"
@@ -67,7 +69,7 @@ func attachPort53DualStackBPF(fd int) error {
 		{0x45, 0, 1, 0x02},   // 27: jset #0x02 (SYN) -> 28 (accept), else -> 29 (drop)
 
 		// Verdicts (28..29)
-		{0x06, 0, 0, 1500},   // 28: ret #1500
+		{0x06, 0, 0, 4096},   // 28: ret #4096 (cover large EDNS0 UDP answers)
 		{0x06, 0, 0, 0},      // 29: ret #0
 	}
 	fp := sockFprog{
@@ -99,14 +101,21 @@ func startClientDNSSniffer() {
 func runDualStackDNSSniffer() {
 	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_DGRAM, int(htons16(syscall.ETH_P_ALL)))
 	if err != nil {
+		msg := fmt.Sprintf("AF_PACKET 初始化失败（请检查 CAP_NET_RAW 权限）: %v", err)
+		log.Printf("[dns-sniffer] %s", msg)
+		setDNSQueryLogSnifferStatus("failed", msg)
 		return
 	}
 	defer syscall.Close(fd)
 	if err := attachPort53DualStackBPF(fd); err != nil {
+		msg := fmt.Sprintf("cBPF 过滤器挂载失败: %v", err)
+		log.Printf("[dns-sniffer] %s", msg)
+		setDNSQueryLogSnifferStatus("failed", msg)
 		return
 	}
+	setDNSQueryLogSnifferStatus("running", "")
 
-	buf := make([]byte, 1600)
+	buf := make([]byte, 4096)
 	for {
 		n, from, err := syscall.Recvfrom(fd, buf, 0)
 		if err != nil {

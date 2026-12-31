@@ -1810,6 +1810,7 @@ func isAllowedSnapshotRestorePathMode(clean string, allowSecretRestore bool) boo
 		"etc/mam/quic-block.json":         true,
 		"etc/mam/dataplane.json":          true,
 		"etc/mam/dns-learner.json":        true,
+		"etc/mam/dns-querylog.json":       true,
 		"etc/mam/forward-policy.json":     true,
 		"etc/mam/external-access.json":    true,
 		"etc/mam/snapshot-auto.json":      true,
