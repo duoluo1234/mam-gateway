@@ -8505,6 +8505,7 @@
   var mosLogTabMode = 'querylog'; // 'querylog' | 'service'
   var mosQLogSearch = '';
   var mosQLogStatus = '';
+  var mosQLogType = '';
   var mosQLogAuto = true;
   var mosQLogTimer = null;
 
@@ -8523,27 +8524,68 @@
     return '<span class="wis-mono" style="font-weight:700;color:' + col + '">' + Number(ms).toFixed(2) + ' ms</span>';
   }
 
+  function renderDNSQTypeBadge(qt) {
+    var t = String(qt || 'A').toUpperCase();
+    var style = 'background:rgba(148,163,184,.16);color:var(--w-muted);border:1px solid rgba(148,163,184,.25)';
+    if (t === 'A') style = 'background:rgba(59,130,246,.16);color:#60a5fa;border:1px solid rgba(59,130,246,.32)';
+    else if (t === 'AAAA') style = 'background:rgba(168,85,247,.16);color:#c084fc;border:1px solid rgba(168,85,247,.32)';
+    else if (t === 'CNAME') style = 'background:rgba(245,158,11,.15);color:#fbbf24;border:1px solid rgba(245,158,11,.30)';
+    else if (t === 'HTTPS' || t === 'SVCB') style = 'background:rgba(20,184,166,.15);color:#2dd4bf;border:1px solid rgba(20,184,166,.30)';
+    return '<span class="wis-mono" style="display:inline-block;min-width:44px;text-align:center;font-size:11px;font-weight:700;padding:1px 6px;border-radius:6px;line-height:1.45;' + style + '">' + esc(t) + '</span>';
+  }
+
+  function renderDNSAnswersCell(it) {
+    var tags = [];
+    if (it.rcode && it.rcode !== 'NOERROR') {
+      tags.push('<span class="wis-pill bad" style="font-size:11px;padding:1px 7px">' + esc(it.rcode) + '</span>');
+    } else if (it.is_fakeip) {
+      tags.push('<span class="wis-pill acc" style="font-size:11px;padding:1px 7px">Fake-IP</span>');
+    }
+    var arr = Array.isArray(it.answers) ? it.answers : [];
+    if (!arr.length) {
+      if (it.answer_text && it.answer_text !== '-') {
+        tags.push('<span class="wis-mono" style="color:var(--w-fg)">' + esc(it.answer_text) + '</span>');
+      } else if (!tags.length) {
+        return '<span class="wis-muted wis-mono">-</span>';
+      }
+      return '<div style="display:flex;align-items:center;gap:6px;overflow:hidden">' + tags.join('') + '</div>';
+    }
+    var maxShow = 4;
+    var itemsHtml = arr.slice(0, maxShow).map(function (raw) {
+      var m = String(raw).match(/^(.*)\s+\(([A-Z0-9]+)\)$/);
+      if (!m) {
+        return '<span class="wis-mono" style="color:var(--w-fg);font-size:12px">' + esc(raw) + '</span>';
+      }
+      var val = m[1].replace(/\.$/, '');
+      var rt = m[2];
+      var rtColor = rt === 'CNAME' ? '#fbbf24' : (rt === 'A' ? '#60a5fa' : (rt === 'AAAA' ? '#c084fc' : 'var(--w-muted)'));
+      var rtBg = rt === 'CNAME' ? 'rgba(245,158,11,.13)' : (rt === 'A' ? 'rgba(59,130,246,.13)' : (rt === 'AAAA' ? 'rgba(168,85,247,.13)' : 'rgba(148,163,184,.12)'));
+      return '<span style="display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:6px;background:' + rtBg + ';max-width:240px;overflow:hidden;vertical-align:middle">' +
+        '<span class="wis-mono" style="font-size:10px;font-weight:700;color:' + rtColor + ';flex:0 0 auto">' + esc(rt) + '</span>' +
+        '<span class="wis-mono" style="font-size:12px;color:var(--w-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(val) + '</span>' +
+      '</span>';
+    });
+    if (arr.length > maxShow) {
+      itemsHtml.push('<span class="wis-muted wis-mono" style="font-size:11px;flex:0 0 auto">+' + (arr.length - maxShow) + '</span>');
+    }
+    return '<div style="display:flex;align-items:center;flex-wrap:nowrap;gap:5px;overflow:hidden">' + tags.join('') + itemsHtml.join('') + '</div>';
+  }
+
   function renderDNSQueryLogRows(entries) {
     if (!entries || !entries.length) {
-      return '<tr><td colspan="5" class="wis-muted" style="text-align:center;padding:28px">暂无实时查询记录（局域网设备发起 DNS 解析后将毫秒级自动出现，支持零侵入旁路抓包）</td></tr>';
+      return '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:28px">暂无实时查询记录（局域网设备发起 DNS 解析后将毫秒级自动出现，支持零侵入旁路抓包）</td></tr>';
     }
     return entries.map(function (it) {
-      var ansHtml = '';
-      if (it.rcode && it.rcode !== 'NOERROR') {
-        ansHtml = '<span class="wis-pill bad" style="margin-right:6px">' + esc(it.rcode) + '</span>' + (it.answer_text && it.answer_text !== '-' ? '<span class="wis-mono">' + esc(it.answer_text) + '</span>' : '<span class="wis-muted">-</span>');
-      } else {
-        ansHtml = (it.is_fakeip ? '<span class="wis-pill acc" style="margin-right:6px">Fake-IP</span>' : '') +
-          '<span class="wis-mono" style="color:var(--w-fg)">' + esc(it.answer_text || '-') + '</span>';
-      }
+      var fullTitle = (it.rcode && it.rcode !== 'NOERROR' ? (it.rcode + ' · ') : '') + (it.answer_text || '-');
       return '<tr>' +
-        '<td class="wis-mono wis-muted" style="font-size:12px;white-space:nowrap">' + esc(formatDNSQueryTime(it.ts)) + '</td>' +
-        '<td class="wis-mono" style="font-size:12px;white-space:nowrap">' + esc(it.client_ip || '-') + '</td>' +
-        '<td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(it.domain || '') + '">' +
-          '<span class="wis-pill" style="margin-right:6px;font-size:11px;padding:1px 6px">' + esc(it.qtype || 'A') + '</span>' +
-          '<span class="wis-mono" style="font-weight:500;color:var(--w-fg)">' + esc(it.domain || '-') + '</span>' +
+        '<td class="wis-mono wis-muted" style="font-size:12px;white-space:nowrap;vertical-align:middle">' + esc(formatDNSQueryTime(it.ts)) + '</td>' +
+        '<td class="wis-mono" style="font-size:12px;white-space:nowrap;vertical-align:middle">' + esc(it.client_ip || '-') + '</td>' +
+        '<td style="text-align:center;white-space:nowrap;vertical-align:middle">' + renderDNSQTypeBadge(it.qtype) + '</td>' +
+        '<td style="max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle" title="' + esc(it.domain || '') + '">' +
+          '<span class="wis-mono" style="font-weight:500;font-size:12.5px;color:var(--w-fg)">' + esc(it.domain || '-') + '</span>' +
         '</td>' +
-        '<td style="max-width:460px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px" title="' + esc(it.answer_text || '-') + '">' + ansHtml + '</td>' +
-        '<td style="text-align:right;white-space:nowrap;font-size:12.5px">' + formatDNSLatencyCell(it.elapsed_ms) + '</td>' +
+        '<td style="max-width:480px;overflow:hidden;white-space:nowrap;vertical-align:middle" title="' + esc(fullTitle) + '">' + renderDNSAnswersCell(it) + '</td>' +
+        '<td style="text-align:right;white-space:nowrap;font-size:12.5px;vertical-align:middle">' + formatDNSLatencyCell(it.elapsed_ms) + '</td>' +
       '</tr>';
     }).join('');
   }
@@ -8561,7 +8603,8 @@
     try {
       var qs = '/dns/querylog?limit=200' +
         (mosQLogSearch ? ('&q=' + encodeURIComponent(mosQLogSearch)) : '') +
-        (mosQLogStatus ? ('&status=' + encodeURIComponent(mosQLogStatus)) : '');
+        (mosQLogStatus ? ('&status=' + encodeURIComponent(mosQLogStatus)) : '') +
+        (mosQLogType ? ('&qtype=' + encodeURIComponent(mosQLogType)) : '');
       var ql = await api(qs);
       if (!document.getElementById('mos-qlog-tbody')) return;
       var entries = (ql && ql.entries) || [];
@@ -8584,7 +8627,8 @@
     try {
       var qs = '/dns/querylog?limit=200' +
         (mosQLogSearch ? ('&q=' + encodeURIComponent(mosQLogSearch)) : '') +
-        (mosQLogStatus ? ('&status=' + encodeURIComponent(mosQLogStatus)) : '');
+        (mosQLogStatus ? ('&status=' + encodeURIComponent(mosQLogStatus)) : '') +
+        (mosQLogType ? ('&qtype=' + encodeURIComponent(mosQLogType)) : '');
       var res = await Promise.all([
         api('/dns/status'),
         api('/logs?unit=mosdns&lines=120'),
@@ -8607,8 +8651,15 @@
       var qlSubPct = qlTot > 0 ? Math.round((Number(ql.sub_ms_count || 0) / qlTot) * 100) : 0;
       var queryLogHtml =
         '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">' +
-          '<div class="wis-row" style="gap:8px;flex:1;min-width:260px">' +
-            '<input id="mos-qlog-q" class="wis-inp" style="flex:1;min-width:180px;box-sizing:border-box" value="' + esc(mosQLogSearch) + '" placeholder="筛选域名、应答 IP 或客户端 IP...">' +
+          '<div class="wis-row" style="gap:8px;flex:1;min-width:280px">' +
+            '<input id="mos-qlog-q" class="wis-inp" style="flex:1;min-width:160px;box-sizing:border-box" value="' + esc(mosQLogSearch) + '" placeholder="筛选域名、应答 IP 或客户端 IP...">' +
+            '<select id="mos-qlog-qt" class="wis-inp" style="width:108px;flex:0 0 108px">' +
+              '<option value=""' + (mosQLogType === '' ? ' selected' : '') + '>全部类型</option>' +
+              '<option value="A"' + (mosQLogType === 'A' ? ' selected' : '') + '>A</option>' +
+              '<option value="AAAA"' + (mosQLogType === 'AAAA' ? ' selected' : '') + '>AAAA</option>' +
+              '<option value="HTTPS"' + (mosQLogType === 'HTTPS' ? ' selected' : '') + '>HTTPS</option>' +
+              '<option value="OTHER"' + (mosQLogType === 'OTHER' ? ' selected' : '') + '>其他类型</option>' +
+            '</select>' +
             '<select id="mos-qlog-st" class="wis-inp" style="width:130px;flex:0 0 130px">' +
               '<option value=""' + (mosQLogStatus === '' ? ' selected' : '') + '>全部状态</option>' +
               '<option value="ok"' + (mosQLogStatus === 'ok' ? ' selected' : '') + '>仅正常应答</option>' +
@@ -8624,8 +8675,8 @@
           '</div>' +
         '</div>' +
         '<div style="overflow-x:auto;max-height:520px;overflow-y:auto">' +
-          '<table class="wis-tbl">' +
-            '<thead><tr><th style="width:74px">时间</th><th style="width:118px">客户端</th><th style="width:280px">查询域名</th><th>应答结果</th><th style="width:88px;text-align:right">耗时</th></tr></thead>' +
+          '<table class="wis-tbl" style="table-layout:fixed;width:100%;min-width:860px">' +
+            '<thead><tr><th style="width:76px">时间</th><th style="width:118px">客户端</th><th style="width:68px;text-align:center">类型</th><th style="width:240px">查询域名</th><th>应答结果</th><th style="width:84px;text-align:right">耗时</th></tr></thead>' +
             '<tbody id="mos-qlog-tbody">' + renderDNSQueryLogRows(ql.entries || []) + '</tbody>' +
           '</table>' +
         '</div>';
@@ -8693,8 +8744,10 @@
 
       if (mosLogTabMode === 'querylog') {
         var qInp = document.getElementById('mos-qlog-q');
+        var qtSel = document.getElementById('mos-qlog-qt');
         var stSel = document.getElementById('mos-qlog-st');
         if (qInp) qInp.oninput = function () { mosQLogSearch = qInp.value; refreshDNSQueryLogTableOnly(); };
+        if (qtSel) qtSel.onchange = function () { mosQLogType = qtSel.value; refreshDNSQueryLogTableOnly(); };
         if (stSel) stSel.onchange = function () { mosQLogStatus = stSel.value; refreshDNSQueryLogTableOnly(); };
         document.getElementById('mos-qlog-ref').onclick = refreshDNSQueryLogTableOnly;
         document.getElementById('mos-qlog-auto').onclick = function () {

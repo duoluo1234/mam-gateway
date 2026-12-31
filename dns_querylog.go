@@ -369,13 +369,14 @@ func (h *dnsQueryLogHub) recordResponse(clientIP string, clientPort uint16, payl
 	}
 }
 
-func (h *dnsQueryLogHub) snapshot(limit int, qFilter, clientFilter, statusFilter string) ([]DNSQueryLogEntry, int, float64, int) {
+func (h *dnsQueryLogHub) snapshot(limit int, qFilter, clientFilter, statusFilter, qtypeFilter string) ([]DNSQueryLogEntry, int, float64, int) {
 	if limit <= 0 || limit > dnsQueryLogRingCap {
 		limit = 200
 	}
 	qf := strings.ToLower(strings.TrimSpace(qFilter))
 	cf := strings.ToLower(strings.TrimSpace(clientFilter))
 	sf := strings.ToLower(strings.TrimSpace(statusFilter))
+	tf := strings.ToUpper(strings.TrimSpace(qtypeFilter))
 
 	h.mu.Lock()
 	total := h.count
@@ -400,6 +401,15 @@ func (h *dnsQueryLogHub) snapshot(limit int, qFilter, clientFilter, statusFilter
 		}
 		if cf != "" && !strings.Contains(strings.ToLower(e.ClientIP), cf) {
 			continue
+		}
+		if tf != "" {
+			if tf == "OTHER" {
+				if e.QType == "A" || e.QType == "AAAA" || e.QType == "HTTPS" || e.QType == "SVCB" {
+					continue
+				}
+			} else if strings.ToUpper(e.QType) != tf {
+				continue
+			}
 		}
 		if sf == "fakeip" && !e.IsFakeIP {
 			continue
@@ -475,7 +485,8 @@ func handleDNSQueryLogAPI(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	client := r.URL.Query().Get("client")
 	status := r.URL.Query().Get("status")
-	entries, total, avgMs, subMs := globalDNSQueryLog.snapshot(limit, q, client, status)
+	qtype := r.URL.Query().Get("qtype")
+	entries, total, avgMs, subMs := globalDNSQueryLog.snapshot(limit, q, client, status, qtype)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"entries":       entries,
 		"total":         total,

@@ -75,7 +75,7 @@ func TestDNSQueryLogPairAndFormat(t *testing.T) {
 	hub.recordQuery("192.168.0.58", 54321, q, t0)
 	hub.recordResponse("192.168.0.58", 54321, r, t0.Add(60*time.Microsecond))
 
-	entries, total, avgMs, subMs := hub.snapshot(10, "", "", "")
+	entries, total, avgMs, subMs := hub.snapshot(10, "", "", "", "")
 	if total != 1 || len(entries) != 1 {
 		t.Fatalf("expected 1 entry, got total=%d len=%d", total, len(entries))
 	}
@@ -100,7 +100,7 @@ func TestDNSQueryLogPairAndFormat(t *testing.T) {
 	hub.recordQuery("192.168.0.58", 54322, q2, t0.Add(time.Second))
 	hub.recordResponse("192.168.0.58", 54322, r2, t0.Add(time.Second+40*time.Microsecond))
 
-	fakeOnly, _, _, _ := hub.snapshot(10, "", "", "fakeip")
+	fakeOnly, _, _, _ := hub.snapshot(10, "", "", "fakeip", "A")
 	if len(fakeOnly) != 1 || !fakeOnly[0].IsFakeIP || fakeOnly[0].Domain != "www.google.com" {
 		t.Fatalf("expected 1 fakeip entry, got %+v", fakeOnly)
 	}
