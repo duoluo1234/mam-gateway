@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag (e.g. v1.8.2)'
+        description: 'Release tag (e.g. v1.8.10)'
         required: true
-        default: 'v1.8.2'
+        default: 'v1.8.10'
 
 permissions:
   contents: read
@@ -36,63 +36,38 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Download official cores (MosDNS v5 + Mihomo + sing-box)
+      - name: Download pinned cores (cores.lock, fail-closed)
         env:
           ARCH: ${{ matrix.arch }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          source ./cores.lock
+          # install.sh carries hardcoded copies of the same pins; refuse drift.
+          for kv in "MOSDNS_VERSION=$MOSDNS_VERSION" "MIHOMO_VERSION=$MIHOMO_VERSION" "SINGBOX_VERSION=$SINGBOX_VERSION" \
+                    "$MOSDNS_AMD64_SHA256" "$MOSDNS_ARM64_SHA256" "$MIHOMO_AMD64_SHA256" "$MIHOMO_ARM64_SHA256" \
+                    "$SINGBOX_AMD64_SHA256" "$SINGBOX_ARM64_SHA256" "$GEOIP_SHA256"; do
+            grep -qF "$kv" install.sh || { echo "install.sh pin drift: $kv" >&2; exit 1; }
+          done
           mkdir -p "cores/linux-${ARCH}" /tmp/dl
-
-          verify_gh_asset() {
-            local file="$1" digest="$2"
-            if [[ "$digest" == sha256:* ]]; then
-              local exp="${digest#sha256:}"
-              echo "${exp}  ${file}" | sha256sum -c -
-            fi
+          fetch() { # url file sha256
+            curl -fsSL --retry 3 -o "$2" "$1"
+            echo "$3  $2" | sha256sum -c -
           }
-
-          # 1. MosDNS v5
-          MOS_PAT="mosdns-linux-${ARCH}\\.zip$"
-          MOS_JSON=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" https://api.github.com/repos/IrineSistiana/mosdns/releases/latest)
-          MOS_URL=$(printf '%s' "$MOS_JSON" | jq -r --arg pat "$MOS_PAT" '.assets[] | select(.name | test($pat)) | .browser_download_url' | head -n 1)
-          MOS_DIGEST=$(printf '%s' "$MOS_JSON" | jq -r --arg pat "$MOS_PAT" '.assets[] | select(.name | test($pat)) | (.digest // "")' | head -n 1)
-          test -n "$MOS_URL"
-          curl -fsSL -o /tmp/dl/mosdns.zip "$MOS_URL"
-          verify_gh_asset /tmp/dl/mosdns.zip "$MOS_DIGEST"
+          case "$ARCH" in
+            amd64) MOS_SHA=$MOSDNS_AMD64_SHA256; MH_SHA=$MIHOMO_AMD64_SHA256; SB_SHA=$SINGBOX_AMD64_SHA256; MH_FILE="mihomo-linux-amd64-compatible-${MIHOMO_VERSION}.gz";;
+            arm64) MOS_SHA=$MOSDNS_ARM64_SHA256; MH_SHA=$MIHOMO_ARM64_SHA256; SB_SHA=$SINGBOX_ARM64_SHA256; MH_FILE="mihomo-linux-arm64-${MIHOMO_VERSION}.gz";;
+            *) echo "bad arch $ARCH" >&2; exit 1;;
+          esac
+          fetch "https://github.com/IrineSistiana/mosdns/releases/download/${MOSDNS_VERSION}/mosdns-linux-${ARCH}.zip" /tmp/dl/mosdns.zip "$MOS_SHA"
           unzip -o /tmp/dl/mosdns.zip mosdns -d "cores/linux-${ARCH}/"
-          chmod +x "cores/linux-${ARCH}/mosdns"
-
-          # 2. Mihomo (Meta)
-          if [ "$ARCH" = "amd64" ]; then
-            MH_PAT="mihomo-linux-amd64-compatible-v.*\\.gz$"
-          else
-            MH_PAT="mihomo-linux-arm64-v.*\\.gz$"
-          fi
-          MH_JSON=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" https://api.github.com/repos/MetaCubeX/mihomo/releases/latest)
-          MH_URL=$(printf '%s' "$MH_JSON" | jq -r --arg pat "$MH_PAT" '.assets[] | select(.name | test($pat)) | .browser_download_url' | head -n 1)
-          MH_DIGEST=$(printf '%s' "$MH_JSON" | jq -r --arg pat "$MH_PAT" '.assets[] | select(.name | test($pat)) | (.digest // "")' | head -n 1)
-          test -n "$MH_URL"
-          curl -fsSL -o /tmp/dl/mihomo.gz "$MH_URL"
-          verify_gh_asset /tmp/dl/mihomo.gz "$MH_DIGEST"
+          fetch "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/${MH_FILE}" /tmp/dl/mihomo.gz "$MH_SHA"
           gunzip -c /tmp/dl/mihomo.gz > "cores/linux-${ARCH}/mihomo"
-          chmod +x "cores/linux-${ARCH}/mihomo"
-
-          # 3. sing-box
-          SB_PAT="sing-box-[0-9.]+-linux-${ARCH}\\.tar\\.gz$"
-          SB_JSON=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" https://api.github.com/repos/SagerNet/sing-box/releases/latest)
-          SB_URL=$(printf '%s' "$SB_JSON" | jq -r --arg pat "$SB_PAT" '.assets[] | select(.name | test($pat)) | .browser_download_url' | head -n 1)
-          SB_DIGEST=$(printf '%s' "$SB_JSON" | jq -r --arg pat "$SB_PAT" '.assets[] | select(.name | test($pat)) | (.digest // "")' | head -n 1)
-          test -n "$SB_URL"
-          curl -fsSL -o /tmp/dl/sing-box.tar.gz "$SB_URL"
-          verify_gh_asset /tmp/dl/sing-box.tar.gz "$SB_DIGEST"
+          SB_NAME="sing-box-${SINGBOX_VERSION#v}-linux-${ARCH}"
+          fetch "https://github.com/SagerNet/sing-box/releases/download/${SINGBOX_VERSION}/${SB_NAME}.tar.gz" /tmp/dl/sing-box.tar.gz "$SB_SHA"
           tar -xzf /tmp/dl/sing-box.tar.gz -C /tmp/dl/
-          cp /tmp/dl/sing-box-*/sing-box "cores/linux-${ARCH}/sing-box"
-          chmod +x "cores/linux-${ARCH}/sing-box"
-
-          # 4. MetaCubeX geoip.metadb (prevents cold-start download deadlock on CN direct networks)
-          curl -fsSL --retry 3 "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb" -o "rules/geoip.metadb"
-          ls -lh "rules/geoip.metadb"
+          cp "/tmp/dl/${SB_NAME}/sing-box" "cores/linux-${ARCH}/sing-box"
+          chmod +x "cores/linux-${ARCH}/"*
+          fetch "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb" rules/geoip.metadb "$GEOIP_SHA256"
 
       - name: Build & Package offline tarball
         env:
@@ -133,10 +108,41 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      # Docker archives are built here, in the same job that signs SHA256SUMS,
+      # so they are covered by the signature and can never lag a moved tag.
+      - name: Build Docker archives into release assets
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' '.git' 'release-assets' 'extract' > .dockerignore
+          for arch in amd64 arm64; do
+            mkdir -p "extract/${arch}" dist "cores/linux-${arch}"
+            tar -xzf "release-assets/mam-gateway-${VERSION}-linux-${arch}.tar.gz" -C "extract/${arch}"
+            TOP="$(find "extract/${arch}" -mindepth 1 -maxdepth 1 -type d -name 'mam-gateway-*' | head -n 1)"
+            test -n "$TOP"
+            install -m 0755 "${TOP}/bin/mam-panel" "dist/mam-panel-linux-${arch}"
+            for core in mosdns mihomo sing-box; do
+              install -m 0755 "${TOP}/bin/${core}" "cores/linux-${arch}/${core}"
+            done
+            docker buildx build --platform "linux/${arch}" --build-arg "TARGETARCH=${arch}" \
+              --file docker/Dockerfile --tag "mam-gateway:${VERSION}-${arch}" \
+              --label "org.opencontainers.image.revision=${GITHUB_SHA}" --load .
+            docker save "mam-gateway:${VERSION}-${arch}" | gzip -9 > "release-assets/mam-gateway-${VERSION}-docker-${arch}.tar.gz"
+          done
+          cp install.sh release-assets/install.sh
+          ls -lh release-assets
+
       - name: Generate SHA256SUMS
         run: |
           cd release-assets
-          sha256sum mam-gateway-*.tar.gz > SHA256SUMS.txt
+          sha256sum mam-gateway-*.tar.gz install.sh > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Sign SHA256SUMS

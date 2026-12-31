@@ -1,15 +1,17 @@
 name: Publish Docker images
 
 on:
-  push:
-    tags:
-      - 'v*'
+  # Only after the Release workflow finished publishing signed assets for the
+  # tag; never race it on tag push (that packaged the previous build).
+  workflow_run:
+    workflows: ["Release m@m Gateway"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag to build (e.g. v1.8.2)'
+        description: 'Release tag to build (e.g. v1.8.10)'
         required: true
-        default: 'v1.8.2'
+        default: 'v1.8.10'
       docker_ref:
         description: 'Optional git ref for Docker packaging files (default: release tag)'
         required: false
@@ -18,11 +20,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: docker-publish
+  cancel-in-progress: false
+
 jobs:
   docker:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       packages: write
     steps:
       - name: Resolve release version
@@ -31,7 +38,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             VERSION="${{ inputs.version }}"
           else
-            VERSION="${GITHUB_REF_NAME}"
+            VERSION="${{ github.event.workflow_run.head_branch }}"
           fi
           if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z]+)*$ ]]; then
             echo "invalid release tag: $VERSION" >&2
@@ -48,31 +55,42 @@ jobs:
 
       - name: Download verified release packages
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
           rm -rf release-assets
           mkdir -p release-assets
-          ok=0
-          for attempt in $(seq 1 40); do
-            rm -f release-assets/*
-            if gh release download "$VERSION" -R "$GITHUB_REPOSITORY" -D release-assets --clobber; then
-              if [ -s "release-assets/mam-gateway-${VERSION}-linux-amd64.tar.gz" ] \
-                && [ -s "release-assets/mam-gateway-${VERSION}-linux-arm64.tar.gz" ] \
-                && [ -s "release-assets/SHA256SUMS.txt" ]; then
-                ok=1
-                break
-              fi
-            fi
-            echo "release assets not ready (attempt ${attempt}/40), waiting..."
-            sleep 10
+          gh release download "$VERSION" -R "$GITHUB_REPOSITORY" -D release-assets --clobber
+          for f in "mam-gateway-${VERSION}-linux-amd64.tar.gz" "mam-gateway-${VERSION}-linux-arm64.tar.gz" \
+                   "mam-gateway-${VERSION}-docker-amd64.tar.gz" "mam-gateway-${VERSION}-docker-arm64.tar.gz" \
+                   SHA256SUMS.txt SHA256SUMS.txt.sig; do
+            test -s "release-assets/$f" || { echo "missing release asset $f" >&2; exit 1; }
           done
-          if [ "$ok" != "1" ]; then
-            echo "release assets for ${VERSION} were not published in time" >&2
-            exit 1
-          fi
           (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          # Ed25519 signature over SHA256SUMS (public key mirrors release_pubkey.go)
+          PUB_B64="$(sed -n 's/.*releaseSigningPublicKeyBase64 = "\([^"]*\)".*/\1/p' release_pubkey.go)"
+          test -n "$PUB_B64"
+          { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; printf '%s' "$PUB_B64" | base64 -d; } \
+            | base64 | tr -d '\n' | fold -w 64 \
+            | awk 'BEGIN{print "-----BEGIN PUBLIC KEY-----"}{print}END{print "-----END PUBLIC KEY-----"}' > /tmp/release-pub.pem
+          openssl pkeyutl -verify -pubin -inkey /tmp/release-pub.pem -rawin \
+            -in release-assets/SHA256SUMS.txt -sigfile release-assets/SHA256SUMS.txt.sig
+          # Assets must be built from the commit the tag points at.
+          TAG_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${VERSION}" --jq .sha)"
+          echo "tag ${VERSION} -> ${TAG_SHA}"
+          echo "TAG_SHA=${TAG_SHA}" >> "$GITHUB_ENV"
+          for arch in amd64 arm64; do
+            rm -rf /tmp/panel-check && mkdir -p /tmp/panel-check
+            tar -xzf "release-assets/mam-gateway-${VERSION}-linux-${arch}.tar.gz" -C /tmp/panel-check
+            BIN="$(find /tmp/panel-check -name mam-panel -type f | head -n 1)"
+            REV="$(go version -m "$BIN" | awk '$1=="build" && $2 ~ /^vcs.revision=/ {sub(/^vcs.revision=/,"",$2); print $2}')"
+            echo "${arch} panel vcs.revision=${REV}"
+            if [ "$REV" != "$TAG_SHA" ]; then
+              echo "asset revision mismatch for ${arch}: ${REV} != tag ${TAG_SHA}; refusing to publish image" >&2
+              exit 1
+            fi
+          done
 
       - name: Prepare Docker build context
         env:
@@ -131,6 +149,22 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Resolve image tags (latest only for newest release)
+        id: tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          IMAGE: ${{ steps.ver.outputs.image }}
+        run: |
+          set -euo pipefail
+          LATEST="$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${VERSION}"
+            if [ "$LATEST" = "$VERSION" ]; then echo "${IMAGE}:latest"; fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build and push multi-arch image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
@@ -139,40 +173,12 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false
-          tags: |
-            ${{ steps.ver.outputs.image }}:${{ steps.ver.outputs.version }}
-            ${{ steps.ver.outputs.image }}:latest
+          tags: ${{ steps.tags.outputs.tags }}
           labels: |
             org.opencontainers.image.title=m@m Gateway
             org.opencontainers.image.version=${{ steps.ver.outputs.version }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-
-      - name: Export per-architecture Docker archives
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-        run: |
-          set -euo pipefail
-          mkdir -p docker-assets
-          for arch in amd64 arm64; do
-            docker buildx build \
-              --platform "linux/${arch}" \
-              --build-arg "TARGETARCH=${arch}" \
-              --file docker/Dockerfile \
-              --tag "mam-gateway:${VERSION}-${arch}" \
-              --load \
-              .
-            docker save "mam-gateway:${VERSION}-${arch}" | gzip -9 > "docker-assets/mam-gateway-${VERSION}-docker-${arch}.tar.gz"
-          done
-          ls -lh docker-assets
-
-      - name: Upload Docker archives to release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.ver.outputs.version }}
-        run: |
-          set -euo pipefail
-          gh release upload "$VERSION" docker-assets/mam-gateway-${VERSION}-docker-*.tar.gz \
-            --clobber -R "$GITHUB_REPOSITORY"
+            org.opencontainers.image.revision=${{ env.TAG_SHA }}
 
       - name: Make GHCR package public
         continue-on-error: true
