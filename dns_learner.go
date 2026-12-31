@@ -56,6 +56,7 @@ type DNSLearnerState struct {
 	UpdatedAt          int64                         `json:"updated_at"`
 	Entries            map[string]*LearnedEntry      `json:"entries"` // key: lower-case domain
 	OverrideCandidates map[string]*OverrideCandidate `json:"override_candidates,omitempty"`
+	SeenLogHashes      map[string]int64              `json:"seen_log_hashes,omitempty"` // 持久化日志行指纹水位（24h 滑动窗，防重启/文件日志尾重复计数）
 }
 
 func defaultDNSLearnerState() *DNSLearnerState {
@@ -65,6 +66,7 @@ func defaultDNSLearnerState() *DNSLearnerState {
 		OverrideMinHits:    defaultLearnerOverrideMinHits,
 		Entries:            map[string]*LearnedEntry{},
 		OverrideCandidates: map[string]*OverrideCandidate{},
+		SeenLogHashes:      map[string]int64{},
 	}
 }
 
@@ -105,6 +107,9 @@ func loadDNSLearnerStateLocked() *DNSLearnerState {
 			}
 			if parsed.OverrideCandidates != nil {
 				st.OverrideCandidates = parsed.OverrideCandidates
+			}
+			if parsed.SeenLogHashes != nil {
+				st.SeenLogHashes = parsed.SeenLogHashes
 			}
 			return st
 		}
@@ -344,12 +349,18 @@ func parseLearnerSummaryLogs(logText string) []learnerObs {
 	return out
 }
 
-// ingestLearnerLogText parses MosDNS logs and records only unseen log lines (watermark dedup),
-// preventing repeated 30s polls over a 5-minute log window from double-counting the same event.
+// ingestLearnerLogText parses MosDNS logs and records only unseen log lines (persisted watermark dedup),
+// preventing repeated 30s polls, panel restarts, or Docker/OpenWrt file-tail reads from double-counting.
 func ingestLearnerLogText(st *DNSLearnerState, seenLines map[string]int64, logText string, now int64) (added []string, mutated bool) {
-	// Evict seen line hashes older than 15 minutes (well beyond the 5-minute journalctl lookback)
+	if seenLines == nil {
+		if st.SeenLogHashes == nil {
+			st.SeenLogHashes = map[string]int64{}
+		}
+		seenLines = st.SeenLogHashes
+	}
+	// Evict seen line hashes older than 24 hours (covers Docker/OpenWrt log-tail retention)
 	for h, ts := range seenLines {
-		if now-ts > 900 {
+		if now-ts > defaultLearnerCandidateTTLSecs {
 			delete(seenLines, h)
 		}
 	}
@@ -361,6 +372,7 @@ func ingestLearnerLogText(st *DNSLearnerState, seenLines map[string]int64, logTe
 				continue
 			}
 			seenLines[o.LineHash] = now
+			mutated = true
 		}
 		cat := learnerSourceToCategory(o.Tag)
 		if cat == "" {
@@ -375,10 +387,23 @@ func ingestLearnerLogText(st *DNSLearnerState, seenLines map[string]int64, logTe
 			mutated = true
 		}
 	}
+	// Cap persisted seen hashes to 2000 most recent entries to keep dns-learner.json compact
+	if len(seenLines) > 2000 {
+		type kv struct {
+			k string
+			t int64
+		}
+		arr := make([]kv, 0, len(seenLines))
+		for k, t := range seenLines {
+			arr = append(arr, kv{k, t})
+		}
+		sort.Slice(arr, func(i, j int) bool { return arr[i].t < arr[j].t })
+		for i := 0; i < len(arr)-2000; i++ {
+			delete(seenLines, arr[i].k)
+		}
+	}
 	return added, mutated
 }
-
-var dnsLearnerSeenLines = map[string]int64{}
 
 func learnerSourceToCategory(tag string) string {
 	switch tag {
@@ -421,7 +446,7 @@ func syncRouteLearner(forceReload bool) (added []string, counts map[string]int, 
 
 	logs := fetchRecentMosDNSLogs()
 	var anyMutated bool
-	added, anyMutated = ingestLearnerLogText(st, dnsLearnerSeenLines, logs, now)
+	added, anyMutated = ingestLearnerLogText(st, st.SeenLogHashes, logs, now)
 
 	pruned = pruneDNSLearnerState(st, now)
 	if pruned > 0 {

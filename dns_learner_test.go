@@ -116,25 +116,36 @@ func TestParseLearnerSummaryLogs(t *testing.T) {
 }
 
 func TestDNSLearnerLogDedupPreventsFalseOverride(t *testing.T) {
+	tmp := t.TempDir()
+	oldState := dnsLearnerStatePath
+	dnsLearnerStatePath = filepath.Join(tmp, "dns-learner.json")
+	t.Cleanup(func() { dnsLearnerStatePath = oldState })
+
 	st := defaultDNSLearnerState()
-	seen := map[string]int64{}
 	log1 := `2027-01-01T02:00:01Z	INFO	learn_override	{"qname": "flaky.cn-site.com.", "rcode": 3}`
 
-	// Re-polling the exact same 5-minute log line 3 times must NOT bypass threshold=2
+	// Re-polling the exact same log line 3 times must NOT bypass threshold=2
 	for i := int64(0); i < 3; i++ {
-		ingestLearnerLogText(st, seen, log1, 1000+i*30)
+		ingestLearnerLogText(st, st.SeenLogHashes, log1, 1000+i*30)
 	}
-	if _, promoted := st.Entries["flaky.cn-site.com"]; promoted {
-		t.Fatal("duplicate polling of the same single NXDOMAIN log line must not promote to override")
+	if err := saveDNSLearnerStateLocked(st); err != nil {
+		t.Fatalf("save failed: %v", err)
 	}
-	if c := st.OverrideCandidates["flaky.cn-site.com"]; c == nil || c.Hits != 1 {
-		t.Fatalf("expected candidate hits=1 after dedup, got %+v", c)
+
+	// Simulate panel restart: reload from disk and re-read the exact same log tail (Docker/OpenWrt)
+	stReloaded := loadDNSLearnerStateLocked()
+	ingestLearnerLogText(stReloaded, stReloaded.SeenLogHashes, log1, 1200)
+	if _, promoted := stReloaded.Entries["flaky.cn-site.com"]; promoted {
+		t.Fatal("re-reading same log line after restart must not promote to override")
+	}
+	if c := stReloaded.OverrideCandidates["flaky.cn-site.com"]; c == nil || c.Hits != 1 {
+		t.Fatalf("expected candidate hits=1 after restart dedup, got %+v", c)
 	}
 
 	// A genuinely new second NXDOMAIN event (different timestamp) promotes to override
 	log2 := `2027-01-01T02:01:05Z	INFO	learn_override	{"qname": "flaky.cn-site.com.", "rcode": 3}`
-	ingestLearnerLogText(st, seen, log1+"\n"+log2, 1100)
-	if e := st.Entries["flaky.cn-site.com"]; e == nil || e.Category != learnerCatOverride {
+	ingestLearnerLogText(stReloaded, stReloaded.SeenLogHashes, log1+"\n"+log2, 1300)
+	if e := stReloaded.Entries["flaky.cn-site.com"]; e == nil || e.Category != learnerCatOverride {
 		t.Fatalf("expected promotion after 2 distinct NXDOMAIN events, got %+v", e)
 	}
 }
