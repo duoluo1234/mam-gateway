@@ -25,6 +25,7 @@ const (
 	defaultLearnerMaxEntries       = 5000          // 每类最多 5000 条（LRU 淘汰）
 	defaultLearnerOverrideMinHits  = 2             // override 纠偏晋升阈值：至少命中 2 次防单次抖动误判
 	defaultLearnerCandidateTTLSecs = 24 * 3600     // 候选观察窗 24 小时
+	maxLearnerSeenLogHashes        = 10000         // 持久化日志去重指纹上限
 )
 
 var (
@@ -320,6 +321,20 @@ type learnerObs struct {
 	Tag      string
 	Domain   string
 	LineHash string // sha256 prefix of raw log line for idempotent watermark deduplication
+	EventTS  int64  // parsed RFC3339 timestamp from log line if present (0 when unavailable)
+}
+
+var reLogRFC3339 = regexp.MustCompile(`\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))\b`)
+
+func parseLogLineTimestamp(raw string) int64 {
+	if m := reLogRFC3339.FindStringSubmatch(raw); len(m) == 2 {
+		for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999-0700"} {
+			if t, err := time.Parse(layout, m[1]); err == nil {
+				return t.Unix()
+			}
+		}
+	}
+	return 0
 }
 
 func hashLogLine(raw string) string {
@@ -327,7 +342,7 @@ func hashLogLine(raw string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// parseLearnerSummaryLogs extracts (tag, domain, lineHash) observations from MosDNS query_summary output.
+// parseLearnerSummaryLogs extracts (tag, domain, lineHash, eventTS) observations from MosDNS query_summary output.
 func parseLearnerSummaryLogs(logText string) []learnerObs {
 	var out []learnerObs
 	for _, raw := range strings.Split(logText, "\n") {
@@ -336,13 +351,13 @@ func parseLearnerSummaryLogs(logText string) []learnerObs {
 		}
 		if m := reLearnerJSONQ.FindStringSubmatch(raw); len(m) == 3 {
 			if dom := normalizeLearnerDomain(m[2]); dom != "" {
-				out = append(out, learnerObs{Tag: m[1], Domain: dom, LineHash: hashLogLine(raw)})
+				out = append(out, learnerObs{Tag: m[1], Domain: dom, LineHash: hashLogLine(raw), EventTS: parseLogLineTimestamp(raw)})
 			}
 			continue
 		}
 		if m := reLearnerLogLine.FindStringSubmatch(raw); len(m) == 3 {
 			if dom := normalizeLearnerDomain(m[2]); dom != "" {
-				out = append(out, learnerObs{Tag: m[1], Domain: dom, LineHash: hashLogLine(raw)})
+				out = append(out, learnerObs{Tag: m[1], Domain: dom, LineHash: hashLogLine(raw), EventTS: parseLogLineTimestamp(raw)})
 			}
 		}
 	}
@@ -350,7 +365,7 @@ func parseLearnerSummaryLogs(logText string) []learnerObs {
 }
 
 // ingestLearnerLogText parses MosDNS logs and records only unseen log lines (persisted watermark dedup),
-// preventing repeated 30s polls, panel restarts, or Docker/OpenWrt file-tail reads from double-counting.
+// preventing repeated 30s polls, panel restarts, or stale Docker/OpenWrt file-tail lines from double-counting.
 func ingestLearnerLogText(st *DNSLearnerState, seenLines map[string]int64, logText string, now int64) (added []string, mutated bool) {
 	if seenLines == nil {
 		if st.SeenLogHashes == nil {
@@ -367,6 +382,10 @@ func ingestLearnerLogText(st *DNSLearnerState, seenLines map[string]int64, logTe
 	obs := parseLearnerSummaryLogs(logText)
 	seenAdded := map[string]bool{}
 	for _, o := range obs {
+		// Skip stale file-tail log lines older than 24h so multi-day old entries never re-promote
+		if o.EventTS > 0 && now-o.EventTS > defaultLearnerCandidateTTLSecs {
+			continue
+		}
 		if o.LineHash != "" {
 			if _, dup := seenLines[o.LineHash]; dup {
 				continue
@@ -387,8 +406,8 @@ func ingestLearnerLogText(st *DNSLearnerState, seenLines map[string]int64, logTe
 			mutated = true
 		}
 	}
-	// Cap persisted seen hashes to 2000 most recent entries to keep dns-learner.json compact
-	if len(seenLines) > 2000 {
+	// Cap persisted seen hashes to 10000 most recent entries
+	if len(seenLines) > maxLearnerSeenLogHashes {
 		type kv struct {
 			k string
 			t int64
@@ -398,7 +417,7 @@ func ingestLearnerLogText(st *DNSLearnerState, seenLines map[string]int64, logTe
 			arr = append(arr, kv{k, t})
 		}
 		sort.Slice(arr, func(i, j int) bool { return arr[i].t < arr[j].t })
-		for i := 0; i < len(arr)-2000; i++ {
+		for i := 0; i < len(arr)-maxLearnerSeenLogHashes; i++ {
 			delete(seenLines, arr[i].k)
 		}
 	}

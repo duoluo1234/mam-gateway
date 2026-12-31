@@ -99,10 +99,11 @@ func TestParseLearnerSummaryLogs(t *testing.T) {
 2026-12-31T12:00:01Z	INFO	learn_cn	{"qname": "api.example.cn.", "qtype": 1}
 {"level":"info","msg":"learn_proxy","qname":"app.foreign.io."}
 2026-12-31T12:00:03Z	INFO	learn_override	qname="broken.cn-site.com." rcode=3
+Jan 01 02:46:04 mam-gw mosdns[97603]: 2027-01-01T02:46:04.774+0800	INFO	main_sequence.r15	learn_override	{"uqid": 3008, "client": "::ffff:192.168.0.58", "qname": "probe.example.cn.", "qtype": 1, "qclass": 1, "rcode": 3, "elapsed": "15.027128ms"}
 `
 	obs := parseLearnerSummaryLogs(sample)
-	if len(obs) != 3 {
-		t.Fatalf("expected 3 parsed observations, got %d: %+v", len(obs), obs)
+	if len(obs) != 4 {
+		t.Fatalf("expected 4 parsed observations, got %d: %+v", len(obs), obs)
 	}
 	if obs[0].Tag != "learn_cn" || obs[0].Domain != "api.example.cn" {
 		t.Fatalf("unexpected obs[0]: %+v", obs[0])
@@ -113,6 +114,9 @@ func TestParseLearnerSummaryLogs(t *testing.T) {
 	if obs[2].Tag != "learn_override" || obs[2].Domain != "broken.cn-site.com" {
 		t.Fatalf("unexpected obs[2]: %+v", obs[2])
 	}
+	if obs[3].Tag != "learn_override" || obs[3].Domain != "probe.example.cn" || obs[3].EventTS == 0 {
+		t.Fatalf("expected real MosDNS v5 zap +0800 log parsed with EventTS, got %+v", obs[3])
+	}
 }
 
 func TestDNSLearnerLogDedupPreventsFalseOverride(t *testing.T) {
@@ -122,11 +126,19 @@ func TestDNSLearnerLogDedupPreventsFalseOverride(t *testing.T) {
 	t.Cleanup(func() { dnsLearnerStatePath = oldState })
 
 	st := defaultDNSLearnerState()
+	now := int64(1798768860) // 2027-01-01T02:01:00Z
+	staleLog := `2026-12-25T02:00:01Z	INFO	learn_override	{"qname": "stale.cn-site.com.", "rcode": 3}`
 	log1 := `2027-01-01T02:00:01Z	INFO	learn_override	{"qname": "flaky.cn-site.com.", "rcode": 3}`
+
+	// Stale log lines older than 24h from file-tail fallback must be ignored
+	ingestLearnerLogText(st, st.SeenLogHashes, staleLog, now)
+	if _, exists := st.OverrideCandidates["stale.cn-site.com"]; exists {
+		t.Fatal("stale >24h log line must be ignored")
+	}
 
 	// Re-polling the exact same log line 3 times must NOT bypass threshold=2
 	for i := int64(0); i < 3; i++ {
-		ingestLearnerLogText(st, st.SeenLogHashes, log1, 1000+i*30)
+		ingestLearnerLogText(st, st.SeenLogHashes, log1, now+i*30)
 	}
 	if err := saveDNSLearnerStateLocked(st); err != nil {
 		t.Fatalf("save failed: %v", err)
@@ -134,7 +146,7 @@ func TestDNSLearnerLogDedupPreventsFalseOverride(t *testing.T) {
 
 	// Simulate panel restart: reload from disk and re-read the exact same log tail (Docker/OpenWrt)
 	stReloaded := loadDNSLearnerStateLocked()
-	ingestLearnerLogText(stReloaded, stReloaded.SeenLogHashes, log1, 1200)
+	ingestLearnerLogText(stReloaded, stReloaded.SeenLogHashes, log1, now+200)
 	if _, promoted := stReloaded.Entries["flaky.cn-site.com"]; promoted {
 		t.Fatal("re-reading same log line after restart must not promote to override")
 	}
@@ -144,7 +156,7 @@ func TestDNSLearnerLogDedupPreventsFalseOverride(t *testing.T) {
 
 	// A genuinely new second NXDOMAIN event (different timestamp) promotes to override
 	log2 := `2027-01-01T02:01:05Z	INFO	learn_override	{"qname": "flaky.cn-site.com.", "rcode": 3}`
-	ingestLearnerLogText(stReloaded, stReloaded.SeenLogHashes, log1+"\n"+log2, 1300)
+	ingestLearnerLogText(stReloaded, stReloaded.SeenLogHashes, log1+"\n"+log2, now+300)
 	if e := stReloaded.Entries["flaky.cn-site.com"]; e == nil || e.Category != learnerCatOverride {
 		t.Fatalf("expected promotion after 2 distinct NXDOMAIN events, got %+v", e)
 	}

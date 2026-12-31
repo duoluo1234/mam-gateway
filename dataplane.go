@@ -138,14 +138,27 @@ func validateTProxyPort(port, panelPort int) error {
 			return fmt.Errorf("TPROXY 端口 %d 与已启用的自定义入站 (%s) 冲突，请更换其他端口", port, it.Name)
 		}
 	}
+	if wg := loadWGState(); wg.Enabled && wg.Port == port {
+		return fmt.Errorf("TPROXY 端口 %d 与 WireGuard 监听端口冲突，请更换其他端口", port)
+	}
+	for _, st := range loadExternalAccessState().STUNTunnels {
+		if st.Enabled && st.ListenPort == port {
+			return fmt.Errorf("TPROXY 端口 %d 与已启用的 STUN 穿透端口 (%s) 冲突，请更换其他端口", port, st.Name)
+		}
+	}
+	for _, ec := range loadECMPState().Items {
+		if ec.Enabled && ec.LocalPort == port {
+			return fmt.Errorf("TPROXY 端口 %d 与已启用的 ECMP 本地监听端口 (%s) 冲突，请更换其他端口", port, ec.Name)
+		}
+	}
 	return nil
 }
 
-// isLocalTCPPortListening inspects /proc/net/tcp and /proc/net/tcp6 for a socket in
-// TCP_LISTEN (state 0x0A) bound to port, avoiding synthetic connects against TPROXY sockets.
-func isLocalTCPPortListening(port int) bool {
+// isLocalPortInProcState inspects /proc/net/{tcp,tcp6,udp,udp6} for a socket in
+// wantState ("0A" for TCP_LISTEN, "07" for bound UDP) on port.
+func isLocalPortInProcState(port int, procFiles []string, wantState string) bool {
 	targetHex := fmt.Sprintf("%04X", port)
-	for _, procFile := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+	for _, procFile := range procFiles {
 		f, err := os.Open(procFile)
 		if err != nil {
 			continue
@@ -158,7 +171,7 @@ func isLocalTCPPortListening(port int) bool {
 				continue
 			}
 			fields := strings.Fields(sc.Text())
-			if len(fields) < 4 || fields[3] != "0A" {
+			if len(fields) < 4 || fields[3] != wantState {
 				continue
 			}
 			if idx := strings.LastIndex(fields[1], ":"); idx >= 0 && strings.EqualFold(fields[1][idx+1:], targetHex) {
@@ -171,15 +184,23 @@ func isLocalTCPPortListening(port int) bool {
 	return false
 }
 
+func isLocalTCPPortListening(port int) bool {
+	return isLocalPortInProcState(port, []string{"/proc/net/tcp", "/proc/net/tcp6"}, "0A")
+}
+
+func isLocalUDPPortListening(port int) bool {
+	return isLocalPortInProcState(port, []string{"/proc/net/udp", "/proc/net/udp6"}, "07")
+}
+
 func waitTProxyPortListening(port int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if isLocalTCPPortListening(port) {
+		if isLocalTCPPortListening(port) && isLocalUDPPortListening(port) {
 			return true
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return isLocalTCPPortListening(port)
+	return isLocalTCPPortListening(port) && isLocalUDPPortListening(port)
 }
 
 // probeTProxyCapability checks whether nft, ip, and kernel nft_tproxy are available
