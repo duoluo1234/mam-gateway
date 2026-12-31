@@ -132,6 +132,7 @@
     palette: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>',
     sidebar: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>',
     menu: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>',
+    router: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="13" width="20" height="7" rx="2"/><path d="M6 13V9M12 13V5M18 13V9"/><circle cx="6" cy="16.5" r=".6"/><circle cx="10" cy="16.5" r=".6"/></svg>',
     more: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>'
   };
 
@@ -166,6 +167,16 @@
         { id: 'proxy', label: '代理入站', kind: 'custom' },
         { id: 'wg', label: 'WireGuard 回家', kind: 'custom' },
         { id: 'external', label: '外网入口与反代', kind: 'custom' }
+      ]
+    },
+    {
+      id: 'router', label: '接口与路由', icon: ICONS.router, defaultTab: 'interfaces',
+      tabs: [
+        { id: 'interfaces', label: '接口总览', kind: 'custom' },
+        { id: 'wan', label: 'WAN 接入', kind: 'custom' },
+        { id: 'lan', label: 'LAN 与 DHCP', kind: 'custom' },
+        { id: 'forwards', label: '端口转发', kind: 'custom' },
+        { id: 'multiwan', label: '多线状态', kind: 'custom' }
       ]
     },
     {
@@ -1584,6 +1595,7 @@
     else if (curSection === 'inbounds' && curTab === 'wg') loadWireGuardPage();
     else if (curSection === 'inbounds' && curTab === 'external') loadExternalAccessPage();
     else if (curSection === 'inbounds') loadInboundsPage();
+    else if (curSection === 'router') loadRouterPage(curTab);
     else if (curSection === 'dns' && curTab === 'upstreams') loadMosDNSUpstreamsPage();
     else if (curSection === 'dns' && curTab === 'upstreams-health') loadMosDNSHealthPage();
     else if (curSection === 'dns' && curTab === 'rules') loadMosDNSRulesPage();
@@ -11553,6 +11565,185 @@
       };
     }
     renderStep();
+  }
+
+
+  /* ==========================================================================
+   * 接口与路由（单面板第一期）：WAN/LAN/多线/防火墙/DHCP 全在 mm 面板，LuCI 退役。
+   * 非 OpenWrt 环境后端返回 read_only，页面只读降级。
+   * ========================================================================== */
+  var routerRoleLabel = { load: '参与负载（一起跑）', backup: '只做备份（断了才顶上）', pinned: '只给指定流量用' };
+  var routerProtoLabel = { pppoe: 'PPPoE 拨号', dhcp: 'DHCP 自动获取', static: '静态 IP' };
+  async function loadRouterPage(tab) {
+    var root = document.getElementById('wis-custom-view');
+    if (!root) return;
+    var loadToken = beginViewLoad();
+    root.innerHTML = '<div class="wis-card">正在读取接口与路由状态…</div>';
+    var d;
+    try { d = await api('/router/status'); } catch (e) {
+      if (isViewLoadCurrent(loadToken)) root.innerHTML = '<div class="wis-card">读取失败：' + esc(e.message) + '</div>';
+      return;
+    }
+    if (!isViewLoadCurrent(loadToken)) return;
+    var ro = !!d.read_only;
+    var banner = ro
+      ? '<div class="wis-card" style="margin-bottom:14px;border-left:4px solid var(--w-warn,#e8a13a)"><b>只读模式</b><div class="wis-muted" style="margin-top:4px">' + esc(d.reason || '') + '</div></div>'
+      : '<div class="wis-card" style="margin-bottom:14px"><b>这里就是路由器的全部设置</b><div class="wis-muted" style="margin-top:4px">拨号上网、局域网地址、自动发地址（DHCP）、端口转发、多条线路都在本面板完成，不需要再打开别的后台。保存时会自动备份，应用失败会自动恢复。</div></div>';
+    var body = '';
+    if (tab === 'wan') body = routerWANHtml(d, ro);
+    else if (tab === 'lan') body = routerLANHtml(d, ro);
+    else if (tab === 'forwards') body = routerForwardsHtml(d, ro);
+    else if (tab === 'multiwan') body = routerMultiWANHtml(d);
+    else body = routerInterfacesHtml(d);
+    root.innerHTML = banner + body;
+    routerBind(d, ro, tab);
+  }
+  function routerInterfacesHtml(d) {
+    var rows = (d.interfaces || []).map(function (i) {
+      var kind = i.is_lan ? '局域网 LAN' : (i.is_wan ? '外网线路 WAN' : '接口');
+      return '<tr><td><b>' + esc(i.name) + '</b><div class="wis-muted" style="font-size:11px">' + kind + (i.device ? ' · ' + esc(i.device) : '') + '</div></td>' +
+        '<td><span class="wis-pill ' + (i.up ? 'ok' : 'bad') + '">' + (i.up ? '已连接' : '未连接') + '</span></td>' +
+        '<td>' + esc(routerProtoLabel[i.proto] || i.proto || '-') + '</td>' +
+        '<td class="wis-mono">' + esc((i.ipaddrs || []).join(', ') || '-') + '</td>' +
+        '<td class="wis-mono">' + esc(i.gateway || '-') + '</td></tr>';
+    }).join('');
+    return '<div class="wis-card"><div class="wis-card-hd"><div class="wis-card-t">接口总览</div>' +
+      '<button type="button" class="wis-btn sm" id="rt-refresh">刷新</button></div>' +
+      '<div style="overflow-x:auto"><table class="wis-tbl"><thead><tr><th>接口</th><th>状态</th><th>接入方式</th><th>IP 地址</th><th>网关</th></tr></thead><tbody>' +
+      (rows || '<tr><td colspan="5" class="wis-muted">暂无接口信息</td></tr>') + '</tbody></table></div></div>';
+  }
+  function routerWANHtml(d, ro) {
+    var wans = d.wans || [];
+    if (!wans.length) return '<div class="wis-card">暂无 WAN 线路配置。</div>';
+    return wans.map(function (w, idx) {
+      var dis = ro ? ' disabled' : '';
+      return '<div class="wis-card" style="margin-bottom:14px"><div class="wis-card-hd"><div class="wis-card-t">线路 ' + esc(w.name) +
+        ' <span class="wis-pill ' + (w.up ? 'ok' : 'bad') + '">' + (w.up ? '已连接 ' + esc((w.live_ipaddrs || []).join(', ')) : '未连接') + '</span></div></div>' +
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">' +
+        '<label>接入方式<select class="wis-sel rt-wan-proto" data-i="' + idx + '"' + dis + '>' +
+          ['pppoe', 'dhcp', 'static'].map(function (p) { return '<option value="' + p + '"' + (w.proto === p ? ' selected' : '') + '>' + routerProtoLabel[p] + '</option>'; }).join('') + '</select></label>' +
+        '<label>宽带账号<input class="wis-inp rt-wan-user" data-i="' + idx + '" value="' + esc(w.username || '') + '" placeholder="PPPoE 时填"' + dis + ' /></label>' +
+        '<label>宽带密码<input class="wis-inp rt-wan-pass" data-i="' + idx + '" type="password" placeholder="' + (w.has_password ? '已保存，留空不改' : 'PPPoE 时填') + '"' + dis + ' /></label>' +
+        '<label>IP 地址<input class="wis-inp rt-wan-ip" data-i="' + idx + '" value="' + esc(w.ipaddr || '') + '" placeholder="静态 IP 时填"' + dis + ' /></label>' +
+        '<label>子网掩码<input class="wis-inp rt-wan-mask" data-i="' + idx + '" value="' + esc(w.netmask || '') + '" placeholder="255.255.255.0"' + dis + ' /></label>' +
+        '<label>网关<input class="wis-inp rt-wan-gw" data-i="' + idx + '" value="' + esc(w.gateway || '') + '" placeholder="静态 IP 时填"' + dis + ' /></label>' +
+        '<label>优先级（数字越小越优先）<input class="wis-inp rt-wan-metric" data-i="' + idx + '" type="number" min="0" max="1000" value="' + esc(w.metric || '') + '" placeholder="如 10"' + dis + ' /></label>' +
+        '<label>线路角色<select class="wis-sel rt-wan-role" data-i="' + idx + '"' + dis + '>' +
+          ['', 'load', 'backup', 'pinned'].map(function (r) { return '<option value="' + r + '"' + ((w.role || '') === r ? ' selected' : '') + '>' + (r ? routerRoleLabel[r] : '默认') + '</option>'; }).join('') + '</select></label>' +
+        '<label style="align-self:end"><input type="checkbox" class="rt-wan-disabled" data-i="' + idx + '"' + (w.disabled ? ' checked' : '') + dis + ' /> 停用这条线</label>' +
+        '</div><div style="margin-top:12px"><button type="button" class="wis-btn pri rt-wan-save" data-i="' + idx + '"' + dis + '>保存并应用</button></div></div>';
+    }).join('');
+  }
+  function routerLANHtml(d, ro) {
+    var lan = d.lan || {}, dhcp = d.dhcp || {}, dis = ro ? ' disabled' : '';
+    return '<div class="wis-card"><div class="wis-card-hd"><div class="wis-card-t">局域网 LAN 与自动发地址（DHCP）</div></div>' +
+      '<div class="wis-muted" style="margin-bottom:12px">改 LAN 地址后，面板地址会跟着变，保存成功会提示新地址，请用新地址重新打开。</div>' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">' +
+      '<label>本机 LAN 地址<input class="wis-inp" id="rt-lan-ip" value="' + esc(lan.ipaddr || '') + '"' + dis + ' /></label>' +
+      '<label>子网掩码<input class="wis-inp" id="rt-lan-mask" value="' + esc(lan.netmask || '255.255.255.0') + '"' + dis + ' /></label>' +
+      '<label style="align-self:end"><input type="checkbox" id="rt-dhcp-on"' + (dhcp.enabled ? ' checked' : '') + dis + ' /> 自动给设备发地址（DHCP）</label>' +
+      '<label>地址池起始（最后一段）<input class="wis-inp" id="rt-dhcp-start" type="number" min="1" max="254" value="' + esc(dhcp.start || '100') + '"' + dis + ' /></label>' +
+      '<label>地址池数量<input class="wis-inp" id="rt-dhcp-limit" type="number" min="1" max="254" value="' + esc(dhcp.limit || '150') + '"' + dis + ' /></label>' +
+      '<label>租期<input class="wis-inp" id="rt-dhcp-lease" value="' + esc(dhcp.leasetime || '12h') + '" placeholder="12h"' + dis + ' /></label>' +
+      '</div><div style="margin-top:12px"><button type="button" class="wis-btn pri" id="rt-lan-save"' + dis + '>保存并应用</button></div></div>';
+  }
+  function routerForwardsHtml(d, ro) {
+    var dis = ro ? ' disabled' : '';
+    var rows = (d.forwards || []).map(function (f) {
+      return '<tr><td><b>' + esc(f.name) + '</b></td><td class="wis-mono">' + esc(f.src_dport) + ' / ' + esc(f.proto || '') + '</td>' +
+        '<td class="wis-mono">' + esc(f.dest_ip) + ':' + esc(f.dest_port) + '</td><td>' + esc(f.src || 'wan') + '</td>' +
+        '<td><button type="button" class="wis-btn sm danger rt-fwd-del" data-name="' + esc(f.name) + '"' + dis + '>删除</button></td></tr>';
+    }).join('');
+    return '<div class="wis-card" style="margin-bottom:14px"><div class="wis-card-hd"><div class="wis-card-t">端口转发（外网访问家里设备）</div></div>' +
+      '<div class="wis-muted" style="margin-bottom:12px">把外网某个端口转给家里一台设备，例如把 5000 端口转给 NAS。只开真正需要的端口。</div>' +
+      '<div style="overflow-x:auto"><table class="wis-tbl"><thead><tr><th>名称</th><th>外网端口</th><th>转给</th><th>生效线路</th><th></th></tr></thead><tbody>' +
+      (rows || '<tr><td colspan="5" class="wis-muted">还没有端口转发</td></tr>') + '</tbody></table></div></div>' +
+      '<div class="wis-card"><div class="wis-card-hd"><div class="wis-card-t">新增转发</div></div>' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">' +
+      '<label>名称<input class="wis-inp" id="rt-fwd-name" placeholder="如 nas"' + dis + ' /></label>' +
+      '<label>外网端口<input class="wis-inp" id="rt-fwd-sport" type="number" min="1" max="65535" placeholder="5000"' + dis + ' /></label>' +
+      '<label>内网设备 IP<input class="wis-inp" id="rt-fwd-dip" placeholder="192.168.1.10"' + dis + ' /></label>' +
+      '<label>内网端口<input class="wis-inp" id="rt-fwd-dport" type="number" min="1" max="65535" placeholder="留空同外网"' + dis + ' /></label>' +
+      '<label>协议<select class="wis-sel" id="rt-fwd-proto"' + dis + '><option value="tcpudp">TCP+UDP</option><option value="tcp">仅 TCP</option><option value="udp">仅 UDP</option></select></label>' +
+      '</div><div style="margin-top:12px"><button type="button" class="wis-btn pri" id="rt-fwd-add"' + dis + '>添加并应用</button></div></div>';
+  }
+  function routerMultiWANHtml(d) {
+    var routes = (d.default_routes || []).map(function (r) {
+      return '<tr><td class="wis-mono">' + esc(r.gateway || '-') + '</td><td>' + esc(r.device || '-') + '</td><td>' + esc(r.metric || '-') + '</td></tr>';
+    }).join('');
+    var wans = (d.wans || []).map(function (w) {
+      return '<tr><td><b>' + esc(w.name) + '</b></td><td><span class="wis-pill ' + (w.up ? 'ok' : 'bad') + '">' + (w.up ? '已连接' : '未连接') + '</span></td>' +
+        '<td>' + esc(routerRoleLabel[w.role] || '默认') + '</td><td>' + esc(w.metric || '-') + '</td>' +
+        '<td class="wis-mono">' + esc(w.live_gateway || w.gateway || '-') + '</td></tr>';
+    }).join('');
+    return '<div class="wis-card" style="margin-bottom:14px"><div class="wis-card-hd"><div class="wis-card-t">多线状态</div>' +
+      '<button type="button" class="wis-btn sm" id="rt-refresh">刷新</button></div>' +
+      '<div style="overflow-x:auto"><table class="wis-tbl"><thead><tr><th>线路</th><th>状态</th><th>角色</th><th>优先级</th><th>出口网关</th></tr></thead><tbody>' +
+      (wans || '<tr><td colspan="5" class="wis-muted">暂无 WAN 线路（只读环境不显示）</td></tr>') + '</tbody></table></div></div>' +
+      '<div class="wis-card"><div class="wis-card-hd"><div class="wis-card-t">当前默认出网路径</div></div>' +
+      '<div style="overflow-x:auto"><table class="wis-tbl"><thead><tr><th>网关</th><th>出口接口</th><th>优先级</th></tr></thead><tbody>' +
+      (routes || '<tr><td colspan="3" class="wis-muted">暂无默认路由（还没连上外网）</td></tr>') + '</tbody></table></div>' +
+      '<div class="wis-muted" style="margin-top:10px">' + esc((d.multiwan && d.multiwan.note) || '') + '</div></div>';
+  }
+  function routerBind(d, ro, tab) {
+    var refresh = document.getElementById('rt-refresh');
+    if (refresh) refresh.onclick = function () { loadRouterPage(tab); };
+    if (ro) return;
+    function val(sel, i) { var el = document.querySelector(sel + '[data-i="' + i + '"]'); return el ? el.value.trim() : ''; }
+    document.querySelectorAll('.rt-wan-save').forEach(function (btn) {
+      btn.onclick = async function () {
+        var i = btn.dataset.i, w = (d.wans || [])[Number(i)] || {};
+        btn.disabled = true;
+        try {
+          var r = await api('/router/wan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+            name: w.name, proto: val('.rt-wan-proto', i), username: val('.rt-wan-user', i), password: val('.rt-wan-pass', i),
+            ipaddr: val('.rt-wan-ip', i), netmask: val('.rt-wan-mask', i), gateway: val('.rt-wan-gw', i),
+            metric: Number(val('.rt-wan-metric', i)) || 0, role: val('.rt-wan-role', i),
+            disabled: document.querySelector('.rt-wan-disabled[data-i="' + i + '"]').checked
+          }) });
+          toast(r.message || '已保存'); loadRouterPage(tab);
+        } catch (e) { toast(e.message, true); btn.disabled = false; }
+      };
+    });
+    var lanSave = document.getElementById('rt-lan-save');
+    if (lanSave) lanSave.onclick = async function () {
+      var ip = document.getElementById('rt-lan-ip').value.trim();
+      if (!window.confirm('保存后面板地址变为 http://' + ip + '/ ，确认继续？')) return;
+      lanSave.disabled = true;
+      try {
+        var r = await api('/router/lan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+          ipaddr: ip, netmask: document.getElementById('rt-lan-mask').value.trim(),
+          dhcp_enabled: document.getElementById('rt-dhcp-on').checked,
+          start: Number(document.getElementById('rt-dhcp-start').value) || 0,
+          limit: Number(document.getElementById('rt-dhcp-limit').value) || 0,
+          leasetime: document.getElementById('rt-dhcp-lease').value.trim()
+        }) });
+        toast(r.message || '已保存');
+      } catch (e) { toast(e.message, true); lanSave.disabled = false; }
+    };
+    var fwdAdd = document.getElementById('rt-fwd-add');
+    if (fwdAdd) fwdAdd.onclick = async function () {
+      fwdAdd.disabled = true;
+      try {
+        var r = await api('/router/forward', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+          name: document.getElementById('rt-fwd-name').value.trim(),
+          src_dport: document.getElementById('rt-fwd-sport').value.trim(),
+          dest_ip: document.getElementById('rt-fwd-dip').value.trim(),
+          dest_port: document.getElementById('rt-fwd-dport').value.trim(),
+          proto: document.getElementById('rt-fwd-proto').value
+        }) });
+        toast(r.message || '已添加'); loadRouterPage(tab);
+      } catch (e) { toast(e.message, true); fwdAdd.disabled = false; }
+    };
+    document.querySelectorAll('.rt-fwd-del').forEach(function (btn) {
+      btn.onclick = async function () {
+        if (!window.confirm('删除端口转发「' + btn.dataset.name + '」？')) return;
+        try {
+          var r = await api('/router/forward/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: btn.dataset.name }) });
+          toast(r.message || '已删除'); loadRouterPage(tab);
+        } catch (e) { toast(e.message, true); }
+      };
+    });
   }
 
   /* ==========================================================================
