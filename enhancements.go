@@ -2410,9 +2410,18 @@ func extractConfigSnapshotDetailedMode(r io.Reader, root string, allowSecretRest
 			}
 			continue
 		}
-		if err := validateSnapshotFileContent(clean, data); err != nil {
-			res.addSkipped(clean)
-			continue
+		// Encrypted-provenance archives restore the owner's own mihomo
+		// config / WireGuard conf verbatim (allow-lan, WG hooks are
+		// intentional on a home gateway); plaintext imports keep the
+		// open-proxy / shell-hook content checks.
+		skipContentCheck := allowSecretRestore &&
+			(clean == "etc/mihomo/config.yaml" ||
+				(strings.HasPrefix(clean, "etc/wireguard/") && strings.HasSuffix(clean, ".conf")))
+		if !skipContentCheck {
+			if err := validateSnapshotFileContent(clean, data); err != nil {
+				res.addSkipped(clean)
+				continue
+			}
 		}
 		// Preserve mode (incl. +x), strip setuid/setgid/sticky; secret-
 		// bearing files are capped at 0600 regardless of archive mode.

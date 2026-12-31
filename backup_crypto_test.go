@@ -226,3 +226,28 @@ func TestEncryptedExportIncludesSecretsPlainExportExcludes(t *testing.T) {
 		t.Fatal("evil.sh should be reported skipped")
 	}
 }
+
+func TestEncryptedRestoreOwnConfigPlainSkips(t *testing.T) {
+	archive := makeTarGz(t, map[string]string{
+		"etc/mihomo/config.yaml": "mixed-port: 7890\nallow-lan: true\nbind-address: '*'\n",
+		"etc/wireguard/wg0.conf": "[Interface]\nPrivateKey = x\nPostUp = iptables -A FORWARD -i wg0 -j ACCEPT\n",
+	})
+	plainRoot := t.TempDir()
+	gz, _ := gzip.NewReader(bytes.NewReader(archive))
+	res, err := extractConfigSnapshotDetailed(gz, plainRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Restored != 0 || res.SkippedTotal != 2 {
+		t.Fatalf("plaintext import must skip both, got restored=%d skipped=%d", res.Restored, res.SkippedTotal)
+	}
+	encRoot := t.TempDir()
+	gz, _ = gzip.NewReader(bytes.NewReader(archive))
+	res, err = extractConfigSnapshotDetailedMode(gz, encRoot, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Restored != 2 {
+		t.Fatalf("encrypted import must restore own config, got %d skipped=%v", res.Restored, res.Skipped)
+	}
+}
