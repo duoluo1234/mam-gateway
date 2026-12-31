@@ -12,7 +12,17 @@ import (
 	"unsafe"
 )
 
-var dnsSnifferOnce sync.Once
+var (
+	dnsSnifferOnce   sync.Once
+	dnsSnifferWakeCh = make(chan struct{}, 1)
+)
+
+func notifyDNSSnifferPowerState() {
+	select {
+	case dnsSnifferWakeCh <- struct{}{}:
+	default:
+	}
+}
 
 type sockFilter struct {
 	Code uint16
@@ -99,102 +109,119 @@ func startClientDNSSniffer() {
 }
 
 func runDualStackDNSSniffer() {
-	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_DGRAM, int(htons16(syscall.ETH_P_ALL)))
-	if err != nil {
-		msg := fmt.Sprintf("AF_PACKET 初始化失败（请检查 CAP_NET_RAW 权限）: %v", err)
-		log.Printf("[dns-sniffer] %s", msg)
-		setDNSQueryLogSnifferStatus("failed", msg)
-		return
-	}
-	defer syscall.Close(fd)
-	if err := attachPort53DualStackBPF(fd); err != nil {
-		msg := fmt.Sprintf("cBPF 过滤器挂载失败: %v", err)
-		log.Printf("[dns-sniffer] %s", msg)
-		setDNSQueryLogSnifferStatus("failed", msg)
-		return
-	}
-	setDNSQueryLogSnifferStatus("running", "")
-
 	buf := make([]byte, 4096)
 	for {
-		n, from, err := syscall.Recvfrom(fd, buf, 0)
-		if err != nil {
-			if err == syscall.EINTR {
-				continue
-			}
-			return
-		}
-		ll, ok := from.(*syscall.SockaddrLinklayer)
-		if !ok || n < 28 {
+		if !isDNSQueryLogEnabled() {
+			setDNSQueryLogSnifferStatus("paused", "")
+			<-dnsSnifferWakeCh
 			continue
 		}
-		ver := buf[0] >> 4
-		if ver == 4 {
-			ihl := int(buf[0]&0x0f) * 4
-			if ihl < 20 || n < ihl+8 {
-				continue
-			}
-			proto := buf[9]
-			sport := binary.BigEndian.Uint16(buf[ihl : ihl+2])
-			dport := binary.BigEndian.Uint16(buf[ihl+2 : ihl+4])
-			if proto == 17 {
-				if n < ihl+20 {
+
+		fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_DGRAM, int(htons16(syscall.ETH_P_ALL)))
+		if err != nil {
+			msg := fmt.Sprintf("AF_PACKET 初始化失败（请检查 CAP_NET_RAW 权限）: %v", err)
+			log.Printf("[dns-sniffer] %s", msg)
+			setDNSQueryLogSnifferStatus("failed", msg)
+			return
+		}
+		if err := attachPort53DualStackBPF(fd); err != nil {
+			_ = syscall.Close(fd)
+			msg := fmt.Sprintf("cBPF 过滤器挂载失败: %v", err)
+			log.Printf("[dns-sniffer] %s", msg)
+			setDNSQueryLogSnifferStatus("failed", msg)
+			return
+		}
+		// 1s read timeout so toggling capture off closes the AF_PACKET socket cleanly without racing Close(fd)
+		_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 1})
+		setDNSQueryLogSnifferStatus("running", "")
+
+		for isDNSQueryLogEnabled() {
+			n, from, err := syscall.Recvfrom(fd, buf, 0)
+			if err != nil {
+				if err == syscall.EINTR || err == syscall.EAGAIN || err == syscall.EWOULDBLOCK {
 					continue
 				}
-				flags := binary.BigEndian.Uint16(buf[ihl+10 : ihl+12])
-				if ll.Pkttype == syscall.PACKET_HOST && dport == 53 && (flags&0x8000) == 0 {
+				_ = syscall.Close(fd)
+				msg := fmt.Sprintf("AF_PACKET 读取异常中断: %v", err)
+				log.Printf("[dns-sniffer] %s", msg)
+				setDNSQueryLogSnifferStatus("failed", msg)
+				return
+			}
+			ll, ok := from.(*syscall.SockaddrLinklayer)
+			if !ok || n < 28 {
+				continue
+			}
+			ver := buf[0] >> 4
+			if ver == 4 {
+				ihl := int(buf[0]&0x0f) * 4
+				if ihl < 20 || n < ihl+8 {
+					continue
+				}
+				proto := buf[9]
+				sport := binary.BigEndian.Uint16(buf[ihl : ihl+2])
+				dport := binary.BigEndian.Uint16(buf[ihl+2 : ihl+4])
+				if proto == 17 {
+					if n < ihl+20 {
+						continue
+					}
+					flags := binary.BigEndian.Uint16(buf[ihl+10 : ihl+12])
+					if ll.Pkttype == syscall.PACKET_HOST && dport == 53 && (flags&0x8000) == 0 {
+						srcIP := net.IPv4(buf[12], buf[13], buf[14], buf[15]).String()
+						if recordDNSQueryPacket(srcIP, sport, buf[ihl+8:n]) {
+							recordClientDNSQueryFromIP(srcIP)
+						}
+					} else if ll.Pkttype == syscall.PACKET_OUTGOING && sport == 53 && (flags&0x8000) != 0 {
+						dstIP := net.IPv4(buf[16], buf[17], buf[18], buf[19]).String()
+						recordDNSResponsePacket(dstIP, dport, buf[ihl+8:n])
+					}
+				} else if proto == 6 {
+					if ll.Pkttype != syscall.PACKET_HOST || dport != 53 {
+						continue
+					}
+					if n < ihl+14 || (buf[ihl+13]&0x02) == 0 || (buf[ihl+13]&0x10) != 0 {
+						continue
+					}
 					srcIP := net.IPv4(buf[12], buf[13], buf[14], buf[15]).String()
 					recordClientDNSQueryFromIP(srcIP)
-					recordDNSQueryPacket(srcIP, sport, buf[ihl+8:n])
-				} else if ll.Pkttype == syscall.PACKET_OUTGOING && sport == 53 && (flags&0x8000) != 0 {
-					dstIP := net.IPv4(buf[16], buf[17], buf[18], buf[19]).String()
-					recordDNSResponsePacket(dstIP, dport, buf[ihl+8:n])
 				}
-			} else if proto == 6 {
-				if ll.Pkttype != syscall.PACKET_HOST || dport != 53 {
+			} else if ver == 6 {
+				if n < 48 {
 					continue
 				}
-				if n < ihl+14 || (buf[ihl+13]&0x02) == 0 || (buf[ihl+13]&0x10) != 0 {
-					continue
-				}
-				srcIP := net.IPv4(buf[12], buf[13], buf[14], buf[15]).String()
-				recordClientDNSQueryFromIP(srcIP)
-			}
-		} else if ver == 6 {
-			if n < 48 {
-				continue
-			}
-			nxt := buf[6]
-			sport := binary.BigEndian.Uint16(buf[40:42])
-			dport := binary.BigEndian.Uint16(buf[42:44])
-			if nxt == 17 {
-				if n < 60 {
-					continue
-				}
-				flags := binary.BigEndian.Uint16(buf[50:52])
-				if ll.Pkttype == syscall.PACKET_HOST && dport == 53 && (flags&0x8000) == 0 {
+				nxt := buf[6]
+				sport := binary.BigEndian.Uint16(buf[40:42])
+				dport := binary.BigEndian.Uint16(buf[42:44])
+				if nxt == 17 {
+					if n < 60 {
+						continue
+					}
+					flags := binary.BigEndian.Uint16(buf[50:52])
+					if ll.Pkttype == syscall.PACKET_HOST && dport == 53 && (flags&0x8000) == 0 {
+						ip := make(net.IP, 16)
+						copy(ip, buf[8:24])
+						srcIP := ip.String()
+						if recordDNSQueryPacket(srcIP, sport, buf[48:n]) {
+							recordClientDNSQueryFromIP(srcIP)
+						}
+					} else if ll.Pkttype == syscall.PACKET_OUTGOING && sport == 53 && (flags&0x8000) != 0 {
+						ip := make(net.IP, 16)
+						copy(ip, buf[24:40])
+						dstIP := ip.String()
+						recordDNSResponsePacket(dstIP, dport, buf[48:n])
+					}
+				} else if nxt == 6 {
+					if ll.Pkttype != syscall.PACKET_HOST || dport != 53 {
+						continue
+					}
+					if n < 54 || (buf[53]&0x02) == 0 || (buf[53]&0x10) != 0 {
+						continue
+					}
 					ip := make(net.IP, 16)
 					copy(ip, buf[8:24])
-					srcIP := ip.String()
-					recordClientDNSQueryFromIP(srcIP)
-					recordDNSQueryPacket(srcIP, sport, buf[48:n])
-				} else if ll.Pkttype == syscall.PACKET_OUTGOING && sport == 53 && (flags&0x8000) != 0 {
-					ip := make(net.IP, 16)
-					copy(ip, buf[24:40])
-					dstIP := ip.String()
-					recordDNSResponsePacket(dstIP, dport, buf[48:n])
+					recordClientDNSQueryFromIP(ip.String())
 				}
-			} else if nxt == 6 {
-				if ll.Pkttype != syscall.PACKET_HOST || dport != 53 {
-					continue
-				}
-				if n < 54 || (buf[53]&0x02) == 0 || (buf[53]&0x10) != 0 {
-					continue
-				}
-				ip := make(net.IP, 16)
-				copy(ip, buf[8:24])
-				recordClientDNSQueryFromIP(ip.String())
 			}
 		}
+		_ = syscall.Close(fd)
 	}
 }

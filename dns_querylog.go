@@ -50,6 +50,14 @@ type dnsPendingKey struct {
 	txID       uint16
 }
 
+type dnsRespDedupKey struct {
+	clientIP   string
+	clientPort uint16
+	txID       uint16
+	domain     string
+	qtype      string
+}
+
 type dnsPendingVal struct {
 	ts     time.Time
 	domain string
@@ -63,11 +71,11 @@ type dnsQueryLogHub struct {
 	count        int
 	nextID       uint64
 	pending      map[dnsPendingKey]dnsPendingVal
-	recentResp   map[dnsPendingKey]time.Time // dedup bridge/VLAN/multi-iface duplicate response packets
+	recentResp   map[dnsRespDedupKey]time.Time // dedup bridge/VLAN/multi-iface duplicate response packets
 	lastSweepAt  time.Time
 	enabled      atomic.Bool
 	cfgLoaded    bool
-	snifferState string // "running" | "failed" | "unsupported" | "init"
+	snifferState string // "running" | "paused" | "failed" | "unsupported" | "init"
 	snifferError string
 }
 
@@ -77,7 +85,7 @@ func newDNSQueryLogHub() *dnsQueryLogHub {
 	h := &dnsQueryLogHub{
 		ring:         make([]DNSQueryLogEntry, dnsQueryLogRingCap),
 		pending:      make(map[dnsPendingKey]dnsPendingVal, 256),
-		recentResp:   make(map[dnsPendingKey]time.Time, 256),
+		recentResp:   make(map[dnsRespDedupKey]time.Time, 256),
 		snifferState: "init",
 	}
 	h.enabled.Store(true)
@@ -108,10 +116,12 @@ func (h *dnsQueryLogHub) setEnabled(en bool) error {
 	h.enabled.Store(en)
 	if !en {
 		h.pending = make(map[dnsPendingKey]dnsPendingVal, 64)
-		h.recentResp = make(map[dnsPendingKey]time.Time, 64)
+		h.recentResp = make(map[dnsRespDedupKey]time.Time, 64)
 	}
 	path := dnsQueryLogCfgPath
 	h.mu.Unlock()
+
+	notifyDNSSnifferPowerState()
 
 	raw, err := json.MarshalIndent(dnsQueryLogConfig{Enabled: en}, "", "  ")
 	if err != nil {
@@ -121,6 +131,11 @@ func (h *dnsQueryLogHub) setEnabled(en bool) error {
 		return err
 	}
 	return atomicWriteFile(path, raw, 0600)
+}
+
+func isDNSQueryLogEnabled() bool {
+	globalDNSQueryLog.ensureConfigLoaded()
+	return globalDNSQueryLog.enabled.Load()
 }
 
 func (h *dnsQueryLogHub) setSnifferStatus(state, errMsg string) {
@@ -363,13 +378,15 @@ func parseDNSMessage(msg []byte) (parsedDNSPacket, bool) {
 	return out, true
 }
 
-func (h *dnsQueryLogHub) recordQuery(clientIP string, clientPort uint16, payload []byte, now time.Time) {
+// recordQuery records an incoming DNS query and returns true only when it is a new (non-duplicate)
+// query while capture is enabled, allowing callers to deduplicate bridge/VLAN client counters too.
+func (h *dnsQueryLogHub) recordQuery(clientIP string, clientPort uint16, payload []byte, now time.Time) bool {
 	if !h.enabled.Load() {
-		return
+		return false
 	}
 	pkt, ok := parseDNSMessage(payload)
 	if !ok || pkt.IsResp || pkt.Domain == "" {
-		return
+		return false
 	}
 	key := dnsPendingKey{clientIP: clientIP, clientPort: clientPort, txID: pkt.TxID}
 	val := dnsPendingVal{ts: now, domain: pkt.Domain, qtype: dnsTypeName(pkt.QType)}
@@ -392,15 +409,16 @@ func (h *dnsQueryLogHub) recordQuery(clientIP string, clientPort uint16, payload
 			h.pending = make(map[dnsPendingKey]dnsPendingVal, 256)
 		}
 		if len(h.recentResp) >= dnsRespDedupMapCap {
-			h.recentResp = make(map[dnsPendingKey]time.Time, 256)
+			h.recentResp = make(map[dnsRespDedupKey]time.Time, 256)
 		}
 		h.lastSweepAt = now
 	}
 	// Keep the earliest arrival timestamp when the same packet traverses bridge + physical NIC
-	if prev, exists := h.pending[key]; exists && now.Sub(prev.ts) < dnsRespDedupWindow {
-		return
+	if prev, exists := h.pending[key]; exists && prev.domain == val.domain && prev.qtype == val.qtype && now.Sub(prev.ts) < dnsRespDedupWindow {
+		return false
 	}
 	h.pending[key] = val
+	return true
 }
 
 func (h *dnsQueryLogHub) recordResponse(clientIP string, clientPort uint16, payload []byte, now time.Time) {
@@ -416,35 +434,44 @@ func (h *dnsQueryLogHub) recordResponse(clientIP string, clientPort uint16, payl
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	// Deduplicate identical response packets seen across bridge/VLAN/veth interfaces within 1.5s
-	if h.recentResp == nil {
-		h.recentResp = make(map[dnsPendingKey]time.Time, 256)
-	}
-	if prevTS, dup := h.recentResp[key]; dup && now.Sub(prevTS) < dnsRespDedupWindow {
-		return
-	}
-	h.recentResp[key] = now
-
 	elapsedMs := -1.0
 	domain := pkt.Domain
 	qtype := dnsTypeName(pkt.QType)
 	if pv, found := h.pending[key]; found {
-		delete(h.pending, key)
 		if domain == "" {
 			domain = pv.domain
 		}
 		if pkt.QType == 0 && pv.qtype != "" {
 			qtype = pv.qtype
 		}
-		us := now.Sub(pv.ts).Microseconds()
-		if us < 0 {
-			us = 0
+		if pv.domain == domain {
+			delete(h.pending, key)
+			us := now.Sub(pv.ts).Microseconds()
+			if us < 0 {
+				us = 0
+			}
+			elapsedMs = math.Round(float64(us)/10.0) / 100.0 // 0.01 ms precision
 		}
-		elapsedMs = math.Round(float64(us)/10.0) / 100.0 // 0.01 ms precision
 	}
 	if domain == "" {
 		return
 	}
+
+	// Deduplicate identical response packets seen across bridge/VLAN/veth interfaces within 1.5s
+	dedupKey := dnsRespDedupKey{
+		clientIP:   clientIP,
+		clientPort: clientPort,
+		txID:       pkt.TxID,
+		domain:     domain,
+		qtype:      qtype,
+	}
+	if h.recentResp == nil {
+		h.recentResp = make(map[dnsRespDedupKey]time.Time, 256)
+	}
+	if prevTS, dup := h.recentResp[dedupKey]; dup && now.Sub(prevTS) < dnsRespDedupWindow {
+		return
+	}
+	h.recentResp[dedupKey] = now
 
 	ansText := "-"
 	if len(pkt.Answers) > 0 {
@@ -543,13 +570,13 @@ func (h *dnsQueryLogHub) clear() {
 	h.head = 0
 	h.count = 0
 	h.pending = make(map[dnsPendingKey]dnsPendingVal, 256)
-	h.recentResp = make(map[dnsPendingKey]time.Time, 256)
+	h.recentResp = make(map[dnsRespDedupKey]time.Time, 256)
 	h.mu.Unlock()
 }
 
-func recordDNSQueryPacket(clientIP string, clientPort uint16, payload []byte) {
+func recordDNSQueryPacket(clientIP string, clientPort uint16, payload []byte) bool {
 	globalDNSQueryLog.ensureConfigLoaded()
-	globalDNSQueryLog.recordQuery(clientIP, clientPort, payload, time.Now())
+	return globalDNSQueryLog.recordQuery(clientIP, clientPort, payload, time.Now())
 }
 
 func recordDNSResponsePacket(clientIP string, clientPort uint16, payload []byte) {

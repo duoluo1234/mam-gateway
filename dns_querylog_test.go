@@ -116,8 +116,12 @@ func TestDNSQueryLogBridgeDedupAndToggle(t *testing.T) {
 	r := buildTestDNSResponseWithCNAMEAndA(0xabcd, "www.example.com", "cdn.example.com", [4]byte{1, 2, 3, 4})
 
 	// Simulate bridge + physical NIC delivering the same query & response twice within microseconds
-	hub.recordQuery("192.168.0.58", 40001, q, t0)
-	hub.recordQuery("192.168.0.58", 40001, q, t0.Add(20*time.Microsecond))
+	if !hub.recordQuery("192.168.0.58", 40001, q, t0) {
+		t.Fatal("first query should return true (count once)")
+	}
+	if hub.recordQuery("192.168.0.58", 40001, q, t0.Add(20*time.Microsecond)) {
+		t.Fatal("duplicate bridge/VLAN query should return false (must not double-count client)")
+	}
 	hub.recordResponse("192.168.0.58", 40001, r, t0.Add(80*time.Microsecond))
 	hub.recordResponse("192.168.0.58", 40001, r, t0.Add(110*time.Microsecond))
 
@@ -129,16 +133,30 @@ func TestDNSQueryLogBridgeDedupAndToggle(t *testing.T) {
 		t.Fatalf("expected elapsed based on earliest arrival (0.08ms), got %.2fms", entries[0].ElapsedMs)
 	}
 
+	// Same clientPort + txID but different domain must NOT be falsely deduped
+	qDiff := buildTestDNSQuery(0xabcd, "other.example.com", 1)
+	rDiff := buildTestDNSResponseWithCNAMEAndA(0xabcd, "other.example.com", "cdn2.example.com", [4]byte{9, 9, 9, 9})
+	if !hub.recordQuery("192.168.0.58", 40001, qDiff, t0.Add(200*time.Millisecond)) {
+		t.Fatal("different domain with same txID/port should be recorded")
+	}
+	hub.recordResponse("192.168.0.58", 40001, rDiff, t0.Add(201*time.Millisecond))
+	_, totalWithDiff, _, _ := hub.snapshot(10, "", "", "", "")
+	if totalWithDiff != 2 {
+		t.Fatalf("different domain should not be deduped, got total=%d", totalWithDiff)
+	}
+
 	// Disable capture and persist
 	if err := hub.setEnabled(false); err != nil {
 		t.Fatalf("setEnabled(false) failed: %v", err)
 	}
 	q2 := buildTestDNSQuery(0xbcde, "disabled.example.com", 1)
 	r2 := buildTestDNSResponseWithCNAMEAndA(0xbcde, "disabled.example.com", "cdn.example.com", [4]byte{5, 6, 7, 8})
-	hub.recordQuery("192.168.0.58", 40002, q2, t0.Add(time.Second))
+	if hub.recordQuery("192.168.0.58", 40002, q2, t0.Add(time.Second)) {
+		t.Fatal("disabled capture must return false on recordQuery")
+	}
 	hub.recordResponse("192.168.0.58", 40002, r2, t0.Add(time.Second+50*time.Microsecond))
 	_, totalAfter, _, _ := hub.snapshot(10, "", "", "", "")
-	if totalAfter != 1 {
+	if totalAfter != 2 {
 		t.Fatalf("disabled capture must not record new entries, got total=%d", totalAfter)
 	}
 
