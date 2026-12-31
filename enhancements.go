@@ -2562,6 +2562,7 @@ func restartCoreServices() error {
 	// 导入的 ECMP 配置要在面板进程内重建监听（127.0.0.1:5558x），
 	// 否则 JP-ECMP 等节点全 connection refused（导入实测）。
 	initECMPManager()
+	oldProxyPIDs := coreProcPIDs(proxyProcSubstr(proxySvc))
 	// Ensure mutual exclusion before restarting active proxy core
 	_ = exec.Command("systemctl", "stop", otherSvc).Run()
 	out, err := exec.Command("systemctl", "restart", "mosdns.service", proxySvc).CombinedOutput()
@@ -2582,8 +2583,8 @@ func restartCoreServices() error {
 			}
 		}
 		if allActive {
-			if !waitProxyServiceReady(proxySvc, 20*time.Second) {
-				return fmt.Errorf("代理内核 %s 重启后 Clash API 未就绪", proxySvc)
+			if !waitProxyRestarted(proxySvc, oldProxyPIDs, 20*time.Second) {
+				return fmt.Errorf("代理内核 %s 重启后 Clash API 未就绪（新进程未接管）", proxySvc)
 			}
 			// API 通一次不算真起来：稳定窗口内 PID 不变 + API 持续通，
 			// crash-loop 必须报错（导入/还原据此回滚，不假装成功）。

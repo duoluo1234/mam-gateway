@@ -182,6 +182,32 @@ func proxyProcSubstr(svcName string) string {
 	return "mihomo -d"
 }
 
+// waitProxyRestarted 等新进程真正接管：旧 PID 还在时 API 通不算重启成功
+// （否则稳定探活会把正常换 PID 误判 crash-loop，导入实测）。
+func waitProxyRestarted(svcName string, oldPIDs []int, timeout time.Duration) bool {
+	old := map[int]bool{}
+	for _, p := range oldPIDs {
+		old[p] = true
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		pids := coreProcPIDs(proxyProcSubstr(svcName))
+		fresh := len(pids) > 0
+		for _, p := range pids {
+			if old[p] {
+				fresh = false
+			}
+		}
+		if fresh {
+			if _, code, err := mihomoReq("GET", "/version", nil); err == nil && code == 200 {
+				return true
+			}
+		}
+		time.Sleep(350 * time.Millisecond)
+	}
+	return false
+}
+
 // verifyProxyStable 稳定窗口探活：窗口内多次采样，API 必须持续 200、
 // 进程 PID 集合必须不变。crash-loop 会在窗口内换 PID 或 API 掉线。
 func verifyProxyStable(svcName string, window time.Duration) error {
