@@ -154,15 +154,77 @@ verify_release_tarball() {
     echo "❌ 下载 SHA256SUMS.txt.sig 签名失败，已中止安装（拒绝跳过签名校验）" >&2
     exit 1
   fi
-  if ! command -v openssl >/dev/null 2>&1; then
+  local sig_ok=0
+  if command -v openssl >/dev/null 2>&1; then
+    {
+      printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'
+      printf '%s' "$MAM_RELEASE_PUBKEY_B64" | openssl base64 -d -A
+    } | openssl base64 | awk 'BEGIN{print "-----BEGIN PUBLIC KEY-----"}{print}END{print "-----END PUBLIC KEY-----"}' > "${tmp_dir}/release-pub.pem"
+    local ossl_err
+    if ossl_err="$(openssl pkeyutl -verify -pubin -inkey "${tmp_dir}/release-pub.pem" -rawin -in "${tmp_dir}/SHA256SUMS.txt" -sigfile "${tmp_dir}/SHA256SUMS.txt.sig" 2>&1)"; then
+      sig_ok=1
+    elif echo "$ossl_err" | grep -qiE 'unknown option|rawin|not supported'; then
+      # OpenSSL 1.1.1（如 OpenWrt 21.02 / Ubuntu 20.04）不支持 pkeyutl -rawin，回退至纯 Python3 标准库 RFC 8032 Ed25519 严格验签
+      if command -v python3 >/dev/null 2>&1; then
+        if python3 - "${tmp_dir}/SHA256SUMS.txt" "${tmp_dir}/SHA256SUMS.txt.sig" "$MAM_RELEASE_PUBKEY_B64" << 'PYEOF'
+import sys, base64, hashlib
+p = (1 << 255) - 19
+d = (-121665 * pow(121666, p - 2, p)) % p
+I = pow(2, (p - 1) // 4, p)
+def xrec(y):
+    xx = (y * y - 1) * pow(d * y * y + 1, p - 2, p) % p
+    x = pow(xx, (p + 3) // 8, p)
+    if (x * x - xx) % p != 0: x = (x * I) % p
+    if (x * x - xx) % p != 0: raise ValueError("bad pt")
+    return p - x if (x & 1) else x
+By = (4 * pow(5, p - 2, p)) % p
+B = (xrec(By), By, 1, (xrec(By) * By) % p)
+def add(P, Q):
+    X1, Y1, Z1, T1 = P; X2, Y2, Z2, T2 = Q
+    A, B_ = ((Y1 - X1) * (Y2 - X2)) % p, ((Y1 + X1) * (Y2 + X2)) % p
+    C, D = (2 * d * T1 * T2) % p, (2 * Z1 * Z2) % p
+    E, F, G, H = (B_ - A) % p, (D - C) % p, (D + C) % p, (B_ + A) % p
+    return ((E * F) % p, (G * H) % p, (F * G) % p, (E * H) % p)
+def mul(P, e):
+    R, Q = (0, 1, 1, 0), P
+    while e > 0:
+        if e & 1: R = add(R, Q)
+        Q = add(Q, Q); e >>= 1
+    return R
+def dec(b):
+    y = int.from_bytes(b, "little"); s = (y >> 255) & 1; y &= (1 << 255) - 1
+    if y >= p: raise ValueError("y>=p")
+    x = xrec(y)
+    if (x & 1) != s: x = p - x
+    return (x, y, 1, (x * y) % p)
+def enc(P):
+    zi = pow(P[2], p - 2, p)
+    return (((P[1] * zi) % p) | ((((P[0] * zi) % p) & 1) << 255)).to_bytes(32, "little")
+msg, sig, pub = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read(), base64.b64decode(sys.argv[3])
+L = (1 << 252) + 27742317777372353535851937790883648493
+assert len(sig) == 64 and len(pub) == 32
+Rb, S = sig[:32], int.from_bytes(sig[32:], "little")
+assert S < L
+A, R = dec(pub), dec(Rb)
+k = int.from_bytes(hashlib.sha512(Rb + pub + msg).digest(), "little") % L
+assert enc(mul(B, S)) == enc(add(R, mul(A, k)))
+PYEOF
+        then
+          sig_ok=1
+        fi
+      else
+        echo "❌ 当前系统 OpenSSL 版本过旧（不支持 pkeyutl -rawin）且缺少 python3，无法验证 Ed25519 签名" >&2
+        exit 1
+      fi
+    fi
+  elif command -v python3 >/dev/null 2>&1; then
+    echo "❌ 缺少 openssl，无法验证官方 Ed25519 发布签名，已中止安装" >&2
+    exit 1
+  else
     echo "❌ 缺少 openssl，无法验证官方 Ed25519 发布签名，已中止安装" >&2
     exit 1
   fi
-  {
-    printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'
-    printf '%s' "$MAM_RELEASE_PUBKEY_B64" | openssl base64 -d -A
-  } | openssl base64 | awk 'BEGIN{print "-----BEGIN PUBLIC KEY-----"}{print}END{print "-----END PUBLIC KEY-----"}' > "${tmp_dir}/release-pub.pem"
-  if ! openssl pkeyutl -verify -pubin -inkey "${tmp_dir}/release-pub.pem" -rawin -in "${tmp_dir}/SHA256SUMS.txt" -sigfile "${tmp_dir}/SHA256SUMS.txt.sig" >/dev/null 2>&1; then
+  if [[ "$sig_ok" != "1" ]]; then
     echo "❌ SHA256SUMS.txt.sig 官方 Ed25519 签名校验失败，文件可能被镜像篡改，已中止安装" >&2
     exit 1
   fi
