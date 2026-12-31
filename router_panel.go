@@ -865,6 +865,17 @@ func handleRouterLANSave(w http.ResponseWriter, r *http.Request) {
 		d.set("start", strconv.Itoa(req.Start))
 		d.set("limit", strconv.Itoa(req.Limit))
 		d.set("leasetime", req.LeaseTime)
+		// DHCP 下发的网关/DNS 必须跟随 LAN 地址：种子 dhcp_option 写死
+		// 192.168.1.1，改 LAN 后客户端拿到旧 DNS（真机实测）。
+		opts := []string{}
+		for _, o := range d.Options["dhcp_option"] {
+			if strings.HasPrefix(o, "3,") || strings.HasPrefix(o, "6,") {
+				continue
+			}
+			opts = append(opts, o)
+		}
+		opts = append(opts, "3,"+req.IPAddr, "6,"+req.IPAddr)
+		d.Options["dhcp_option"] = opts
 		return nil
 	}, [][]string{{"ubus", "call", "network", "reload"}, {"/etc/init.d/dnsmasq", "restart"}, {"/etc/init.d/firewall", "reload"}})
 	if err != nil {
