@@ -1377,6 +1377,14 @@ func shouldSkipBackupFile(fullPath, name string) bool {
 }
 
 func shouldSkipBackupFileMode(fullPath, name string, includeSecrets bool) bool {
+	return shouldSkipBackupFileMode2(fullPath, name, includeSecrets, false)
+}
+
+// includeAuthSecrets is only for the password-encrypted export: panel
+// auth / MCP state may travel inside an encrypted archive, never in a
+// plaintext one. The one-time bootstrap token never travels at all
+// (restoring it would re-arm bootstrap).
+func shouldSkipBackupFileMode2(fullPath, name string, includeSecrets, includeAuthSecrets bool) bool {
 	if strings.Contains(name, ".bak-") || strings.HasSuffix(name, ".bak") || strings.HasSuffix(name, ".tmp") {
 		return true
 	}
@@ -1384,8 +1392,10 @@ func shouldSkipBackupFileMode(fullPath, name string, includeSecrets bool) bool {
 	// bearer token in any archive, local or exported: restoring a profile
 	// must not revive or transplant them.
 	rel := backupTarRel(fullPath)
-	if rel == "etc/mam/auth.json" || rel == "etc/mam/.bootstrap-token" || name == ".bootstrap-token" ||
-		rel == "etc/mihomo/mcp-state.json" {
+	if rel == "etc/mam/.bootstrap-token" || name == ".bootstrap-token" {
+		return true
+	}
+	if !includeAuthSecrets && (rel == "etc/mam/auth.json" || rel == "etc/mihomo/mcp-state.json") {
 		return true
 	}
 	if !includeSecrets && isSecretBackupRel(rel) {
@@ -1444,6 +1454,11 @@ func redactRulesStateURLs(data []byte) []byte {
 }
 
 func writeBackupArchiveFromSources(dst io.Writer, sources []string, includeSecrets bool) (backupArchiveResult, error) {
+	return writeBackupArchiveFromSources2(dst, sources, includeSecrets, false)
+}
+
+// includeAuthSecrets=true: full-fidelity archive for password encryption.
+func writeBackupArchiveFromSources2(dst io.Writer, sources []string, includeSecrets, includeAuthSecrets bool) (backupArchiveResult, error) {
 	var res backupArchiveResult
 	gz := gzip.NewWriter(dst)
 	tw := tar.NewWriter(gz)
@@ -1455,7 +1470,7 @@ func writeBackupArchiveFromSources(dst io.Writer, sources []string, includeSecre
 		if seen[rel] {
 			return nil
 		}
-		if shouldSkipBackupFileMode(fullPath, fi.Name(), includeSecrets) {
+		if shouldSkipBackupFileMode2(fullPath, fi.Name(), includeSecrets, includeAuthSecrets) {
 			if !includeSecrets && isSecretBackupRel(rel) && !excludedSeen[rel] {
 				excludedSeen[rel] = true
 				res.Excluded = append(res.Excluded, rel)
@@ -1521,7 +1536,9 @@ func writeBackupArchiveFromSources(dst io.Writer, sources []string, includeSecre
 
 	warning := "This export excludes secret-bearing files (see excluded_files); " +
 		"credentials, subscription URLs, private keys and tokens must be re-entered after restore."
-	if includeSecrets {
+	if includeAuthSecrets {
+		warning = "ENCRYPTED FULL BACKUP: contains credentials incl. panel auth; protected by the export password, keep the password separate."
+	} else if includeSecrets {
 		warning = "LOCAL SNAPSHOT: contains plaintext credentials; keep on this host only, never share."
 	}
 	manifest, _ := json.MarshalIndent(map[string]any{
@@ -1730,7 +1747,35 @@ func isValidSnapshotName(name string) bool {
 // （auth/bootstrap/mcp/证书私钥）或未知路径。路径放行后还要过内容校验
 // （validateSnapshotFileContent），白名单本身不构成信任。
 func isAllowedSnapshotRestorePath(clean string) bool {
+	return isAllowedSnapshotRestorePathMode(clean, false)
+}
+
+// allowSecretRestore is set only when the archive arrived password-
+// encrypted and decrypted successfully: only then may credential files
+// (panel auth, MCP state, certificate private keys, etc/mam secret
+// json/env) be restored. Plaintext imports keep rejecting them.
+func isAllowedSnapshotRestorePathMode(clean string, allowSecretRestore bool) bool {
 	clean = filepath.ToSlash(clean)
+	if allowSecretRestore {
+		if clean == "etc/mam/auth.json" || clean == "etc/mihomo/mcp-state.json" {
+			return true
+		}
+		for _, dir := range []string{"etc/mam/certs/", "etc/mihomo/certs/"} {
+			if strings.HasPrefix(clean, dir) && !strings.Contains(strings.TrimPrefix(clean, dir), "/") {
+				switch strings.ToLower(filepath.Ext(clean)) {
+				case ".crt", ".cer", ".key", ".pem", ".p12", ".pfx":
+					return true
+				}
+				return false
+			}
+		}
+		if strings.HasPrefix(clean, "etc/mam/") && !strings.Contains(strings.TrimPrefix(clean, "etc/mam/"), "/") {
+			ext := strings.ToLower(filepath.Ext(clean))
+			if ext == ".json" || ext == ".env" {
+				return true
+			}
+		}
+	}
 	if clean == "mam-backup-manifest.json" {
 		return true
 	}
@@ -2310,6 +2355,10 @@ func checkNoSymlinkParents(root, dst string) error {
 }
 
 func extractConfigSnapshotDetailed(r io.Reader, root string) (snapshotExtractResult, error) {
+	return extractConfigSnapshotDetailedMode(r, root, false)
+}
+
+func extractConfigSnapshotDetailedMode(r io.Reader, root string, allowSecretRestore bool) (snapshotExtractResult, error) {
 	const (
 		maxFiles      = 512
 		maxSingleSize = 16 << 20 // 16 MiB per file
@@ -2338,7 +2387,7 @@ func extractConfigSnapshotDetailed(r io.Reader, root string) (snapshotExtractRes
 			continue
 		}
 		clean := filepath.ToSlash(filepath.Clean(hdr.Name))
-		if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) || !isAllowedSnapshotRestorePath(clean) {
+		if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) || !isAllowedSnapshotRestorePathMode(clean, allowSecretRestore) {
 			res.addSkipped(clean)
 			continue
 		}
@@ -2573,18 +2622,53 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			"warning": "本机快照含明文凭据（仅存本机 0600 供回滚）；下载/导出时会自动排除含密文件"})
 
 	case sub == "/export":
-		// Secure export: secret-bearing files are excluded by default;
-		// the manifest inside the archive lists exactly what was withheld.
+		// Default (GET, or POST without include_secrets): secret-bearing
+		// files are excluded; the manifest lists exactly what was withheld.
+		// POST {include_secrets:true, password:"..."}: full archive incl.
+		// CF token / domains / subscriptions / inbound+WG credentials /
+		// certificate private keys / panel auth, password-encrypted
+		// (PBKDF2-SHA256 + AES-256-GCM). No password, no secrets.
+		var req struct {
+			IncludeSecrets bool   `json:"include_secrets"`
+			Password       string `json:"password"`
+		}
+		if r.Method == http.MethodPost {
+			_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req)
+		} else if r.Method != http.MethodGet {
+			writeJSON(w, 405, map[string]any{"ok": false, "error": "GET/POST only"})
+			return
+		}
+		if req.IncludeSecrets {
+			if err := validateBackupPassword(req.Password); err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		}
 		var buf bytes.Buffer
-		res, err := writeBackupArchiveFromSources(&buf, fullBackupSources(), false)
+		res, err := writeBackupArchiveFromSources2(&buf, fullBackupSources(), req.IncludeSecrets, req.IncludeSecrets)
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": "导出失败: " + err.Error()})
 			return
 		}
-		fname := fmt.Sprintf("mam-full-backup-%s.tar.gz", time.Now().Format("20060102-150405"))
+		stamp := time.Now().Format("20060102-150405")
+		w.Header().Set("Cache-Control", "no-store")
+		if req.IncludeSecrets {
+			enc, err := encryptBackupArchive(buf.Bytes(), req.Password)
+			if err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			fname := fmt.Sprintf("mam-full-backup-%s.tar.gz.enc", stamp)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
+			w.Header().Set("X-Mam-Backup-Warning", "encrypted-full-backup; contains credentials; password required to restore")
+			w.Header().Set("X-Mam-Backup-Encrypted", "1")
+			_, _ = w.Write(enc)
+			return
+		}
+		fname := fmt.Sprintf("mam-full-backup-%s.tar.gz", stamp)
 		w.Header().Set("Content-Type", "application/gzip")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
-		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Mam-Backup-Warning", "secrets-excluded; see mam-backup-manifest.json excluded_files; re-enter credentials after restore")
 		w.Header().Set("X-Mam-Backup-Excluded-Count", strconv.Itoa(len(res.Excluded)))
 		_, _ = w.Write(buf.Bytes())
@@ -2601,7 +2685,7 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 		}
 		file, _, err := r.FormFile("file")
 		if err != nil {
-			writeJSON(w, 400, map[string]any{"ok": false, "error": "请选择 .tar.gz 配置备份包"})
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "请选择 .tar.gz 或加密 .tar.gz.enc 配置备份包"})
 			return
 		}
 		defer file.Close()
@@ -2609,6 +2693,18 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 		if err != nil || len(rawBytes) < 32 {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "读取备份包失败或文件无效"})
 			return
+		}
+		// Encrypted full backup: decrypt first; wrong password / tamper
+		// fails here, before any snapshot or file write.
+		allowSecretRestore := false
+		if isEncryptedBackup(rawBytes) {
+			plain, derr := decryptBackupArchive(rawBytes, r.FormValue("password"))
+			if derr != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": derr.Error(), "encrypted": true})
+				return
+			}
+			rawBytes = plain
+			allowSecretRestore = true
 		}
 		gzTest, err := gzip.NewReader(bytes.NewReader(rawBytes))
 		if err != nil {
@@ -2627,7 +2723,7 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		exRes, err := extractConfigSnapshotDetailed(gz, "/")
+		exRes, err := extractConfigSnapshotDetailedMode(gz, "/", allowSecretRestore)
 		_ = gz.Close()
 		restored := exRes.Restored
 		cleanupCreated := func() {

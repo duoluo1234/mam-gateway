@@ -36,3 +36,9 @@ ecmp-state.json
 manual-nodes.json
 providers/
 
+
+# Downloaded at release build time (pinned by cores.lock); untracked
+# presence must not mark the tree dirty (vcs.modified / +dirty).
+rules/geoip.metadb
+release-assets/
+extract/

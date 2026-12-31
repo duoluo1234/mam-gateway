@@ -6929,12 +6929,20 @@
         '<div class="wis-card-hd" style="flex-wrap:wrap;gap:8px">' +
           '<div class="wis-card-t">📦 全量配置导出、定时快照与迁移恢复</div>' +
           '<div class="wis-row" style="gap:8px;flex-wrap:wrap">' +
-            '<a class="wis-btn sm pri" href="/api/mam/snapshots/export" id="snap-export">⬇️ 一键导出全部配置</a>' +
-            '<label class="wis-btn sm" style="cursor:pointer;margin:0">📤 上传备份包恢复<input type="file" id="snap-import-file" accept=".tar.gz,.tgz" style="display:none"></label>' +
+            '<button type="button" class="wis-btn sm pri" id="snap-export">⬇️ 一键导出全部配置</button>' +
+            '<label class="wis-btn sm" style="cursor:pointer;margin:0">📤 上传备份包恢复<input type="file" id="snap-import-file" accept=".tar.gz,.tgz,.enc" style="display:none"></label>' +
             '<button type="button" class="wis-btn sm" id="snap-new">+ 新建本机快照</button>' +
           '</div>' +
         '</div>' +
-        '<div class="wis-muted" style="margin-bottom:12px;font-size:12px">导出/下载自动排除含密文件（订阅、节点/入站/WireGuard 密钥、CF/路由/外网凭据、证书私钥、MCP 令牌，清单见包内 mam-backup-manifest.json），恢复后需重新填入凭据；本机快照含明文凭据仅存本机供回滚。还原或导入前自动留底保护快照，跳过的文件会在结果中列明。</div>' +
+        '<div class="wis-muted" style="margin-bottom:12px;font-size:12px">默认导出自动排除含密文件（订阅、节点/入站/WireGuard 密钥、CF/路由/外网凭据、证书私钥、面板认证，清单见包内 mam-backup-manifest.json），恢复后需重新填入凭据；勾选下方「包含私密配置」则全量打包并用你设置的密码加密（.tar.gz.enc），导入时输密码解密。本机快照含明文凭据仅存本机供回滚，下载快照仍为脱敏版。还原或导入前自动留底保护快照。</div>' +
+        '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:12px;border-radius:10px;background:rgba(120,53,15,.28);border:1px solid rgba(245,158,11,.45);margin-bottom:14px">' +
+          '<label style="display:inline-flex;align-items:center;gap:7px;font-size:13.5px;font-weight:800;cursor:pointer"><input type="checkbox" id="snap-inc-secrets" style="width:17px;height:17px"> 🔐 包含私密配置（CF token、域名、订阅、入站/WG 凭据、证书私钥、面板认证）</label>' +
+          '<span id="snap-pw-wrap" style="display:none;align-items:center;gap:8px;flex-wrap:wrap">' +
+            '<input type="password" id="snap-pw" class="wis-inp" placeholder="设置备份密码（至少 8 位）" autocomplete="new-password" style="height:34px;min-width:210px">' +
+            '<input type="password" id="snap-pw2" class="wis-inp" placeholder="再输一次确认" autocomplete="new-password" style="height:34px;min-width:170px">' +
+            '<span style="font-size:12px;color:#fbbf24;font-weight:700">⚠️ 密码忘了备份就打不开，请单独保管</span>' +
+          '</span>' +
+        '</div>' +
         '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,.42);border:1px solid rgba(148,163,184,.18);margin-bottom:14px">' +
           '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
             '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;cursor:pointer"><input type="checkbox" id="snap-auto-en" checked> ⏰ 定时自动备份</label>' +
@@ -7054,6 +7062,43 @@
       return '；跳过 ' + n + ' 个文件' + (names ? '：' + names + (n > 5 ? ' 等' : '') : '');
     }
 
+    var incSec = document.getElementById('snap-inc-secrets');
+    if (incSec) incSec.onchange = function () {
+      var w = document.getElementById('snap-pw-wrap');
+      if (w) w.style.display = incSec.checked ? 'inline-flex' : 'none';
+    };
+    document.getElementById('snap-export').onclick = async function () {
+      var include = !!(incSec && incSec.checked);
+      var pw = '', pw2 = '';
+      if (include) {
+        pw = document.getElementById('snap-pw').value || '';
+        pw2 = document.getElementById('snap-pw2').value || '';
+        if (pw.length < 8) { toast('含私密配置必须设置至少 8 位备份密码', true); return; }
+        if (pw !== pw2) { toast('两次输入的备份密码不一致', true); return; }
+        if (!confirm('导出将包含全部私密配置并加密打包。\n密码忘了将无法恢复，确认导出？')) return;
+      }
+      try {
+        var resp = await fetch('/api/mam/snapshots/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ include_secrets: include, password: pw })
+        });
+        if (!resp.ok) {
+          var j = await resp.json().catch(function () { return {}; });
+          throw new Error(j.error || ('导出失败 HTTP ' + resp.status));
+        }
+        var blob = await resp.blob();
+        var cd = resp.headers.get('Content-Disposition') || '';
+        var m = cd.match(/filename="?([^";]+)"?/);
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = m ? m[1] : (include ? 'mam-full-backup.tar.gz.enc' : 'mam-full-backup.tar.gz');
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+        toast(include ? '🔐 加密全量备份已导出，请单独保管密码' : '脱敏备份已导出（不含私密配置）');
+      } catch (e) { toast('导出失败：' + e.message, true); }
+    };
+
     var impEl = document.getElementById('snap-import-file');
     if (impEl) {
       impEl.onchange = async function () {
@@ -7066,6 +7111,13 @@
         try {
           var fd = new FormData();
           fd.append('file', f);
+          var head = new Uint8Array(await f.slice(0, 9).arrayBuffer());
+          var magic = String.fromCharCode.apply(null, Array.from(head));
+          if (magic.indexOf('MAMBKENC1') === 0 || /\.enc$/i.test(f.name)) {
+            var ipw = prompt('这是加密备份包（含私密配置），请输入导出时设置的备份密码：');
+            if (!ipw) { toast('已取消导入：未输入备份密码', true); impEl.value = ''; return; }
+            fd.append('password', ipw);
+          }
           var resp = await fetch('/api/mam/snapshots/import', { method: 'POST', body: fd });
           var j = await resp.json();
           if (!resp.ok || !j.ok) throw new Error((j.error || '导入失败') + skippedSuffix(j));
