@@ -1295,6 +1295,8 @@ func fullBackupSources() []string {
 		"/etc/mihomo/client-policies.json",
 		"/etc/mihomo/manual-nodes.json",
 		"/etc/mihomo/rules",
+		"/etc/mihomo/providers",
+		"/etc/mihomo/ruleset",
 		"/etc/mihomo/certs",
 		"/etc/mam",
 		"/etc/mosdns",
@@ -1773,6 +1775,18 @@ func isAllowedSnapshotRestorePathMode(clean string, allowSecretRestore bool) boo
 			ext := strings.ToLower(filepath.Ext(clean))
 			if ext == ".json" || ext == ".env" {
 				return true
+			}
+		}
+		// 加密全量包恢复订阅/规则缓存：隔离网/内网订阅源不可达时，
+		// 没有缓存节点与规则集整机不可用（mm 路由导入实测）。
+		// providers 含节点凭据，只允许加密包恢复；明文包仍拒绝。
+		for _, dir := range []string{"etc/mihomo/providers/", "etc/mihomo/ruleset/"} {
+			if strings.HasPrefix(clean, dir) && !strings.Contains(strings.TrimPrefix(clean, dir), "/") {
+				switch strings.ToLower(filepath.Ext(clean)) {
+				case ".yaml", ".yml", ".mrs", ".list", ".txt":
+					return true
+				}
+				return false
 			}
 		}
 	}
@@ -2545,6 +2559,9 @@ func restartCoreServices() error {
 		}
 	}
 	_ = ensureRouterFirewallTUN()
+	// 导入的 ECMP 配置要在面板进程内重建监听（127.0.0.1:5558x），
+	// 否则 JP-ECMP 等节点全 connection refused（导入实测）。
+	initECMPManager()
 	// Ensure mutual exclusion before restarting active proxy core
 	_ = exec.Command("systemctl", "stop", otherSvc).Run()
 	out, err := exec.Command("systemctl", "restart", "mosdns.service", proxySvc).CombinedOutput()
