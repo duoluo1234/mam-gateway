@@ -1563,6 +1563,7 @@ func main() {
 	mux.HandleFunc("/api/mam/dns/upstreams-health", handleDNSUpstreamsHealth)
 	mux.HandleFunc("/api/mam/dns/debug-capture", handleMosDNSDebugCapture)
 	mux.HandleFunc("/api/mam/dns/learn/sync", handleMosDNSLearnSync)
+	mux.HandleFunc("/api/mam/dns/querylog", handleDNSQueryLogAPI)
 	mux.HandleFunc("/api/mam/proxy/quic-block", handleProxyQUICBlock)
 	mux.HandleFunc("/api/mam/mosdns/status", handleMosDNSKernelStatus)
 	mux.HandleFunc("/api/mam/mosdns/upgrade", handleMosDNSKernelUpgrade)

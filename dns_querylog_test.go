@@ -1,0 +1,107 @@
+package main
+
+import (
+	"encoding/binary"
+	"testing"
+	"time"
+)
+
+func buildTestDNSQuery(txID uint16, qname string, qtype uint16) []byte {
+	buf := make([]byte, 12)
+	binary.BigEndian.PutUint16(buf[0:2], txID)
+	binary.BigEndian.PutUint16(buf[2:4], 0x0100) // standard query, RD=1
+	binary.BigEndian.PutUint16(buf[4:6], 1)      // QDCOUNT=1
+	buf = appendDNSNameWire(buf, qname)
+	buf = binary.BigEndian.AppendUint16(buf, qtype)
+	buf = binary.BigEndian.AppendUint16(buf, 1) // IN
+	return buf
+}
+
+func appendDNSNameWire(dst []byte, name string) []byte {
+	cur := 0
+	for cur < len(name) {
+		end := cur
+		for end < len(name) && name[end] != '.' {
+			end++
+		}
+		if end > cur {
+			dst = append(dst, byte(end-cur))
+			dst = append(dst, name[cur:end]...)
+		}
+		cur = end + 1
+	}
+	return append(dst, 0)
+}
+
+func buildTestDNSResponseWithCNAMEAndA(txID uint16, qname, cname string, ip [4]byte) []byte {
+	buf := make([]byte, 12)
+	binary.BigEndian.PutUint16(buf[0:2], txID)
+	binary.BigEndian.PutUint16(buf[2:4], 0x8180) // QR=1, RD=1, RA=1, NOERROR
+	binary.BigEndian.PutUint16(buf[4:6], 1)      // QDCOUNT=1
+	binary.BigEndian.PutUint16(buf[6:8], 2)      // ANCOUNT=2
+	buf = appendDNSNameWire(buf, qname)
+	buf = binary.BigEndian.AppendUint16(buf, 1) // QTYPE=A
+	buf = binary.BigEndian.AppendUint16(buf, 1) // QCLASS=IN
+
+	// Answer 1: pointer to qname (offset 12) -> CNAME
+	cnameWire := appendDNSNameWire(nil, cname)
+	buf = append(buf, 0xc0, 0x0c)
+	buf = binary.BigEndian.AppendUint16(buf, 5) // CNAME
+	buf = binary.BigEndian.AppendUint16(buf, 1) // IN
+	buf = binary.BigEndian.AppendUint32(buf, 60)
+	buf = binary.BigEndian.AppendUint16(buf, uint16(len(cnameWire)))
+	cnameStart := len(buf)
+	buf = append(buf, cnameWire...)
+
+	// Answer 2: pointer to cname -> A
+	buf = append(buf, 0xc0|byte(cnameStart>>8), byte(cnameStart&0xff))
+	buf = binary.BigEndian.AppendUint16(buf, 1) // A
+	buf = binary.BigEndian.AppendUint16(buf, 1) // IN
+	buf = binary.BigEndian.AppendUint32(buf, 60)
+	buf = binary.BigEndian.AppendUint16(buf, 4)
+	buf = append(buf, ip[:]...)
+	return buf
+}
+
+func TestDNSQueryLogPairAndFormat(t *testing.T) {
+	hub := &dnsQueryLogHub{
+		ring:    make([]DNSQueryLogEntry, 16),
+		pending: make(map[dnsPendingKey]dnsPendingVal),
+	}
+	t0 := time.Date(2027, 1, 1, 3, 0, 0, 0, time.UTC)
+	q := buildTestDNSQuery(0x1234, "time.apple.com", 1)
+	r := buildTestDNSResponseWithCNAMEAndA(0x1234, "time.apple.com", "time.g.aaplimg.com", [4]byte{17, 253, 114, 35})
+
+	hub.recordQuery("192.168.0.58", 54321, q, t0)
+	hub.recordResponse("192.168.0.58", 54321, r, t0.Add(60*time.Microsecond))
+
+	entries, total, avgMs, subMs := hub.snapshot(10, "", "", "")
+	if total != 1 || len(entries) != 1 {
+		t.Fatalf("expected 1 entry, got total=%d len=%d", total, len(entries))
+	}
+	e := entries[0]
+	if e.Domain != "time.apple.com" || e.QType != "A" || e.RCode != "NOERROR" {
+		t.Fatalf("unexpected header fields: %+v", e)
+	}
+	wantAns := "time.g.aaplimg.com. (CNAME), 17.253.114.35 (A)"
+	if e.AnswerText != wantAns {
+		t.Fatalf("AnswerText = %q, want %q", e.AnswerText, wantAns)
+	}
+	if e.ElapsedMs != 0.06 || avgMs != 0.06 || subMs != 1 {
+		t.Fatalf("unexpected latency: elapsed=%.2f avg=%.2f subMs=%d", e.ElapsedMs, avgMs, subMs)
+	}
+	if e.IsFakeIP {
+		t.Fatal("17.253.114.35 must not be marked FakeIP")
+	}
+
+	// Fake-IP detection test
+	q2 := buildTestDNSQuery(0x5678, "www.google.com", 1)
+	r2 := buildTestDNSResponseWithCNAMEAndA(0x5678, "www.google.com", "google.com", [4]byte{198, 18, 0, 42})
+	hub.recordQuery("192.168.0.58", 54322, q2, t0.Add(time.Second))
+	hub.recordResponse("192.168.0.58", 54322, r2, t0.Add(time.Second+40*time.Microsecond))
+
+	fakeOnly, _, _, _ := hub.snapshot(10, "", "", "fakeip")
+	if len(fakeOnly) != 1 || !fakeOnly[0].IsFakeIP || fakeOnly[0].Domain != "www.google.com" {
+		t.Fatalf("expected 1 fakeip entry, got %+v", fakeOnly)
+	}
+}

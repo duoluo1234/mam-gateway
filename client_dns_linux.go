@@ -30,22 +30,24 @@ func htons16(v uint16) uint16 {
 
 func attachIPv4Port53BPF(fd int) error {
 	// Classic cBPF for L3 IPv4 packet (AF_PACKET + SOCK_DGRAM):
-	// Pass only: (UDP && dst port 53) || (TCP && dst port 53 && SYN), truncate to 64 bytes.
+	// Pass: (UDP && (dport == 53 || sport == 53)) || (TCP && dport == 53 && SYN), snaplen 1500.
 	prog := []sockFilter{
 		{0x30, 0, 0, 9},    // 0: ldb [9] (ip.proto)
-		{0x15, 0, 4, 17},   // 1: jeq #17 (UDP) -> 2, else -> 6
+		{0x15, 0, 6, 17},   // 1: jeq #17 (UDP) -> 2, else -> 8
 		{0xb1, 0, 0, 0},    // 2: ldx 4*([0]&0xf) (IHL)
 		{0x48, 0, 0, 2},    // 3: ldh [x + 2] (udp.dport)
-		{0x15, 7, 8, 53},   // 4: jeq #53 -> 12 (accept), else -> 13 (drop)
-		{0x06, 0, 0, 0},    // 5: unused pad
-		{0x15, 0, 6, 6},    // 6: jeq #6 (TCP) -> 7, else -> 13 (drop)
-		{0xb1, 0, 0, 0},    // 7: ldx 4*([0]&0xf)
-		{0x48, 0, 0, 2},    // 8: ldh [x + 2] (tcp.dport)
-		{0x15, 0, 3, 53},   // 9: jeq #53 -> 10, else -> 13 (drop)
-		{0x50, 0, 0, 13},   // 10: ldb [x + 13] (tcp.flags)
-		{0x45, 0, 1, 0x02}, // 11: jset #0x02 (SYN) -> 12 (accept), else -> 13 (drop)
-		{0x06, 0, 0, 64},   // 12: ret #64
-		{0x06, 0, 0, 0},    // 13: ret #0
+		{0x15, 9, 0, 53},   // 4: jeq #53 -> 14 (accept), else -> 5
+		{0x48, 0, 0, 0},    // 5: ldh [x + 0] (udp.sport)
+		{0x15, 7, 8, 53},   // 6: jeq #53 -> 14 (accept), else -> 15 (drop)
+		{0x06, 0, 0, 0},    // 7: unused pad
+		{0x15, 0, 6, 6},    // 8: jeq #6 (TCP) -> 9, else -> 15 (drop)
+		{0xb1, 0, 0, 0},    // 9: ldx 4*([0]&0xf)
+		{0x48, 0, 0, 2},    // 10: ldh [x + 2] (tcp.dport)
+		{0x15, 0, 3, 53},   // 11: jeq #53 -> 12, else -> 15 (drop)
+		{0x50, 0, 0, 13},   // 12: ldb [x + 13] (tcp.flags)
+		{0x45, 0, 1, 0x02}, // 13: jset #0x02 (SYN) -> 14 (accept), else -> 15 (drop)
+		{0x06, 0, 0, 1500}, // 14: ret #1500
+		{0x06, 0, 0, 0},    // 15: ret #0
 	}
 	fp := sockFprog{
 		Len:    uint16(len(prog)),
@@ -69,19 +71,21 @@ func attachIPv4Port53BPF(fd int) error {
 
 func attachIPv6Port53BPF(fd int) error {
 	// Classic cBPF for L3 IPv6 packet (fixed 40-byte header):
-	// Pass only: (UDP && dst port 53) || (TCP && dst port 53 && SYN), truncate to 80 bytes.
+	// Pass: (UDP && (dport == 53 || sport == 53)) || (TCP && dport == 53 && SYN), snaplen 1500.
 	prog := []sockFilter{
 		{0x30, 0, 0, 6},    // 0: ldb [6] (ip6.nxt)
-		{0x15, 0, 2, 17},   // 1: jeq #17 (UDP) -> 2, else -> 4
+		{0x15, 0, 4, 17},   // 1: jeq #17 (UDP) -> 2, else -> 6
 		{0x28, 0, 0, 42},   // 2: ldh [42] (udp.dport)
-		{0x15, 5, 6, 53},   // 3: jeq #53 -> 9 (accept), else -> 10 (drop)
-		{0x15, 0, 5, 6},    // 4: jeq #6 (TCP) -> 5, else -> 10 (drop)
-		{0x28, 0, 0, 42},   // 5: ldh [42] (tcp.dport)
-		{0x15, 0, 3, 53},   // 6: jeq #53 -> 7, else -> 10 (drop)
-		{0x30, 0, 0, 53},   // 7: ldb [53] (tcp.flags)
-		{0x45, 0, 1, 0x02}, // 8: jset #0x02 (SYN) -> 9 (accept), else -> 10 (drop)
-		{0x06, 0, 0, 80},   // 9: ret #80
-		{0x06, 0, 0, 0},    // 10: ret #0
+		{0x15, 7, 0, 53},   // 3: jeq #53 -> 11 (accept), else -> 4
+		{0x28, 0, 0, 40},   // 4: ldh [40] (udp.sport)
+		{0x15, 5, 6, 53},   // 5: jeq #53 -> 11 (accept), else -> 12 (drop)
+		{0x15, 0, 5, 6},    // 6: jeq #6 (TCP) -> 7, else -> 12 (drop)
+		{0x28, 0, 0, 42},   // 7: ldh [42] (tcp.dport)
+		{0x15, 0, 3, 53},   // 8: jeq #53 -> 9, else -> 12 (drop)
+		{0x30, 0, 0, 53},   // 9: ldb [53] (tcp.flags)
+		{0x45, 0, 1, 0x02}, // 10: jset #0x02 (SYN) -> 11 (accept), else -> 12 (drop)
+		{0x06, 0, 0, 1500}, // 11: ret #1500
+		{0x06, 0, 0, 0},    // 12: ret #0
 	}
 	fp := sockFprog{
 		Len:    uint16(len(prog)),
@@ -120,7 +124,7 @@ func runIPv4DNSSniffer() {
 		return
 	}
 
-	buf := make([]byte, 128)
+	buf := make([]byte, 1600)
 	for {
 		n, from, err := syscall.Recvfrom(fd, buf, 0)
 		if err != nil {
@@ -130,7 +134,7 @@ func runIPv4DNSSniffer() {
 			return
 		}
 		ll, ok := from.(*syscall.SockaddrLinklayer)
-		if !ok || ll.Pkttype != syscall.PACKET_HOST {
+		if !ok {
 			continue
 		}
 		if n < 28 || (buf[0]>>4) != 4 {
@@ -141,29 +145,33 @@ func runIPv4DNSSniffer() {
 			continue
 		}
 		proto := buf[9]
+		sport := binary.BigEndian.Uint16(buf[ihl : ihl+2])
 		dport := binary.BigEndian.Uint16(buf[ihl+2 : ihl+4])
-		if dport != 53 {
-			continue
-		}
+
 		if proto == 17 {
-			// UDP: verify DNS header QR bit == 0 (query)
-			if n < ihl+12 {
+			if n < ihl+20 {
 				continue
 			}
 			flags := binary.BigEndian.Uint16(buf[ihl+10 : ihl+12])
-			if (flags & 0x8000) != 0 {
-				continue
+			if ll.Pkttype == syscall.PACKET_HOST && dport == 53 && (flags&0x8000) == 0 {
+				srcIP := net.IPv4(buf[12], buf[13], buf[14], buf[15]).String()
+				recordClientDNSQueryFromIP(srcIP)
+				recordDNSQueryPacket(srcIP, sport, buf[ihl+8:n])
+			} else if ll.Pkttype == syscall.PACKET_OUTGOING && sport == 53 && (flags&0x8000) != 0 {
+				dstIP := net.IPv4(buf[16], buf[17], buf[18], buf[19]).String()
+				recordDNSResponsePacket(dstIP, dport, buf[ihl+8:n])
 			}
 		} else if proto == 6 {
 			// TCP: count once per incoming TCP/53 SYN connection
+			if ll.Pkttype != syscall.PACKET_HOST || dport != 53 {
+				continue
+			}
 			if n < ihl+14 || (buf[ihl+13]&0x02) == 0 || (buf[ihl+13]&0x10) != 0 {
 				continue
 			}
-		} else {
-			continue
+			srcIP := net.IPv4(buf[12], buf[13], buf[14], buf[15]).String()
+			recordClientDNSQueryFromIP(srcIP)
 		}
-		srcIP := net.IPv4(buf[12], buf[13], buf[14], buf[15]).String()
-		recordClientDNSQueryFromIP(srcIP)
 	}
 }
 
@@ -177,7 +185,7 @@ func runIPv6DNSSniffer() {
 		return
 	}
 
-	buf := make([]byte, 160)
+	buf := make([]byte, 1600)
 	for {
 		n, from, err := syscall.Recvfrom(fd, buf, 0)
 		if err != nil {
@@ -187,34 +195,43 @@ func runIPv6DNSSniffer() {
 			return
 		}
 		ll, ok := from.(*syscall.SockaddrLinklayer)
-		if !ok || ll.Pkttype != syscall.PACKET_HOST {
+		if !ok {
 			continue
 		}
 		if n < 48 || (buf[0]>>4) != 6 {
 			continue
 		}
 		nxt := buf[6]
+		sport := binary.BigEndian.Uint16(buf[40:42])
 		dport := binary.BigEndian.Uint16(buf[42:44])
-		if dport != 53 {
-			continue
-		}
+
 		if nxt == 17 {
-			if n < 52 {
+			if n < 60 {
 				continue
 			}
 			flags := binary.BigEndian.Uint16(buf[50:52])
-			if (flags & 0x8000) != 0 {
-				continue
+			if ll.Pkttype == syscall.PACKET_HOST && dport == 53 && (flags&0x8000) == 0 {
+				ip := make(net.IP, 16)
+				copy(ip, buf[8:24])
+				srcIP := ip.String()
+				recordClientDNSQueryFromIP(srcIP)
+				recordDNSQueryPacket(srcIP, sport, buf[48:n])
+			} else if ll.Pkttype == syscall.PACKET_OUTGOING && sport == 53 && (flags&0x8000) != 0 {
+				ip := make(net.IP, 16)
+				copy(ip, buf[24:40])
+				dstIP := ip.String()
+				recordDNSResponsePacket(dstIP, dport, buf[48:n])
 			}
 		} else if nxt == 6 {
+			if ll.Pkttype != syscall.PACKET_HOST || dport != 53 {
+				continue
+			}
 			if n < 54 || (buf[53]&0x02) == 0 || (buf[53]&0x10) != 0 {
 				continue
 			}
-		} else {
-			continue
+			ip := make(net.IP, 16)
+			copy(ip, buf[8:24])
+			recordClientDNSQueryFromIP(ip.String())
 		}
-		ip := make(net.IP, 16)
-		copy(ip, buf[8:24])
-		recordClientDNSQueryFromIP(ip.String())
 	}
 }

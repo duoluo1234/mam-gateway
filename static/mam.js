@@ -8494,15 +8494,97 @@
   }
 
   var mosLogRawMode = false;
+  var mosLogTabMode = 'querylog'; // 'querylog' | 'service'
+  var mosQLogSearch = '';
+  var mosQLogStatus = '';
+  var mosQLogAuto = true;
+  var mosQLogTimer = null;
+
+  function formatDNSQueryTime(tsMs) {
+    if (!tsMs) return '--:--:--';
+    var d = new Date(tsMs);
+    var p = function (n) { return n < 10 ? ('0' + n) : String(n); };
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
+  function formatDNSLatencyCell(ms) {
+    if (ms === null || ms === undefined || ms < 0) {
+      return '<span class="wis-muted wis-mono">-</span>';
+    }
+    var col = ms < 1 ? 'var(--w-ok)' : (ms < 50 ? 'var(--w-acc)' : (ms < 200 ? 'var(--w-warn)' : 'var(--w-bad)'));
+    return '<span class="wis-mono" style="font-weight:700;color:' + col + '">' + Number(ms).toFixed(2) + ' ms</span>';
+  }
+
+  function renderDNSQueryLogRows(entries) {
+    if (!entries || !entries.length) {
+      return '<tr><td colspan="5" class="wis-muted" style="text-align:center;padding:28px">暂无实时查询记录（局域网设备发起 DNS 解析后将毫秒级自动出现，支持零侵入旁路抓包）</td></tr>';
+    }
+    return entries.map(function (it) {
+      var ansHtml = '';
+      if (it.rcode && it.rcode !== 'NOERROR') {
+        ansHtml = '<span class="wis-pill bad" style="margin-right:6px">' + esc(it.rcode) + '</span>' + (it.answer_text && it.answer_text !== '-' ? '<span class="wis-mono">' + esc(it.answer_text) + '</span>' : '<span class="wis-muted">-</span>');
+      } else {
+        ansHtml = (it.is_fakeip ? '<span class="wis-pill acc" style="margin-right:6px">Fake-IP</span>' : '') +
+          '<span class="wis-mono" style="color:var(--w-fg)">' + esc(it.answer_text || '-') + '</span>';
+      }
+      return '<tr>' +
+        '<td class="wis-mono wis-muted" style="font-size:12px;white-space:nowrap">' + esc(formatDNSQueryTime(it.ts)) + '</td>' +
+        '<td class="wis-mono" style="font-size:12px;white-space:nowrap">' + esc(it.client_ip || '-') + '</td>' +
+        '<td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(it.domain || '') + '">' +
+          '<span class="wis-pill" style="margin-right:6px;font-size:11px;padding:1px 6px">' + esc(it.qtype || 'A') + '</span>' +
+          '<span class="wis-mono" style="font-weight:500;color:var(--w-fg)">' + esc(it.domain || '-') + '</span>' +
+        '</td>' +
+        '<td style="max-width:460px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px" title="' + esc(it.answer_text || '-') + '">' + ansHtml + '</td>' +
+        '<td style="text-align:right;white-space:nowrap;font-size:12.5px">' + formatDNSLatencyCell(it.elapsed_ms) + '</td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  async function refreshDNSQueryLogTableOnly() {
+    if (curSection !== 'dns' || curTab !== 'logs' || mosLogTabMode !== 'querylog') {
+      if (mosQLogTimer) { clearInterval(mosQLogTimer); mosQLogTimer = null; }
+      return;
+    }
+    var tbody = document.getElementById('mos-qlog-tbody');
+    if (!tbody) {
+      if (mosQLogTimer) { clearInterval(mosQLogTimer); mosQLogTimer = null; }
+      return;
+    }
+    try {
+      var qs = '/dns/querylog?limit=200' +
+        (mosQLogSearch ? ('&q=' + encodeURIComponent(mosQLogSearch)) : '') +
+        (mosQLogStatus ? ('&status=' + encodeURIComponent(mosQLogStatus)) : '');
+      var ql = await api(qs);
+      if (!document.getElementById('mos-qlog-tbody')) return;
+      var entries = (ql && ql.entries) || [];
+      tbody.innerHTML = renderDNSQueryLogRows(entries);
+      var statEl = document.getElementById('mos-qlog-stat');
+      if (statEl) {
+        var tot = Number(ql.total || 0);
+        var subPct = tot > 0 ? Math.round((Number(ql.sub_ms_count || 0) / tot) * 100) : 0;
+        statEl.textContent = '近 ' + tot + ' 条 · 均值 ' + Number(ql.avg_ms || 0).toFixed(2) + ' ms · <1ms 极速 ' + subPct + '%';
+      }
+    } catch (_) {}
+  }
+
   async function loadMosDNSLogsPage() {
+    if (mosQLogTimer) { clearInterval(mosQLogTimer); mosQLogTimer = null; }
     var root = document.getElementById('wis-custom-view');
     if (!root) return;
     var loadToken = beginViewLoad();
-    root.innerHTML = '<div class="wis-card"><div class="wis-sub">正在加载 MosDNS v5 运行指标与日志...</div></div>';
+    root.innerHTML = '<div class="wis-card"><div class="wis-sub">正在加载 MosDNS v5 运行指标与实时查询明细...</div></div>';
     try {
-      var res = await Promise.all([api('/dns/status'), api('/logs?unit=mosdns&lines=120'), api('/dns/debug-capture').catch(function () { return { active: false }; })]);
+      var qs = '/dns/querylog?limit=200' +
+        (mosQLogSearch ? ('&q=' + encodeURIComponent(mosQLogSearch)) : '') +
+        (mosQLogStatus ? ('&status=' + encodeURIComponent(mosQLogStatus)) : '');
+      var res = await Promise.all([
+        api('/dns/status'),
+        api('/logs?unit=mosdns&lines=120'),
+        api('/dns/debug-capture').catch(function () { return { active: false }; }),
+        api(qs).catch(function () { return { entries: [], total: 0, avg_ms: 0, sub_ms_count: 0 }; })
+      ]);
       if (!isViewLoadCurrent(loadToken)) return;
-      var st = res[0] || {}, lg = res[1] || {}, cap = res[2] || {}, m = st.metrics || {};
+      var st = res[0] || {}, lg = res[1] || {}, cap = res[2] || {}, ql = res[3] || {}, m = st.metrics || {};
       var cfg = st.config || {};
       var rawLines = String(lg.logs || '').split('\n').filter(function (s) { return s.trim(); });
       var parsed = rawLines.map(parseMosDNSLogLine).filter(Boolean).reverse();
@@ -8512,7 +8594,35 @@
         if (lv === 'DEBUG') return '<span class="wis-pill acc">抓包</span>';
         return '<span class="wis-pill ok">信息</span>';
       };
-      var logContentHtml = mosLogRawMode
+
+      var qlTot = Number(ql.total || 0);
+      var qlSubPct = qlTot > 0 ? Math.round((Number(ql.sub_ms_count || 0) / qlTot) * 100) : 0;
+      var queryLogHtml =
+        '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">' +
+          '<div class="wis-row" style="gap:8px;flex:1;min-width:260px">' +
+            '<input id="mos-qlog-q" class="wis-inp" style="flex:1;min-width:180px;box-sizing:border-box" value="' + esc(mosQLogSearch) + '" placeholder="筛选域名、应答 IP 或客户端 IP...">' +
+            '<select id="mos-qlog-st" class="wis-inp" style="width:130px;flex:0 0 130px">' +
+              '<option value=""' + (mosQLogStatus === '' ? ' selected' : '') + '>全部状态</option>' +
+              '<option value="ok"' + (mosQLogStatus === 'ok' ? ' selected' : '') + '>仅正常应答</option>' +
+              '<option value="fakeip"' + (mosQLogStatus === 'fakeip' ? ' selected' : '') + '>仅 Fake-IP</option>' +
+              '<option value="error"' + (mosQLogStatus === 'error' ? ' selected' : '') + '>仅异常/NXDOMAIN</option>' +
+            '</select>' +
+          '</div>' +
+          '<div class="wis-row" style="gap:6px;flex-wrap:wrap">' +
+            '<span id="mos-qlog-stat" class="wis-sub wis-mono" style="margin-right:4px">近 ' + qlTot + ' 条 · 均值 ' + Number(ql.avg_ms || 0).toFixed(2) + ' ms · &lt;1ms 极速 ' + qlSubPct + '%</span>' +
+            '<button class="wis-btn sm ' + (mosQLogAuto ? 'pri' : '') + '" id="mos-qlog-auto">' + (mosQLogAuto ? '自动刷新: 开' : '自动刷新: 关') + '</button>' +
+            '<button class="wis-btn sm" id="mos-qlog-ref">刷新</button>' +
+            '<button class="wis-btn sm ghost" id="mos-qlog-clr">清空</button>' +
+          '</div>' +
+        '</div>' +
+        '<div style="overflow-x:auto;max-height:520px;overflow-y:auto">' +
+          '<table class="wis-tbl">' +
+            '<thead><tr><th style="width:74px">时间</th><th style="width:118px">客户端</th><th style="width:280px">查询域名</th><th>应答结果</th><th style="width:88px;text-align:right">耗时</th></tr></thead>' +
+            '<tbody id="mos-qlog-tbody">' + renderDNSQueryLogRows(ql.entries || []) + '</tbody>' +
+          '</table>' +
+        '</div>';
+
+      var serviceLogHtml = mosLogRawMode
         ? ('<pre class="wis-mono" style="margin:0;padding:12px;border-radius:10px;background:var(--w-fill);font-size:12px;max-height:460px;overflow:auto;white-space:pre-wrap">' + esc(lg.logs || '暂无日志') + '</pre>')
         : ('<div style="overflow-x:auto;max-height:460px;overflow-y:auto"><table class="wis-tbl"><thead><tr><th style="width:76px">时间</th><th style="width:66px">级别</th><th style="width:210px">中文解读</th><th>详情</th></tr></thead><tbody>' +
             (parsed.length ? parsed.map(function (it) {
@@ -8522,7 +8632,7 @@
                 '<td style="font-weight:500">' + esc(it.meaning) + '</td>' +
                 '<td class="wis-muted" style="font-size:12px;word-break:break-all">' + esc(it.detail) + '</td>' +
               '</tr>';
-            }).join('') : '<tr><td colspan="4" class="wis-muted" style="text-align:center;padding:24px">暂无日志（日常为 warn 静默高性能模式，需要查看逐条域名请求请点右上角「开启 60 秒实时抓包」）</td></tr>') +
+            }).join('') : '<tr><td colspan="4" class="wis-muted" style="text-align:center;padding:24px">暂无日志（日常为 warn 静默高性能模式，需要查看逐条域名请求请点右上角「开启抓包」）</td></tr>') +
           '</tbody></table></div>');
 
       root.innerHTML =
@@ -8542,31 +8652,74 @@
           '<div id="mos-log-res" style="padding:10px 14px;border-radius:10px;background:var(--w-fill);font-size:13px;color:var(--w-muted)">点击「拨测」查看实时解析延迟与返回 IP</div>' +
         '</div>' +
         '<div class="wis-card">' +
-          '<div class="wis-row" style="justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:8px">' +
-            '<div><div class="wis-h3">DNS 实时日志' + (cap.active ? ' <span class="wis-pill warn">抓包中 · 剩余 ' + (cap.remaining_sec || 0) + 's</span>' : '') + '</div><div class="wis-sub">日常仅记录配置加载与告警以保持 11 万 QPS；排障时可临时开启 60 秒逐条抓包（到期自动关闭）</div></div>' +
-            '<div class="wis-row" style="gap:6px">' +
-              '<button class="wis-btn sm" id="mos-log-mode">' + (mosLogRawMode ? '切换中文解读' : '查看原始日志') + '</button>' +
-              (cap.active ? '' : '<input id="mos-cap-sec" class="wis-inp wis-mono" type="number" min="10" max="3600" value="60" style="width:74px;padding:4px 8px;box-sizing:border-box;text-align:center" title="自定义抓包时长（10~3600 秒）"><span class="wis-sub">秒</span>') +
-              '<button class="wis-btn sm ' + (cap.active ? 'danger' : 'pri') + '" id="mos-cap-btn">' + (cap.active ? '停止抓包' : '开启抓包') + '</button>' +
-              '<button class="wis-btn sm" id="mos-log-ref">刷新</button>' +
+          '<div class="wis-row" style="justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px">' +
+            '<div>' +
+              '<div class="wis-row" style="gap:8px;align-items:center">' +
+                '<div class="wis-h3">DNS 查询日志</div>' +
+                '<div class="wis-row" style="gap:4px">' +
+                  '<button class="wis-btn sm ' + (mosLogTabMode === 'querylog' ? 'pri' : 'ghost') + '" id="mos-tab-qlog">实时查询明细</button>' +
+                  '<button class="wis-btn sm ' + (mosLogTabMode === 'service' ? 'pri' : 'ghost') + '" id="mos-tab-svc">MosDNS 运行日志</button>' +
+                '</div>' +
+                (cap.active ? '<span class="wis-pill warn">抓包中 · 剩余 ' + (cap.remaining_sec || 0) + 's</span>' : '') +
+              '</div>' +
+              '<div class="wis-sub" style="margin-top:4px">' +
+                (mosLogTabMode === 'querylog'
+                  ? '零侵入内核旁路抓包，实时呈现每条解析的完整 CNAME / A / AAAA 应答结果与 0.01ms 级耗时（零性能损耗）'
+                  : '日常仅记录配置加载与告警以保持 11 万 QPS；排障时可临时开启逐条调试抓包（到期自动关闭）') +
+              '</div>' +
             '</div>' +
+            (mosLogTabMode === 'service'
+              ? ('<div class="wis-row" style="gap:6px">' +
+                  '<button class="wis-btn sm" id="mos-log-mode">' + (mosLogRawMode ? '切换中文解读' : '查看原始日志') + '</button>' +
+                  (cap.active ? '' : '<input id="mos-cap-sec" class="wis-inp wis-mono" type="number" min="10" max="3600" value="60" style="width:74px;padding:4px 8px;box-sizing:border-box;text-align:center" title="自定义抓包时长（10~3600 秒）"><span class="wis-sub">秒</span>') +
+                  '<button class="wis-btn sm ' + (cap.active ? 'danger' : 'pri') + '" id="mos-cap-btn">' + (cap.active ? '停止抓包' : '开启抓包') + '</button>' +
+                  '<button class="wis-btn sm" id="mos-log-ref">刷新</button>' +
+                '</div>')
+              : '') +
           '</div>' +
-          logContentHtml +
+          (mosLogTabMode === 'querylog' ? queryLogHtml : serviceLogHtml) +
         '</div>';
-      document.getElementById('mos-log-ref').onclick = loadMosDNSLogsPage;
-      document.getElementById('mos-log-mode').onclick = function () { mosLogRawMode = !mosLogRawMode; loadMosDNSLogsPage(); };
-      var capBtn = document.getElementById('mos-cap-btn');
-      if (capBtn) capBtn.onclick = async function () {
-        var secEl = document.getElementById('mos-cap-sec');
-        var sec = secEl ? (parseInt(secEl.value, 10) || 60) : 60;
-        if (sec < 10) sec = 10;
-        if (sec > 3600) sec = 3600;
-        try {
-          var r = await api('/dns/debug-capture', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enable: !cap.active, duration_sec: sec }) });
-          toast(r.message || '状态已更新');
+
+      document.getElementById('mos-tab-qlog').onclick = function () { mosLogTabMode = 'querylog'; loadMosDNSLogsPage(); };
+      document.getElementById('mos-tab-svc').onclick = function () { mosLogTabMode = 'service'; loadMosDNSLogsPage(); };
+
+      if (mosLogTabMode === 'querylog') {
+        var qInp = document.getElementById('mos-qlog-q');
+        var stSel = document.getElementById('mos-qlog-st');
+        if (qInp) qInp.oninput = function () { mosQLogSearch = qInp.value; refreshDNSQueryLogTableOnly(); };
+        if (stSel) stSel.onchange = function () { mosQLogStatus = stSel.value; refreshDNSQueryLogTableOnly(); };
+        document.getElementById('mos-qlog-ref').onclick = refreshDNSQueryLogTableOnly;
+        document.getElementById('mos-qlog-auto').onclick = function () {
+          mosQLogAuto = !mosQLogAuto;
           loadMosDNSLogsPage();
-        } catch (e) { toast(e.message, true); }
-      };
+        };
+        document.getElementById('mos-qlog-clr').onclick = async function () {
+          try {
+            await api('/dns/querylog', { method: 'DELETE' });
+            toast('已清空实时查询明细');
+            refreshDNSQueryLogTableOnly();
+          } catch (e) { toast(e.message, true); }
+        };
+        if (mosQLogAuto) {
+          mosQLogTimer = setInterval(refreshDNSQueryLogTableOnly, 3000);
+        }
+      } else {
+        document.getElementById('mos-log-ref').onclick = loadMosDNSLogsPage;
+        document.getElementById('mos-log-mode').onclick = function () { mosLogRawMode = !mosLogRawMode; loadMosDNSLogsPage(); };
+        var capBtn = document.getElementById('mos-cap-btn');
+        if (capBtn) capBtn.onclick = async function () {
+          var secEl = document.getElementById('mos-cap-sec');
+          var sec = secEl ? (parseInt(secEl.value, 10) || 60) : 60;
+          if (sec < 10) sec = 10;
+          if (sec > 3600) sec = 3600;
+          try {
+            var r = await api('/dns/debug-capture', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enable: !cap.active, duration_sec: sec }) });
+            toast(r.message || '状态已更新');
+            loadMosDNSLogsPage();
+          } catch (e) { toast(e.message, true); }
+        };
+      }
+
       document.getElementById('mos-log-run').onclick = async function () {
         var dom = (document.getElementById('mos-log-dom').value || '').trim();
         var qt = document.getElementById('mos-log-qt').value;
@@ -8585,6 +8738,7 @@
               '</div>' +
               '<div class="wis-mono" style="color:var(--w-fg);font-size:12.5px">' + esc(ips) + '</div>' +
             '</div>';
+          if (mosLogTabMode === 'querylog') setTimeout(refreshDNSQueryLogTableOnly, 300);
         } catch (e) { out.innerHTML = '<span class="wis-pill bad">' + esc(e.message) + '</span>'; }
       };
     } catch (e) {
