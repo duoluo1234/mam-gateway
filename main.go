@@ -762,17 +762,60 @@ func handleProviderRefresh(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "name required"})
 		return
 	}
+	// 刷新前快照：更新时间 + 节点数，刷新后必须真变化/有节点才报成功。
+	type providerSnap struct {
+		UpdatedAt string
+		Nodes     int
+		Found     bool
+	}
+	snap := func() providerSnap {
+		var s providerSnap
+		pb, pcode, perr := mihomoReq("GET", "/providers/proxies/"+url.PathEscape(body.Name), nil)
+		if perr != nil || pcode != 200 {
+			return s
+		}
+		var p struct {
+			UpdatedAt string           `json:"updatedAt"`
+			Proxies   []map[string]any `json:"proxies"`
+		}
+		if json.Unmarshal(pb, &p) == nil {
+			s = providerSnap{UpdatedAt: p.UpdatedAt, Nodes: len(p.Proxies), Found: true}
+		}
+		return s
+	}
+	before := snap()
 	b, code, err := mihomoReq("PUT", "/providers/proxies/"+url.PathEscape(body.Name), nil)
-	if err != nil {
-		writeJSON(w, 502, map[string]any{"ok": false, "error": err.Error()})
+	if err != nil || code >= 400 {
+		// 给可行动的诊断而不是内核原文：订阅源不可达（隔离网/内网地址
+		// 被挡/WAN 未通）时旧节点保留，刷新失败不等于订阅丢失。
+		hint := "请检查 WAN 是否已连通、订阅地址是否可达；旧节点已保留，可稍后重试"
+		if cfgBytes, rerr := os.ReadFile(*mihomoCfgPath); rerr == nil {
+			if u := extractProviderURLs(string(cfgBytes))[body.Name]; u != "" {
+				if pu, perr := url.Parse(u); perr == nil {
+					if ip := net.ParseIP(pu.Hostname()); ip != nil && ip.IsPrivate() {
+						hint = fmt.Sprintf("订阅源是内网地址 %s，当前网络若与该内网隔离（如测试台隔离网）必然刷新失败；旧节点已保留，连通该内网或换公网订阅地址后重试", pu.Host)
+					}
+				}
+			}
+		}
+		detail := strings.TrimSpace(string(b))
+		if err != nil {
+			detail = err.Error()
+		}
+		writeJSON(w, 502, map[string]any{"ok": false,
+			"error": fmt.Sprintf("订阅 %s 刷新失败：%s。%s", body.Name, detail, hint)})
 		return
 	}
-	if code >= 400 {
-		writeJSON(w, code, map[string]any{"ok": false, "error": string(b)})
+	after := snap()
+	if after.Found && after.Nodes == 0 {
+		writeJSON(w, 502, map[string]any{"ok": false,
+			"error": fmt.Sprintf("订阅 %s 刷新后节点数为 0，已保留旧缓存，请检查订阅内容是否有效", body.Name)})
 		return
 	}
 	flushProxyConnectionsAsync()
-	writeJSON(w, 200, map[string]any{"ok": true, "conns_flushed": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "conns_flushed": true,
+		"nodes": after.Nodes, "updated_at": after.UpdatedAt,
+		"changed": !before.Found || before.UpdatedAt != after.UpdatedAt})
 }
 
 func handleProviderURL(w http.ResponseWriter, r *http.Request) {
@@ -1476,13 +1519,22 @@ func main() {
 		fmt.Printf("FORWARD 默认策略已设为 DROP（主网卡 %s，%d 条定向放行规则）\n", iface, len(forwardAllowRules(iface)))
 		return
 	}
+	_ = ensureMihomoGeoData(*mihomoCfgPath)
 	if secret, changed, err := ensureMihomoControllerSecret(*mihomoCfgPath); err != nil {
 		log.Printf("[security] 读取/生成 Mihomo 控制 API secret 失败: %v", err)
 	} else if secret != "" {
 		*mihomoSecret = secret
 		if changed {
-			log.Printf("[security] 已为 Mihomo 控制 API 生成随机 secret（0600）。重启或重载 Mihomo 后开始强制校验")
+			// 首启随机化/占位轮换后必须让正在跑的 Mihomo 真正用上新 secret，
+			// 否则旧占位 secret 继续生效。重启失败只记日志（API 仅绑环回）。
+			log.Printf("[security] Mihomo 控制 API secret 已随机化/同步，重启 Mihomo 使其生效")
+			if out, rerr := exec.Command("systemctl", "restart", "mihomo.service").CombinedOutput(); rerr != nil {
+				log.Printf("[security] 重启 Mihomo 使新 secret 生效失败: %v (%s)", rerr, strings.TrimSpace(string(out)))
+			}
 		}
+	}
+	if err := ensureRouterFirewallTUN(); err != nil {
+		log.Printf("[router] utun 固化进 lan zone 失败: %v", err)
 	}
 	if err := hardenProviderCachePermissions(filepath.Join(filepath.Dir(*mihomoCfgPath), "providers")); err != nil {
 		log.Printf("[security] 收紧 provider 缓存权限失败: %v", err)

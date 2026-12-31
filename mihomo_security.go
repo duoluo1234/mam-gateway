@@ -44,20 +44,39 @@ func setMihomoSecretInConfig(cfgText, secret string) string {
 	return cfgText + line + "\n"
 }
 
-// ensureMihomoControllerSecret returns the configured secret and, when the
-// config has none, generates and persists one with 0600 permissions. The
-// running Mihomo process must be reloaded or restarted before it enforces a
-// newly generated secret; the panel can already send it on subsequent calls.
-func ensureMihomoControllerSecret(path string) (secret string, changed bool, err error) {
-	if strings.TrimSpace(*mihomoSecret) != "" {
-		return *mihomoSecret, false, nil
+// isPlaceholderMihomoSecret 判断种子/示例占位 secret：镜像种子曾烘焙已知
+// 占位值，面板旧逻辑把它当真 secret 永不轮换。占位或过短（<16）一律首启
+// 随机化；真随机 secret（64 位 hex）不受影响。
+func isPlaceholderMihomoSecret(s string) bool {
+	v := strings.ToLower(strings.TrimSpace(s))
+	if len(v) < 16 {
+		return true
 	}
+	for _, marker := range []string{"change-me", "changeme", "placeholder", "please-change", "default-secret", "example-secret"} {
+		if strings.Contains(v, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// ensureMihomoControllerSecret returns the configured secret and, when the
+// config has none (or only a known seed placeholder), generates and persists
+// a random one with 0600 permissions. The running Mihomo process must be
+// reloaded or restarted before it enforces a newly generated secret; the
+// panel can already send it on subsequent calls.
+func ensureMihomoControllerSecret(path string) (secret string, changed bool, err error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
+		if strings.TrimSpace(*mihomoSecret) != "" {
+			return *mihomoSecret, false, nil
+		}
 		return "", false, err
 	}
-	if existing := mihomoSecretFromConfig(string(raw)); existing != "" {
-		return existing, false, nil
+	if existing := mihomoSecretFromConfig(string(raw)); existing != "" && !isPlaceholderMihomoSecret(existing) {
+		// 配置文件是 secret 的主人（导入备份会换掉它）：面板内存值必须跟随，
+		// 否则导入后 API 全 401、重启校验误判失败。
+		return existing, existing != strings.TrimSpace(*mihomoSecret) && strings.TrimSpace(*mihomoSecret) != "", nil
 	}
 	generated := randomHex(32)
 	updated := setMihomoSecretInConfig(string(raw), generated)

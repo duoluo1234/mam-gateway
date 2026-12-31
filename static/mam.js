@@ -8138,6 +8138,7 @@
     if (authOverlayOpen) return;
     authOverlayOpen = true;
     var requiredSetup = !!(opts && opts.required);
+    var showRootPw = !isLogin && !!(opts && opts.openwrt);
     var wrap = document.createElement('div');
     wrap.id = 'ldm-auth-overlay';
     wrap.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(8,12,24,.78);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;padding:16px';
@@ -8154,6 +8155,7 @@
           '<input id="ldm-auth-u" class="wis-inp" placeholder="用户名" value="' + esc(username || 'admin') + '" />' +
           (isManage ? '<input id="ldm-auth-old" class="wis-inp" type="password" placeholder="原密码（改密时填写）" />' : '') +
           '<input id="ldm-auth-p" class="wis-inp" type="password" placeholder="' + (isLogin ? '密码' : '设置新密码（至少 8 位）') + '" />' +
+          (showRootPw ? '<input id="ldm-auth-root" class="wis-inp" type="password" placeholder="路由器 root 密码（SSH，留空与面板密码相同）" />' : '') +
           '<div id="ldm-auth-err" style="font-size:12px;color:#f87171;min-height:16px"></div>' +
           '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">' +
             ((!isLogin && !requiredSetup) ? '<button type="button" id="ldm-auth-cancel" class="wis-btn sm">取消</button>' : '') +
@@ -8179,7 +8181,8 @@
       var errEl = document.getElementById('ldm-auth-err');
       errEl.textContent = '';
       var ep = isLogin ? '/api/mam/auth/login' : '/api/mam/auth/setup';
-      var payload = isLogin ? { username: u, password: p } : { username: u, password: p, old_password: oldEl ? oldEl.value : '', bootstrap_token: bootEl ? bootEl.value.trim() : '' };
+      var rootEl = document.getElementById('ldm-auth-root');
+      var payload = isLogin ? { username: u, password: p } : { username: u, password: p, old_password: oldEl ? oldEl.value : '', root_password: rootEl ? rootEl.value : '', bootstrap_token: bootEl ? bootEl.value.trim() : '' };
       try {
         var r = await fetch(ep, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
         var j = await r.json();
@@ -8206,7 +8209,7 @@
               try {
                 resp.clone().json().then(function (j) {
                   if (j && j.setup_required) {
-                    showAuthModal('setup', 'admin', { required: true });
+                    showAuthModal('setup', 'admin', { required: true, openwrt: !!j.openwrt });
                   } else {
                     showAuthModal('login', 'admin');
                   }
@@ -8224,7 +8227,7 @@
       if (!st || !st.ok) return;
       if (st.setup_required) {
         window.__LDM_SETUP_REQUIRED__ = true;
-        showAuthModal('setup', st.username || 'admin', { required: true });
+        showAuthModal('setup', st.username || 'admin', { required: true, openwrt: !!st.openwrt });
         return;
       }
       if (st.enabled && !st.logged_in) {
@@ -8238,7 +8241,7 @@
         hdrBtn.style.borderColor = st.enabled ? 'rgba(52,211,153,.45)' : 'rgba(251,191,36,.55)';
         hdrBtn.style.color = st.enabled ? '#34d399' : '#fbbf24';
         hdrBtn.title = st.enabled ? '面板已加锁（点击修改密码或退出登录）' : '未设密码（点击开启登录保护）';
-        hdrBtn.onclick = function () { showAuthModal(st.enabled ? 'manage' : 'setup', st.username); };
+        hdrBtn.onclick = function () { showAuthModal(st.enabled ? 'manage' : 'setup', st.username, { openwrt: !!st.openwrt }); };
       }
     }).catch(function () {});
   }
@@ -11622,6 +11625,7 @@
         '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">' +
         '<label>接入方式<select class="wis-sel rt-wan-proto" data-i="' + idx + '"' + dis + '>' +
           ['pppoe', 'dhcp', 'static'].map(function (p) { return '<option value="' + p + '"' + (w.proto === p ? ' selected' : '') + '>' + routerProtoLabel[p] + '</option>'; }).join('') + '</select></label>' +
+        '<label>网口（物理设备）<input class="wis-inp rt-wan-device" data-i="' + idx + '" value="' + esc(w.device || '') + '" placeholder="如 eth1，留空自动挑空闲口"' + dis + ' /></label>' +
         '<label>宽带账号<input class="wis-inp rt-wan-user" data-i="' + idx + '" value="' + esc(w.username || '') + '" placeholder="PPPoE 时填"' + dis + ' /></label>' +
         '<label>宽带密码<input class="wis-inp rt-wan-pass" data-i="' + idx + '" type="password" placeholder="' + (w.has_password ? '已保存，留空不改' : 'PPPoE 时填') + '"' + dis + ' /></label>' +
         '<label>IP 地址<input class="wis-inp rt-wan-ip" data-i="' + idx + '" value="' + esc(w.ipaddr || '') + '" placeholder="静态 IP 时填"' + dis + ' /></label>' +
@@ -11696,7 +11700,7 @@
         btn.disabled = true;
         try {
           var r = await api('/router/wan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-            name: w.name, proto: val('.rt-wan-proto', i), username: val('.rt-wan-user', i), password: val('.rt-wan-pass', i),
+            name: w.name, device: val('.rt-wan-device', i), proto: val('.rt-wan-proto', i), username: val('.rt-wan-user', i), password: val('.rt-wan-pass', i),
             ipaddr: val('.rt-wan-ip', i), netmask: val('.rt-wan-mask', i), gateway: val('.rt-wan-gw', i),
             metric: Number(val('.rt-wan-metric', i)) || 0, role: val('.rt-wan-role', i),
             disabled: document.querySelector('.rt-wan-disabled[data-i="' + i + '"]').checked

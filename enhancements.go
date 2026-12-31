@@ -2527,6 +2527,21 @@ func restartCoreServices() error {
 		proxySvc = "sing-box.service"
 		otherSvc = "mihomo.service"
 	}
+	// 重启前三件套：GeoData 自愈（缺 GeoSite.dat 必 crash-loop）、
+	// secret 跟随导入后的配置文件、内核配置校验。任一失败不重启、
+	// 不报成功，调用方据此回滚。
+	if err := ensureMihomoGeoData(*mihomoCfgPath); err != nil {
+		return err
+	}
+	if secret, _, err := ensureMihomoControllerSecret(*mihomoCfgPath); err == nil && secret != "" {
+		*mihomoSecret = secret
+	}
+	if activeProxy == "mihomo" {
+		if err := validateMihomoConfigFile(*mihomoCfgPath); err != nil {
+			return err
+		}
+	}
+	_ = ensureRouterFirewallTUN()
 	// Ensure mutual exclusion before restarting active proxy core
 	_ = exec.Command("systemctl", "stop", otherSvc).Run()
 	out, err := exec.Command("systemctl", "restart", "mosdns.service", proxySvc).CombinedOutput()
@@ -2547,11 +2562,16 @@ func restartCoreServices() error {
 			}
 		}
 		if allActive {
-			if waitProxyServiceReady(proxySvc, 20*time.Second) {
-				invalidateBackendCache()
-				return nil
+			if !waitProxyServiceReady(proxySvc, 20*time.Second) {
+				return fmt.Errorf("代理内核 %s 重启后 Clash API 未就绪", proxySvc)
 			}
-			return fmt.Errorf("代理内核 %s 重启后 Clash API 未就绪", proxySvc)
+			// API 通一次不算真起来：稳定窗口内 PID 不变 + API 持续通，
+			// crash-loop 必须报错（导入/还原据此回滚，不假装成功）。
+			if err := verifyProxyStable(proxySvc, 4*time.Second); err != nil {
+				return err
+			}
+			invalidateBackendCache()
+			return nil
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("服务重启后未保持 active")

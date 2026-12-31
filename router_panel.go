@@ -27,6 +27,7 @@ var (
 	routerConfigDir   = "/etc/config"
 	routerBackupDir   = "/etc/mam/router-backups"
 	routerReleaseFile = "/etc/openwrt_release"
+	routerNetClassDir = "/sys/class/net"
 	routerLookPath    = exec.LookPath
 	routerRun         = func(name string, args ...string) (string, error) {
 		out, err := exec.Command(name, args...).CombinedOutput()
@@ -202,7 +203,8 @@ func validPort(s string) bool {
 
 type wanEditReq struct {
 	Name     string `json:"name"`
-	Proto    string `json:"proto"` // pppoe | dhcp | static
+	Device   string `json:"device"` // 物理网口（如 eth1）；空 = 保留原值，新建时自动挑空闲网口
+	Proto    string `json:"proto"`  // pppoe | dhcp | static
 	Username string `json:"username"`
 	Password string `json:"password"` // 空 = 保持原密码
 	IPAddr   string `json:"ipaddr"`
@@ -242,7 +244,152 @@ func validateWANEdit(r wanEditReq) error {
 	default:
 		return fmt.Errorf("线路角色不合法")
 	}
+	if r.Device != "" && !validWANDevice(r.Device) {
+		return fmt.Errorf("网口名称不合法（应为 eth1 这类物理网口，不能是 utun/br-lan/lo）")
+	}
 	return nil
+}
+
+var wanDeviceRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$`)
+
+func validWANDevice(d string) bool {
+	if !wanDeviceRe.MatchString(d) {
+		return false
+	}
+	switch d {
+	case "lo", "utun", "br-lan":
+		return false
+	}
+	return !strings.HasPrefix(d, "br-") && !strings.HasPrefix(d, "pppoe-")
+}
+
+// availableWANDevices 列出未被 LAN 桥/其它接口占用的物理网口。
+// excludeName 是正在编辑的线路（它自己占的口不算占用）。
+func availableWANDevices(network *uciFile, excludeName string) []string {
+	used := map[string]bool{}
+	for _, s := range network.Sections {
+		if s.Type == "device" {
+			for _, p := range s.Options["ports"] {
+				used[p] = true
+			}
+			continue
+		}
+		if s.Type != "interface" || s.Name == excludeName {
+			continue
+		}
+		if d := s.get("device"); d != "" {
+			used[d] = true
+		}
+	}
+	entries, err := os.ReadDir(routerNetClassDir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		n := e.Name()
+		if used[n] || !validWANDevice(n) {
+			continue
+		}
+		// 只认物理以太网口命名，避免把 tun/wg/docker 等虚拟口误派给 WAN
+		if strings.HasPrefix(n, "eth") || strings.HasPrefix(n, "en") {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ensureTUNInLANZone 把 TUN 设备 utun 固化进 fw4 的 lan zone。
+// LAN 流量经 TUN 转发时 fw4 按 zone 判转发：utun 不在任何 zone 会被默认
+// reject（mm 路由真机实测）。返回是否发生了修改。只加不删。
+func ensureTUNInLANZone(firewall *uciFile) bool {
+	for _, s := range firewall.Sections {
+		if s.Type != "zone" || s.get("name") != "lan" {
+			continue
+		}
+		for _, d := range s.Options["device"] {
+			if d == "utun" {
+				return false
+			}
+		}
+		if _, ok := s.Options["device"]; !ok {
+			s.Order = append(s.Order, "device")
+		}
+		s.Options["device"] = append(s.Options["device"], "utun")
+		return true
+	}
+	return false
+}
+
+func tunInLANZone(firewall *uciFile) bool {
+	for _, s := range firewall.Sections {
+		if s.Type == "zone" && s.get("name") == "lan" {
+			for _, d := range s.Options["device"] {
+				if d == "utun" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// rootPasswordSet 读取 /etc/shadow 判断 root 是否已设密码（只回布尔，不回哈希）。
+func rootPasswordSet() bool {
+	b, err := os.ReadFile("/etc/shadow")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "root:") {
+			parts := strings.Split(line, ":")
+			return len(parts) > 1 && parts[1] != "" && parts[1] != "*" && parts[1] != "!"
+		}
+	}
+	return false
+}
+
+var routerChpasswd = func(password string) error {
+	cmd := exec.Command("chpasswd")
+	cmd.Stdin = strings.NewReader("root:" + password + "\n")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("设置 root 密码失败: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// setRouterRootPassword 首启引导设置路由器 root（SSH）密码。
+// 仅 OpenWrt 主路由镜像执行；旁路由/容器模式跳过并返回 applied=false。
+func setRouterRootPassword(password string) (bool, error) {
+	if !routerIsOpenWrt() {
+		return false, nil
+	}
+	if len(password) < 8 || strings.ContainsAny(password, ":\n\r\x00") {
+		return false, fmt.Errorf("root 密码至少 8 位，且不能含冒号/换行")
+	}
+	if err := routerChpasswd(password); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ensureRouterFirewallTUN 面板启动时自愈：镜像首启/重建/导入后 utun zone
+// 丢失时自动补回并 reload firewall，不依赖人工改 UCI。非 OpenWrt 直接跳过。
+func ensureRouterFirewallTUN() error {
+	if !routerIsOpenWrt() {
+		return nil
+	}
+	fw, err := loadUCI("firewall")
+	if err != nil || !ensureTUNInLANZone(fw) {
+		return err
+	}
+	_, err = applyUCIChange([]string{"firewall"}, func(files map[string]*uciFile) error {
+		ensureTUNInLANZone(files["firewall"])
+		return nil
+	}, [][]string{{"/etc/init.d/firewall", "reload"}})
+	return err
 }
 
 type lanEditReq struct {
@@ -538,6 +685,8 @@ func routerStatus() map[string]any {
 	}
 
 	resp["interfaces"] = ifaces
+	resp["tun_zone_ok"] = tunInLANZone(firewall)
+	resp["available_devices"] = availableWANDevices(network, "")
 	resp["wans"] = wans
 	resp["lan"] = lan
 	resp["dhcp"] = dhcpInfo
@@ -599,13 +748,29 @@ func handleRouterWANSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	backup, err := applyUCIChange([]string{"network"}, func(files map[string]*uciFile) error {
+	backup, err := applyUCIChange([]string{"network", "firewall"}, func(files map[string]*uciFile) error {
 		f := files["network"]
 		s := f.find("interface", req.Name)
 		if s == nil {
 			s = &uciSection{Type: "interface", Name: req.Name, Options: map[string][]string{}}
 			f.Sections = append(f.Sections, s)
 		}
+		// device 必须落盘：缺 device 时 netifd 不知道拨号/取址走哪个物理口，
+		// 线路建了也起不来（mm 路由真机实测）。空值依次保留原值/自动挑空闲口。
+		device := req.Device
+		if device == "" {
+			device = s.get("device")
+		}
+		if device == "" {
+			if avail := availableWANDevices(f, req.Name); len(avail) > 0 {
+				device = avail[0]
+			}
+		}
+		if device == "" || !validWANDevice(device) {
+			return fmt.Errorf("找不到空闲物理网口给线路 %s，请在「网口」里填写 eth1 这类设备名", req.Name)
+		}
+		s.set("device", device)
+		ensureTUNInLANZone(files["firewall"])
 		s.set("proto", req.Proto)
 		// 清掉其它接入方式的残留字段，避免 netifd 误读
 		for _, k := range []string{"username", "password", "ipaddr", "netmask", "gateway", "dns"} {
@@ -640,7 +805,7 @@ func handleRouterWANSave(w http.ResponseWriter, r *http.Request) {
 			s.del("disabled")
 		}
 		return nil
-	}, [][]string{{"ubus", "call", "network", "reload"}})
+	}, [][]string{{"ubus", "call", "network", "reload"}, {"/etc/init.d/firewall", "reload"}})
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error(), "backup": backup})
 		return
@@ -664,7 +829,8 @@ func handleRouterLANSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	backup, err := applyUCIChange([]string{"network", "dhcp"}, func(files map[string]*uciFile) error {
+	backup, err := applyUCIChange([]string{"network", "dhcp", "firewall"}, func(files map[string]*uciFile) error {
+		ensureTUNInLANZone(files["firewall"])
 		lan := files["network"].find("interface", "lan")
 		if lan == nil {
 			return fmt.Errorf("找不到 LAN 接口配置")
@@ -686,7 +852,7 @@ func handleRouterLANSave(w http.ResponseWriter, r *http.Request) {
 		d.set("limit", strconv.Itoa(req.Limit))
 		d.set("leasetime", req.LeaseTime)
 		return nil
-	}, [][]string{{"ubus", "call", "network", "reload"}, {"/etc/init.d/dnsmasq", "restart"}})
+	}, [][]string{{"ubus", "call", "network", "reload"}, {"/etc/init.d/dnsmasq", "restart"}, {"/etc/init.d/firewall", "reload"}})
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error(), "backup": backup})
 		return

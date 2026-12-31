@@ -120,7 +120,7 @@ func presetRuleCatalog() []RuleItem {
 		// L4: 区域/GFW 域名兜底
 		{ID: "gfw", Name: "🧱 GFW 常见代理列表", Kind: "mrs_domain", Key: "mrs-gfw", URL: mrsDomainBase + "gfw.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "GFWList 代理域名集合"},
 		{ID: "non-cn", Name: "🌍 海外域名兜底 (geolocation-!cn)", Kind: "mrs_domain", Key: "mrs-non-cn", URL: mrsDomainBase + "geolocation-!cn.mrs", Target: "🚀 默认代理", Enabled: true, Desc: "非中国大陆主流海外域名"},
-		{ID: "cn-domain", Name: "🇨🇳 国内域名直连 (CN)", Kind: "mrs_domain", Key: "mrs-cn", URL: mrsDomainBase + "cn.mrs", Target: "DIRECT", Enabled: false, Desc: "中国大陆常见域名直连（MosDNS 已直连，透明网关下建议关闭防规则打架）"},
+		{ID: "cn-domain", Name: "🇨🇳 国内域名直连 (CN)", Kind: "mrs_domain", Key: "mrs-cn", URL: mrsDomainBase + "cn.mrs", Target: "DIRECT", Enabled: true, Desc: "中国大陆常见域名直连（baidu 等不走代理；主路由 TUN 全接管时必需，默认开，可在规则页关闭）"},
 		// L5: IP 规则（放所有域名之后，均自动 no-resolve）
 		{ID: "private-ip", Name: "🏠 私有 IP 直连 (Private)", Kind: "mrs_ipcidr", Key: "mrs-private-ip", URL: mrsIPBase + "private.mrs", Target: "DIRECT", Enabled: true, Desc: "保留/局域网 IP 段直连"},
 		{ID: "telegram-ip", Name: "📨 Telegram IP", Kind: "mrs_ipcidr", Key: "mrs-telegram-ip", URL: mrsIPBase + "telegram.mrs", Target: "🇭🇰 香港节点", Enabled: true, Desc: "Telegram 客户端直连 IP 段"},
@@ -240,6 +240,35 @@ func loadRulesState() RulesState {
 		st.Items = append([]RuleItem{quicItem}, st.Items...)
 		dirty = true
 	}
+	// 国内域名直连默认开：旧状态里完全没有 cn-domain 时补入并启用
+	// （导入 .251 规则到主路由后 baidu 走代理的根因）；用户已显式
+	// 保留该条目（哪怕关闭）时尊重其选择，不强行复活。
+	hasCNDomain := false
+	for i := range st.Items {
+		if st.Items[i].ID == "cn-domain" || sanitizeKey(st.Items[i].Key) == "mrs-cn" {
+			hasCNDomain = true
+			break
+		}
+	}
+	if !hasCNDomain {
+		cnItem := RuleItem{
+			ID: "cn-domain", Name: "🇨🇳 国内域名直连 (CN)", Kind: "mrs_domain",
+			Key: "mrs-cn", URL: mrsDomainBase + "cn.mrs", Target: "DIRECT", Enabled: true,
+			Desc: "中国大陆常见域名直连（baidu 等不走代理；主路由 TUN 全接管时必需，默认开，可在规则页关闭）",
+		}
+		insertAt := len(st.Items)
+		for i := range st.Items {
+			k := sanitizeKey(st.Items[i].Key)
+			if k == "mrs-gfw" || k == "mrs-non-cn" || st.Items[i].Kind == "mrs_ipcidr" || st.Items[i].Kind == "yaml_ipcidr" {
+				insertAt = i
+				break
+			}
+		}
+		st.Items = append(st.Items, RuleItem{})
+		copy(st.Items[insertAt+1:], st.Items[insertAt:])
+		st.Items[insertAt] = cnItem
+		dirty = true
+	}
 	if dirty {
 		_ = saveRulesStateFile(st)
 	}
@@ -331,7 +360,9 @@ func ruleLayerRank(it RuleItem) int {
 		return 44
 	}
 	if key == "mrs-cn" || strings.Contains(k, "/geosite/cn.") {
-		return 46
+		// 国内直连必须排在 gfw/non-cn 海外兜底之前，否则 baidu 等
+		// 国内域名可能先被海外兜底规则卷走（mm 路由真机实测）。
+		return 40
 	}
 	if strings.Contains(key, "@cn") || strings.HasSuffix(key, "-cn") ||
 		strings.Contains(key, "game-dl") || strings.Contains(key, "tracker") ||
