@@ -224,6 +224,13 @@ func renderTProxyNftRules(cfg DataPlaneConfig, panelPort int) string {
 		fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } tproxy ip6 to :%d meta mark set 0x%x accept\n", cfg.TProxyPort, cfg.TProxyMark)
 	}
 	sb.WriteString("  }\n")
+	// Input chain: drop direct connections to gateway_ip:tproxy_port that were NOT
+	// transparently redirected by prerouting (missing tproxy_mark), preventing LAN misuse.
+	sb.WriteString("\n  chain input {\n")
+	sb.WriteString("    type filter hook input priority filter; policy accept;\n")
+	fmt.Fprintf(&sb, "    meta mark 0x%x accept\n", cfg.TProxyMark)
+	fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } th dport %d drop\n", cfg.TProxyPort)
+	sb.WriteString("  }\n")
 	sb.WriteString("}\n")
 	return sb.String()
 }
@@ -438,15 +445,22 @@ func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
 			if len(oldSingBox) > 0 {
 				_ = atomicWriteFile(singboxCfgPath, oldSingBox, 0600)
 			}
+			svc := mihomoSvcName
+			if activeCore == "sing-box" {
+				svc = singboxSvcName
+			}
 			if oldCfg.Mode == "tproxy" {
+				_ = exec.Command("systemctl", "restart", svc).Run()
+				if !waitProxyServiceReady(svc, 15*time.Second) {
+					log.Printf("[dataplane] 回滚重启 %s 探活超时", svc)
+				}
 				_ = applyTProxyNetRules(oldCfg)
 			} else {
 				clearTProxyNetRules(newCfg)
-			}
-			if activeCore == "sing-box" {
-				_ = exec.Command("systemctl", "restart", singboxSvcName).Run()
-			} else {
-				_ = exec.Command("systemctl", "restart", mihomoSvcName).Run()
+				_ = exec.Command("systemctl", "restart", svc).Run()
+				if !waitProxyServiceReady(svc, 15*time.Second) {
+					log.Printf("[dataplane] 回滚重启 %s 探活超时", svc)
+				}
 			}
 			invalidateBackendCache()
 			writeJSON(w, 500, map[string]any{"ok": false, "error": reason + "（已自动回滚至原模式）"})
@@ -481,20 +495,15 @@ func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 3. Apply or clear nftables/iproute2 TPROXY rules
-		if newCfg.Mode == "tproxy" {
-			if err := applyTProxyNetRules(newCfg); err != nil {
-				rollback(err.Error())
-				return
-			}
-		} else {
-			clearTProxyNetRules(oldCfg)
-		}
-
-		// 4. Restart active proxy core & probe readiness
+		// 3. Zero-blackhole ordering:
+		// - Switching to TPROXY: restart & verify proxy core listening on :tproxy_port FIRST, then attach nft/ip rules.
+		// - Switching to TUN: remove nft/ip rules FIRST, then restart proxy core to bring up utun.
 		svc := mihomoSvcName
 		if activeCore == "sing-box" {
 			svc = singboxSvcName
+		}
+		if newCfg.Mode == "tun" {
+			clearTProxyNetRules(oldCfg)
 		}
 		if out, err := exec.Command("systemctl", "restart", svc).CombinedOutput(); err != nil {
 			rollback(fmt.Sprintf("重启 %s 失败: %v (%s)", svc, err, strings.TrimSpace(string(out))))
@@ -503,6 +512,12 @@ func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
 		if !waitProxyServiceReady(svc, 20*time.Second) {
 			rollback(fmt.Sprintf("%s 启动或 Clash API 探活超时", svc))
 			return
+		}
+		if newCfg.Mode == "tproxy" {
+			if err := applyTProxyNetRules(newCfg); err != nil {
+				rollback(err.Error())
+				return
+			}
 		}
 		invalidateBackendCache()
 

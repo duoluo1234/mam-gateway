@@ -19,8 +19,10 @@ const (
 	learnerCatProxy    = "proxy"
 	learnerCatOverride = "override"
 
-	defaultLearnerTTLSeconds = 7 * 24 * 3600 // 7 天自动过期
-	defaultLearnerMaxEntries = 5000          // 每类最多 5000 条（LRU 淘汰）
+	defaultLearnerTTLSeconds       = 7 * 24 * 3600 // 7 天自动过期
+	defaultLearnerMaxEntries       = 5000          // 每类最多 5000 条（LRU 淘汰）
+	defaultLearnerOverrideMinHits  = 2             // override 纠偏晋升阈值：至少命中 2 次防单次抖动误判
+	defaultLearnerCandidateTTLSecs = 24 * 3600     // 候选观察窗 24 小时
 )
 
 var (
@@ -40,18 +42,27 @@ type LearnedEntry struct {
 	Pinned    bool   `json:"pinned"`
 }
 
+type OverrideCandidate struct {
+	Hits     int   `json:"hits"`
+	LastSeen int64 `json:"last_seen"`
+}
+
 type DNSLearnerState struct {
-	TTLSeconds int                      `json:"ttl_seconds"`
-	MaxEntries int                      `json:"max_entries"`
-	UpdatedAt  int64                    `json:"updated_at"`
-	Entries    map[string]*LearnedEntry `json:"entries"` // key: lower-case domain
+	TTLSeconds         int                           `json:"ttl_seconds"`
+	MaxEntries         int                           `json:"max_entries"`
+	OverrideMinHits    int                           `json:"override_min_hits"`
+	UpdatedAt          int64                         `json:"updated_at"`
+	Entries            map[string]*LearnedEntry      `json:"entries"` // key: lower-case domain
+	OverrideCandidates map[string]*OverrideCandidate `json:"override_candidates,omitempty"`
 }
 
 func defaultDNSLearnerState() *DNSLearnerState {
 	return &DNSLearnerState{
-		TTLSeconds: defaultLearnerTTLSeconds,
-		MaxEntries: defaultLearnerMaxEntries,
-		Entries:    map[string]*LearnedEntry{},
+		TTLSeconds:         defaultLearnerTTLSeconds,
+		MaxEntries:         defaultLearnerMaxEntries,
+		OverrideMinHits:    defaultLearnerOverrideMinHits,
+		Entries:            map[string]*LearnedEntry{},
+		OverrideCandidates: map[string]*OverrideCandidate{},
 	}
 }
 
@@ -83,9 +94,15 @@ func loadDNSLearnerStateLocked() *DNSLearnerState {
 			if parsed.MaxEntries >= 100 && parsed.MaxEntries <= 50000 {
 				st.MaxEntries = parsed.MaxEntries
 			}
+			if parsed.OverrideMinHits >= 1 && parsed.OverrideMinHits <= 10 {
+				st.OverrideMinHits = parsed.OverrideMinHits
+			}
 			st.UpdatedAt = parsed.UpdatedAt
 			if parsed.Entries != nil {
 				st.Entries = parsed.Entries
+			}
+			if parsed.OverrideCandidates != nil {
+				st.OverrideCandidates = parsed.OverrideCandidates
 			}
 			return st
 		}
@@ -129,6 +146,30 @@ func recordLearnedDomain(st *DNSLearnerState, domain, category, source string, n
 	if category != learnerCatDirect && category != learnerCatProxy && category != learnerCatOverride {
 		return false, false
 	}
+	// 自动观测到的 override (NXDOMAIN) 需达到确认阈值（默认 2 次），防单次网络抖动误判 7 天走代理
+	if category == learnerCatOverride && source == "learn_override" {
+		minHits := st.OverrideMinHits
+		if minHits <= 0 {
+			minHits = defaultLearnerOverrideMinHits
+		}
+		if cur, exists := st.Entries[dom]; !exists || cur == nil || cur.Category != learnerCatOverride {
+			if st.OverrideCandidates == nil {
+				st.OverrideCandidates = map[string]*OverrideCandidate{}
+			}
+			cand := st.OverrideCandidates[dom]
+			if cand == nil || now-cand.LastSeen > defaultLearnerCandidateTTLSecs {
+				cand = &OverrideCandidate{Hits: 1, LastSeen: now}
+				st.OverrideCandidates[dom] = cand
+			} else {
+				cand.Hits++
+				cand.LastSeen = now
+			}
+			if cand.Hits < minHits {
+				return false, false
+			}
+			delete(st.OverrideCandidates, dom)
+		}
+	}
 	if cur, ok := st.Entries[dom]; ok && cur != nil {
 		if cur.Pinned {
 			if cur.Category == category {
@@ -169,6 +210,13 @@ func pruneDNSLearnerState(st *DNSLearnerState, now int64) int {
 	maxPerCat := st.MaxEntries
 	if maxPerCat <= 0 {
 		maxPerCat = defaultLearnerMaxEntries
+	}
+
+	// 0. Prune stale override candidates (>24h)
+	for dom, c := range st.OverrideCandidates {
+		if c == nil || now-c.LastSeen > defaultLearnerCandidateTTLSecs {
+			delete(st.OverrideCandidates, dom)
+		}
 	}
 
 	// 1. TTL expiry for unpinned entries
@@ -484,7 +532,7 @@ func handleDNSLearnerAPI(w http.ResponseWriter, r *http.Request) {
 				FirstSeen: now,
 				LastHit:   now,
 				Hits:      1,
-				Pinned:    true,
+				Pinned:    false,
 			}
 			st.Entries[dom] = cur
 		} else {

@@ -31,7 +31,17 @@ func TestDNSLearnerRecordPruneAndFlush(t *testing.T) {
 	recordLearnedDomain(st, "c.cn-test.com", learnerCatDirect, "learn_cn", now-50)
 	recordLearnedDomain(st, "d.cn-test.com", learnerCatDirect, "learn_cn", now-10)
 	recordLearnedDomain(st, "p.global-test.com", learnerCatProxy, "learn_proxy", now)
-	recordLearnedDomain(st, "ov.cn-broken.com", learnerCatOverride, "learn_override", now)
+	// First learn_override hit should stay in candidates and NOT promote yet
+	if added, changed := recordLearnedDomain(st, "ov.cn-broken.com", learnerCatOverride, "learn_override", now); added || changed {
+		t.Fatal("single learn_override hit must not immediately promote to override table")
+	}
+	if _, exists := st.Entries["ov.cn-broken.com"]; exists {
+		t.Fatal("ov.cn-broken.com should wait for threshold=2 before entering Entries")
+	}
+	// Second learn_override hit reaches threshold=2 and promotes
+	if added, _ := recordLearnedDomain(st, "ov.cn-broken.com", learnerCatOverride, "learn_override", now+5); !added {
+		t.Fatal("second learn_override hit should promote ov.cn-broken.com to override table")
+	}
 
 	// Pin an old entry so TTL/LRU never evicts it
 	st.Entries["b.cn-test.com"].Pinned = true

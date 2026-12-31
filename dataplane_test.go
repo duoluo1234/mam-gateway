@@ -69,6 +69,9 @@ func TestRenderTProxyNftRules(t *testing.T) {
 		"tcp dport { 22, 8080 } return",
 		"tproxy ip to :7893 meta mark set 0x1 accept",
 		"tproxy ip6 to :7893 meta mark set 0x1 accept",
+		"chain input {",
+		"meta mark 0x1 accept",
+		"meta l4proto { tcp, udp } th dport 7893 drop",
 	}
 	for _, m := range mustHave {
 		if !strings.Contains(rules, m) {

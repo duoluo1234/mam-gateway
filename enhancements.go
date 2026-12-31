@@ -1808,6 +1808,8 @@ func isAllowedSnapshotRestorePathMode(clean string, allowSecretRestore bool) boo
 		"etc/mam/dns-hosts-opt.json":      true,
 		"etc/mam/device-groups.json":      true,
 		"etc/mam/quic-block.json":         true,
+		"etc/mam/dataplane.json":          true,
+		"etc/mam/dns-learner.json":        true,
 		"etc/mam/forward-policy.json":     true,
 		"etc/mam/external-access.json":    true,
 		"etc/mam/snapshot-auto.json":      true,
