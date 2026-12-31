@@ -114,3 +114,27 @@ func TestParseLearnerSummaryLogs(t *testing.T) {
 		t.Fatalf("unexpected obs[2]: %+v", obs[2])
 	}
 }
+
+func TestDNSLearnerLogDedupPreventsFalseOverride(t *testing.T) {
+	st := defaultDNSLearnerState()
+	seen := map[string]int64{}
+	log1 := `2027-01-01T02:00:01Z	INFO	learn_override	{"qname": "flaky.cn-site.com.", "rcode": 3}`
+
+	// Re-polling the exact same 5-minute log line 3 times must NOT bypass threshold=2
+	for i := int64(0); i < 3; i++ {
+		ingestLearnerLogText(st, seen, log1, 1000+i*30)
+	}
+	if _, promoted := st.Entries["flaky.cn-site.com"]; promoted {
+		t.Fatal("duplicate polling of the same single NXDOMAIN log line must not promote to override")
+	}
+	if c := st.OverrideCandidates["flaky.cn-site.com"]; c == nil || c.Hits != 1 {
+		t.Fatalf("expected candidate hits=1 after dedup, got %+v", c)
+	}
+
+	// A genuinely new second NXDOMAIN event (different timestamp) promotes to override
+	log2 := `2027-01-01T02:01:05Z	INFO	learn_override	{"qname": "flaky.cn-site.com.", "rcode": 3}`
+	ingestLearnerLogText(st, seen, log1+"\n"+log2, 1100)
+	if e := st.Entries["flaky.cn-site.com"]; e == nil || e.Category != learnerCatOverride {
+		t.Fatalf("expected promotion after 2 distinct NXDOMAIN events, got %+v", e)
+	}
+}

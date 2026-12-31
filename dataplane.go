@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -110,6 +111,75 @@ func parseListenPortFromFlag() int {
 		}
 	}
 	return 80
+}
+
+// validateTProxyPort rejects ports that collide with management/core/inbound listeners
+// so the nftables input drop rule can never lock out the panel, SSH, DNS, or proxy APIs.
+func validateTProxyPort(port, panelPort int) error {
+	if port < 1024 || port > 65535 {
+		return fmt.Errorf("TPROXY 端口必须在 1024~65535 之间")
+	}
+	reserved := map[int]string{
+		22:   "SSH",
+		53:   "MosDNS",
+		7874: "内部 DNS",
+		7890: "Mixed 代理口",
+		9090: "Clash API",
+		9099: "MosDNS API",
+	}
+	if panelPort > 0 {
+		reserved[panelPort] = "m@m Web 面板"
+	}
+	if name, clash := reserved[port]; clash {
+		return fmt.Errorf("TPROXY 端口 %d 与 %s 端口冲突，请更换其他端口", port, name)
+	}
+	for _, it := range loadInboundsState().Items {
+		if it.Enabled && it.Port == port {
+			return fmt.Errorf("TPROXY 端口 %d 与已启用的自定义入站 (%s) 冲突，请更换其他端口", port, it.Name)
+		}
+	}
+	return nil
+}
+
+// isLocalTCPPortListening inspects /proc/net/tcp and /proc/net/tcp6 for a socket in
+// TCP_LISTEN (state 0x0A) bound to port, avoiding synthetic connects against TPROXY sockets.
+func isLocalTCPPortListening(port int) bool {
+	targetHex := fmt.Sprintf("%04X", port)
+	for _, procFile := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		f, err := os.Open(procFile)
+		if err != nil {
+			continue
+		}
+		sc := bufio.NewScanner(f)
+		first := true
+		for sc.Scan() {
+			if first {
+				first = false
+				continue
+			}
+			fields := strings.Fields(sc.Text())
+			if len(fields) < 4 || fields[3] != "0A" {
+				continue
+			}
+			if idx := strings.LastIndex(fields[1], ":"); idx >= 0 && strings.EqualFold(fields[1][idx+1:], targetHex) {
+				_ = f.Close()
+				return true
+			}
+		}
+		_ = f.Close()
+	}
+	return false
+}
+
+func waitTProxyPortListening(port int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if isLocalTCPPortListening(port) {
+			return true
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return isLocalTCPPortListening(port)
 }
 
 // probeTProxyCapability checks whether nft, ip, and kernel nft_tproxy are available
@@ -414,7 +484,11 @@ func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
 		oldCfg := loadDataPlaneConfig()
 		newCfg := oldCfg
 		newCfg.Mode = targetMode
-		if body.TProxyPort >= 1024 && body.TProxyPort <= 65535 {
+		if body.TProxyPort != 0 {
+			if err := validateTProxyPort(body.TProxyPort, parseListenPortFromFlag()); err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
 			newCfg.TProxyPort = body.TProxyPort
 		}
 		if body.EnableIPv6 != nil {
@@ -423,6 +497,10 @@ func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
 		newCfg = normalizeDataPlaneConfig(newCfg)
 
 		if newCfg.Mode == "tproxy" {
+			if err := validateTProxyPort(newCfg.TProxyPort, parseListenPortFromFlag()); err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
 			cap := probeTProxyCapability()
 			if !cap.Supported {
 				writeJSON(w, 400, map[string]any{"ok": false, "error": cap.Reason, "capability": cap})
@@ -449,21 +527,26 @@ func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
 			if activeCore == "sing-box" {
 				svc = singboxSvcName
 			}
+			rollbackOK := false
 			if oldCfg.Mode == "tproxy" {
 				_ = exec.Command("systemctl", "restart", svc).Run()
-				if !waitProxyServiceReady(svc, 15*time.Second) {
-					log.Printf("[dataplane] 回滚重启 %s 探活超时", svc)
+				if waitProxyServiceReady(svc, 15*time.Second) && waitTProxyPortListening(oldCfg.TProxyPort, 5*time.Second) {
+					rollbackOK = (applyTProxyNetRules(oldCfg) == nil)
 				}
-				_ = applyTProxyNetRules(oldCfg)
 			} else {
 				clearTProxyNetRules(newCfg)
 				_ = exec.Command("systemctl", "restart", svc).Run()
-				if !waitProxyServiceReady(svc, 15*time.Second) {
-					log.Printf("[dataplane] 回滚重启 %s 探活超时", svc)
-				}
+				rollbackOK = waitProxyServiceReady(svc, 15*time.Second)
+			}
+			if !rollbackOK {
+				log.Printf("[dataplane] 回滚重启 %s 探活失败，请人工检查", svc)
 			}
 			invalidateBackendCache()
-			writeJSON(w, 500, map[string]any{"ok": false, "error": reason + "（已自动回滚至原模式）"})
+			suffix := "（已自动回滚至原模式）"
+			if !rollbackOK {
+				suffix = "（自动回滚后代理核仍未就绪，请检查服务日志并手动恢复）"
+			}
+			writeJSON(w, 500, map[string]any{"ok": false, "rollback_ok": rollbackOK, "error": reason + suffix})
 		}
 
 		// 1. Persist new dataplane state & update Mihomo config
@@ -514,6 +597,10 @@ func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if newCfg.Mode == "tproxy" {
+			if !waitTProxyPortListening(newCfg.TProxyPort, 6*time.Second) {
+				rollback(fmt.Sprintf("%s 的 TPROXY 监听端口 :%d 未就绪", svc, newCfg.TProxyPort))
+				return
+			}
 			if err := applyTProxyNetRules(newCfg); err != nil {
 				rollback(err.Error())
 				return

@@ -117,3 +117,14 @@ func TestSaveLoadDataPlaneConfig(t *testing.T) {
 		t.Fatalf("loaded mismatch: %+v", got)
 	}
 }
+
+func TestValidateTProxyPortConflicts(t *testing.T) {
+	for _, bad := range []int{0, 80, 22, 53, 7874, 7890, 9090, 9099, 8080, 70000} {
+		if err := validateTProxyPort(bad, 8080); err == nil {
+			t.Fatalf("expected conflict/range error for port %d with panelPort=8080", bad)
+		}
+	}
+	if err := validateTProxyPort(7893, 8080); err != nil {
+		t.Fatalf("expected port 7893 valid, got: %v", err)
+	}
+}

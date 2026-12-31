@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -309,27 +311,74 @@ var (
 	reLearnerJSONQ   = regexp.MustCompile(`"msg"\s*:\s*"(learn_cn|learn_proxy|learn_override)".*?"(?:qname|query)"\s*:\s*"([A-Za-z0-9._-]+)"`)
 )
 
-// parseLearnerSummaryLogs extracts (tag, domain) observations from MosDNS query_summary output.
-func parseLearnerSummaryLogs(logText string) []struct{ Tag, Domain string } {
-	var out []struct{ Tag, Domain string }
+type learnerObs struct {
+	Tag      string
+	Domain   string
+	LineHash string // sha256 prefix of raw log line for idempotent watermark deduplication
+}
+
+func hashLogLine(raw string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(raw)))
+	return hex.EncodeToString(sum[:8])
+}
+
+// parseLearnerSummaryLogs extracts (tag, domain, lineHash) observations from MosDNS query_summary output.
+func parseLearnerSummaryLogs(logText string) []learnerObs {
+	var out []learnerObs
 	for _, raw := range strings.Split(logText, "\n") {
 		if !strings.Contains(raw, "learn_") {
 			continue
 		}
 		if m := reLearnerJSONQ.FindStringSubmatch(raw); len(m) == 3 {
 			if dom := normalizeLearnerDomain(m[2]); dom != "" {
-				out = append(out, struct{ Tag, Domain string }{m[1], dom})
+				out = append(out, learnerObs{Tag: m[1], Domain: dom, LineHash: hashLogLine(raw)})
 			}
 			continue
 		}
 		if m := reLearnerLogLine.FindStringSubmatch(raw); len(m) == 3 {
 			if dom := normalizeLearnerDomain(m[2]); dom != "" {
-				out = append(out, struct{ Tag, Domain string }{m[1], dom})
+				out = append(out, learnerObs{Tag: m[1], Domain: dom, LineHash: hashLogLine(raw)})
 			}
 		}
 	}
 	return out
 }
+
+// ingestLearnerLogText parses MosDNS logs and records only unseen log lines (watermark dedup),
+// preventing repeated 30s polls over a 5-minute log window from double-counting the same event.
+func ingestLearnerLogText(st *DNSLearnerState, seenLines map[string]int64, logText string, now int64) (added []string, mutated bool) {
+	// Evict seen line hashes older than 15 minutes (well beyond the 5-minute journalctl lookback)
+	for h, ts := range seenLines {
+		if now-ts > 900 {
+			delete(seenLines, h)
+		}
+	}
+	obs := parseLearnerSummaryLogs(logText)
+	seenAdded := map[string]bool{}
+	for _, o := range obs {
+		if o.LineHash != "" {
+			if _, dup := seenLines[o.LineHash]; dup {
+				continue
+			}
+			seenLines[o.LineHash] = now
+		}
+		cat := learnerSourceToCategory(o.Tag)
+		if cat == "" {
+			continue
+		}
+		isNew, changed := recordLearnedDomain(st, o.Domain, cat, o.Tag, now)
+		if isNew && !seenAdded[o.Domain] {
+			seenAdded[o.Domain] = true
+			added = append(added, o.Domain)
+		}
+		if isNew || changed {
+			mutated = true
+		}
+	}
+	return added, mutated
+}
+
+var dnsLearnerSeenLines = map[string]int64{}
 
 func learnerSourceToCategory(tag string) string {
 	switch tag {
@@ -371,23 +420,8 @@ func syncRouteLearner(forceReload bool) (added []string, counts map[string]int, 
 	now := time.Now().Unix()
 
 	logs := fetchRecentMosDNSLogs()
-	obs := parseLearnerSummaryLogs(logs)
-	anyMutated := false
-	seenAdded := map[string]bool{}
-	for _, o := range obs {
-		cat := learnerSourceToCategory(o.Tag)
-		if cat == "" {
-			continue
-		}
-		isNew, changed := recordLearnedDomain(st, o.Domain, cat, o.Tag, now)
-		if isNew && !seenAdded[o.Domain] {
-			seenAdded[o.Domain] = true
-			added = append(added, o.Domain)
-		}
-		if isNew || changed {
-			anyMutated = true
-		}
-	}
+	var anyMutated bool
+	added, anyMutated = ingestLearnerLogText(st, dnsLearnerSeenLines, logs, now)
 
 	pruned = pruneDNSLearnerState(st, now)
 	if pruned > 0 {
