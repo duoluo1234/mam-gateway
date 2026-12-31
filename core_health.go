@@ -95,6 +95,41 @@ func validateMihomoConfigFile(cfgPath string) error {
 	return nil
 }
 
+// syncCNDomainRuleToConfig 导入旧规则后把迁移补入的国内直连真正写进
+// Mihomo 配置：loadRulesState 只改 state 文件，config.yaml 里没有 mrs-cn
+// 时 baidu 仍走代理。仅在 state 已启用 cn-domain 而 config 缺失时重建
+// 规则段，其余情况不触碰用户配置。
+func syncCNDomainRuleToConfig(cfgPath string) error {
+	st := loadRulesState()
+	want := false
+	for _, it := range st.Items {
+		if it.Enabled && (it.ID == "cn-domain" || sanitizeKey(it.Key) == "mrs-cn") {
+			want = true
+			break
+		}
+	}
+	if !want || len(st.Items) == 0 {
+		return nil
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return nil
+	}
+	// 注意 mrs-cn-ip 含 mrs-cn 子串，必须精确匹配域名规则本身
+	if strings.Contains(string(raw), "RULE-SET,mrs-cn,") || strings.Contains(string(raw), "\n  mrs-cn:\n") {
+		return nil
+	}
+	normalizeRulesStateOrder(&st)
+	next, err := replaceRulesSectionInConfig(string(raw), st)
+	if err != nil {
+		return err
+	}
+	if next != string(raw) {
+		return atomicWriteFile(cfgPath, []byte(next), 0o600)
+	}
+	return nil
+}
+
 // procPIDsByCmdline 按 cmdline 子串找进程 PID（Linux /proc）。
 func procPIDsByCmdline(substr string) []int {
 	entries, err := os.ReadDir("/proc")

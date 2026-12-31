@@ -2536,6 +2536,9 @@ func restartCoreServices() error {
 	if secret, _, err := ensureMihomoControllerSecret(*mihomoCfgPath); err == nil && secret != "" {
 		*mihomoSecret = secret
 	}
+	if err := syncCNDomainRuleToConfig(*mihomoCfgPath); err != nil {
+		return fmt.Errorf("同步国内直连规则到 Mihomo 配置失败: %w", err)
+	}
 	if activeProxy == "mihomo" {
 		if err := validateMihomoConfigFile(*mihomoCfgPath); err != nil {
 			return err
