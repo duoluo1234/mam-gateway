@@ -1542,18 +1542,20 @@ func insertProviderEntry(cfgText string, entryLines []string, flowEntry string) 
 		out = append(out, entryLines...)
 		out = append(out, lines[gs:]...)
 	case strings.HasPrefix(strings.TrimSpace(rest), "{"):
-		// flow 父级：把新 provider 并入 flow map，不得在其后追加 block 条目（非法 YAML）
+		// flow 父级：空 {} 直接展开为标准 block 写法（兼容全新 Docker 模板）；非空 flow 并入 flow map
 		joined, flowEnd := flowSectionText(lines, ps, pe, rest)
 		inner, bracket, ok := flowInner(joined)
 		if !ok || bracket != '{' {
 			return "", fmt.Errorf("proxy-providers flow 写法无法解析，请先改为 block 写法")
 		}
-		merged := flowEntry
-		if strings.TrimSpace(inner) != "" {
-			merged += ", " + strings.TrimSpace(inner)
-		}
 		out = append(out, lines[:ps]...)
-		out = append(out, "proxy-providers: {"+merged+"}")
+		if strings.TrimSpace(inner) == "" {
+			out = append(out, "proxy-providers:")
+			out = append(out, entryLines...)
+		} else {
+			merged := flowEntry + ", " + strings.TrimSpace(inner)
+			out = append(out, "proxy-providers: {"+merged+"}")
+		}
 		out = append(out, lines[flowEnd:pe]...)
 		out = append(out, lines[pe:]...)
 	default:

@@ -633,7 +633,34 @@ func handleProxyDelay(w http.ResponseWriter, r *http.Request) {
 
 func extractProviderURLs(cfgText string) map[string]string {
 	res := map[string]string{}
+	cfgText = strings.ReplaceAll(cfgText, "\r\n", "\n")
 	lines := strings.Split(cfgText, "\n")
+	// 兼容 flow 写法: proxy-providers: {sub: {type: http, url: "...", ...}}
+	if ps, pe, rest := topLevelSectionRange(lines, "proxy-providers"); ps >= 0 && strings.HasPrefix(strings.TrimSpace(rest), "{") {
+		joined, _ := flowSectionText(lines, ps, pe, rest)
+		if inner, bracket, ok := flowInner(joined); ok && bracket == '{' {
+			for _, item := range splitYAMLFlowItems(inner) {
+				k, v, ok := parseYAMLKeyAt(strings.TrimSpace(item))
+				if !ok {
+					continue
+				}
+				pname := unquoteYAMLScalar(k)
+				if pname == "" {
+					continue
+				}
+				if subInner, sb, ok2 := flowInner(v); ok2 && sb == '{' {
+					for _, kv := range splitYAMLFlowItems(subInner) {
+						sk, sv, ok3 := parseYAMLKeyAt(strings.TrimSpace(kv))
+						if ok3 && sk == "url" {
+							res[pname] = unquoteYAMLScalar(sv)
+							break
+						}
+					}
+				}
+			}
+		}
+		return res
+	}
 	inProviders := false
 	curName := ""
 	for _, raw := range lines {
@@ -647,7 +674,7 @@ func extractProviderURLs(cfgText string) map[string]string {
 			continue
 		}
 		if strings.HasPrefix(raw, "  ") && !strings.HasPrefix(raw, "    ") && strings.HasSuffix(trim, ":") {
-			curName = strings.TrimSuffix(trim, ":")
+			curName = unquoteYAMLScalar(strings.TrimSuffix(trim, ":"))
 			continue
 		}
 		if curName != "" && strings.HasPrefix(raw, "    ") && !strings.HasPrefix(raw, "      ") && strings.HasPrefix(trim, "url:") {
