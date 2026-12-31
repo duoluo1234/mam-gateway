@@ -8534,57 +8534,81 @@
     return '<span class="wis-mono" style="display:inline-block;min-width:44px;text-align:center;font-size:11px;font-weight:700;padding:1px 6px;border-radius:6px;line-height:1.45;' + style + '">' + esc(t) + '</span>';
   }
 
-  function renderDNSAnswersCell(it) {
+  function splitDNSAnswers(it) {
+    var cnames = [];
+    var others = [];
+    var arr = Array.isArray(it.answers) ? it.answers : [];
+    var qt = String(it.qtype || '').toUpperCase();
+    arr.forEach(function (raw) {
+      var m = String(raw).match(/^(.*)\s+\(([A-Z0-9]+)\)$/);
+      if (!m) {
+        others.push({ val: String(raw), rt: '' });
+        return;
+      }
+      var val = m[1].replace(/\.$/, '');
+      var rt = m[2].toUpperCase();
+      if (rt === 'CNAME') {
+        cnames.push(val);
+      } else {
+        others.push({ val: val, rt: (rt !== qt ? rt : '') });
+      }
+    });
+    return { cnames: cnames, others: others };
+  }
+
+  function renderDNSCNameCell(cnames) {
+    if (!cnames || !cnames.length) {
+      return '<span class="wis-muted wis-mono">-</span>';
+    }
+    var txt = cnames.join(' → ');
+    return '<span class="wis-mono" style="font-size:12px;color:#fbbf24">' + esc(txt) + '</span>';
+  }
+
+  function renderDNSAnswersCell(it, others) {
     var tags = [];
     if (it.rcode && it.rcode !== 'NOERROR') {
       tags.push('<span class="wis-pill bad" style="font-size:11px;padding:1px 7px">' + esc(it.rcode) + '</span>');
     } else if (it.is_fakeip) {
       tags.push('<span class="wis-pill acc" style="font-size:11px;padding:1px 7px">Fake-IP</span>');
     }
-    var arr = Array.isArray(it.answers) ? it.answers : [];
-    if (!arr.length) {
-      if (it.answer_text && it.answer_text !== '-') {
-        tags.push('<span class="wis-mono" style="color:var(--w-fg)">' + esc(it.answer_text) + '</span>');
-      } else if (!tags.length) {
+    if (!others || !others.length) {
+      if (!tags.length) {
         return '<span class="wis-muted wis-mono">-</span>';
       }
       return '<div style="display:flex;align-items:center;gap:6px;overflow:hidden">' + tags.join('') + '</div>';
     }
+    var qt = String(it.qtype || 'A').toUpperCase();
+    var pillBg = qt === 'AAAA' ? 'rgba(168,85,247,.13)' : (qt === 'A' ? 'rgba(59,130,246,.13)' : 'rgba(148,163,184,.12)');
     var maxShow = 4;
-    var itemsHtml = arr.slice(0, maxShow).map(function (raw) {
-      var m = String(raw).match(/^(.*)\s+\(([A-Z0-9]+)\)$/);
-      if (!m) {
-        return '<span class="wis-mono" style="color:var(--w-fg);font-size:12px">' + esc(raw) + '</span>';
-      }
-      var val = m[1].replace(/\.$/, '');
-      var rt = m[2];
-      var rtColor = rt === 'CNAME' ? '#fbbf24' : (rt === 'A' ? '#60a5fa' : (rt === 'AAAA' ? '#c084fc' : 'var(--w-muted)'));
-      var rtBg = rt === 'CNAME' ? 'rgba(245,158,11,.13)' : (rt === 'A' ? 'rgba(59,130,246,.13)' : (rt === 'AAAA' ? 'rgba(168,85,247,.13)' : 'rgba(148,163,184,.12)'));
-      return '<span style="display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:6px;background:' + rtBg + ';max-width:240px;overflow:hidden;vertical-align:middle">' +
-        '<span class="wis-mono" style="font-size:10px;font-weight:700;color:' + rtColor + ';flex:0 0 auto">' + esc(rt) + '</span>' +
-        '<span class="wis-mono" style="font-size:12px;color:var(--w-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(val) + '</span>' +
+    var itemsHtml = others.slice(0, maxShow).map(function (o) {
+      return '<span style="display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:6px;background:' + pillBg + ';max-width:240px;overflow:hidden;vertical-align:middle">' +
+        (o.rt ? ('<span class="wis-mono" style="font-size:10px;font-weight:700;color:var(--w-muted);flex:0 0 auto">' + esc(o.rt) + '</span>') : '') +
+        '<span class="wis-mono" style="font-size:12px;color:var(--w-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(o.val) + '</span>' +
       '</span>';
     });
-    if (arr.length > maxShow) {
-      itemsHtml.push('<span class="wis-muted wis-mono" style="font-size:11px;flex:0 0 auto">+' + (arr.length - maxShow) + '</span>');
+    if (others.length > maxShow) {
+      itemsHtml.push('<span class="wis-muted wis-mono" style="font-size:11px;flex:0 0 auto">+' + (others.length - maxShow) + '</span>');
     }
     return '<div style="display:flex;align-items:center;flex-wrap:nowrap;gap:5px;overflow:hidden">' + tags.join('') + itemsHtml.join('') + '</div>';
   }
 
   function renderDNSQueryLogRows(entries) {
     if (!entries || !entries.length) {
-      return '<tr><td colspan="6" class="wis-muted" style="text-align:center;padding:28px">暂无实时查询记录（局域网设备发起 DNS 解析后将毫秒级自动出现，支持零侵入旁路抓包）</td></tr>';
+      return '<tr><td colspan="7" class="wis-muted" style="text-align:center;padding:28px">暂无实时查询记录（局域网设备发起 DNS 解析后将毫秒级自动出现，支持零侵入旁路抓包）</td></tr>';
     }
     return entries.map(function (it) {
-      var fullTitle = (it.rcode && it.rcode !== 'NOERROR' ? (it.rcode + ' · ') : '') + (it.answer_text || '-');
+      var sp = splitDNSAnswers(it);
+      var cnameTitle = sp.cnames.length ? sp.cnames.join(' → ') : '-';
+      var ansTitle = (it.rcode && it.rcode !== 'NOERROR' ? (it.rcode + ' · ') : '') + (sp.others.length ? sp.others.map(function (o) { return o.val; }).join(', ') : '-');
       return '<tr>' +
         '<td class="wis-mono wis-muted" style="font-size:12px;white-space:nowrap;vertical-align:middle">' + esc(formatDNSQueryTime(it.ts)) + '</td>' +
         '<td class="wis-mono" style="font-size:12px;white-space:nowrap;vertical-align:middle">' + esc(it.client_ip || '-') + '</td>' +
         '<td style="text-align:center;white-space:nowrap;vertical-align:middle">' + renderDNSQTypeBadge(it.qtype) + '</td>' +
-        '<td style="max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle" title="' + esc(it.domain || '') + '">' +
+        '<td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle" title="' + esc(it.domain || '') + '">' +
           '<span class="wis-mono" style="font-weight:500;font-size:12.5px;color:var(--w-fg)">' + esc(it.domain || '-') + '</span>' +
         '</td>' +
-        '<td style="max-width:480px;overflow:hidden;white-space:nowrap;vertical-align:middle" title="' + esc(fullTitle) + '">' + renderDNSAnswersCell(it) + '</td>' +
+        '<td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle" title="' + esc(cnameTitle) + '">' + renderDNSCNameCell(sp.cnames) + '</td>' +
+        '<td style="overflow:hidden;white-space:nowrap;vertical-align:middle" title="' + esc(ansTitle) + '">' + renderDNSAnswersCell(it, sp.others) + '</td>' +
         '<td style="text-align:right;white-space:nowrap;font-size:12.5px;vertical-align:middle">' + formatDNSLatencyCell(it.elapsed_ms) + '</td>' +
       '</tr>';
     }).join('');
@@ -8675,8 +8699,8 @@
           '</div>' +
         '</div>' +
         '<div style="overflow-x:auto;max-height:520px;overflow-y:auto">' +
-          '<table class="wis-tbl" style="table-layout:fixed;width:100%;min-width:860px">' +
-            '<thead><tr><th style="width:76px">时间</th><th style="width:118px">客户端</th><th style="width:68px;text-align:center">类型</th><th style="width:240px">查询域名</th><th>应答结果</th><th style="width:84px;text-align:right">耗时</th></tr></thead>' +
+          '<table class="wis-tbl" style="table-layout:fixed;width:100%;min-width:960px">' +
+            '<thead><tr><th style="width:74px">时间</th><th style="width:116px">客户端</th><th style="width:66px;text-align:center">类型</th><th style="width:220px">查询域名</th><th style="width:190px">CNAME</th><th>应答结果</th><th style="width:82px;text-align:right">耗时</th></tr></thead>' +
             '<tbody id="mos-qlog-tbody">' + renderDNSQueryLogRows(ql.entries || []) + '</tbody>' +
           '</table>' +
         '</div>';
