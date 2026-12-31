@@ -495,8 +495,8 @@ func startMosDNSAutoLearnLoop() {
 		defer ticker.Stop()
 		for range ticker.C {
 			cfg := loadMosDNSConfig()
-			if cfg.EnableAutoLearn && cfg.Mode == "realip-geoip" {
-				syncLearnedCNDomains(false)
+			if cfg.EnableAutoLearn {
+				syncRouteLearner(false)
 			}
 		}
 	}()
@@ -507,14 +507,18 @@ func handleMosDNSLearnSync(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
 		return
 	}
-	added, total, reloaded := syncLearnedCNDomains(true)
-	msg := fmt.Sprintf("同步完成：本次新收录 %d 个国内域名，累计已学习 %d 个", len(added), total)
+	added, counts, pruned, reloaded := syncRouteLearner(true)
+	total := counts[learnerCatDirect] + counts[learnerCatProxy] + counts[learnerCatOverride]
+	msg := fmt.Sprintf("同步完成：新学入 %d 条，清理过期 %d 条，累计 %d 条（直连 %d · 代理 %d · 纠偏 %d）",
+		len(added), pruned, total, counts[learnerCatDirect], counts[learnerCatProxy], counts[learnerCatOverride])
 	if reloaded {
 		msg += "（已自动重载 MosDNS 生效）"
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok":       true,
 		"added":    added,
+		"pruned":   pruned,
+		"counts":   counts,
 		"total":    total,
 		"reloaded": reloaded,
 		"message":  msg,

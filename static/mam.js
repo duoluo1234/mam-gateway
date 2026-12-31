@@ -8453,9 +8453,17 @@
       meaning = /Started/i.test(line) ? 'DNS 服务启动完成' : 'DNS 服务停止/准备重启';
       detail = '系统服务管理器状态变更';
     } else if (/learn_cn/i.test(line)) {
-      meaning = '自学习收录国内域名';
+      meaning = '自学习收录直连域名';
       var qL = (jObj && (jObj.query || jObj.qname)) ? String(jObj.query || jObj.qname) : '';
-      detail = (qL ? ('命中国内 IP：' + qL + ' → ') : '') + '已自动收录至自学习国内直连库';
+      detail = (qL ? ('命中国内 IP：' + qL + ' → ') : '') + '已收录至白盒学习「记忆直连」表';
+    } else if (/learn_proxy/i.test(line)) {
+      meaning = '自学习收录代理域名';
+      var qLP = (jObj && (jObj.query || jObj.qname)) ? String(jObj.query || jObj.qname) : '';
+      detail = (qLP ? ('非国内 IP：' + qLP + ' → ') : '') + '已收录至白盒学习「记忆代理」表';
+    } else if (/learn_override/i.test(line)) {
+      meaning = '自学习国内无解析自动纠偏';
+      var qLO = (jObj && (jObj.query || jObj.qname)) ? String(jObj.query || jObj.qname) : '';
+      detail = (qLO ? ('国内返回 NXDOMAIN：' + qLO + ' → ') : '') + '已提升至「纠偏层」转走代理';
     } else if (/429|too many requests/i.test(line)) {
       level = 'WARN';
       meaning = '上游 DoH 触发限流 (HTTP 429)';
@@ -8607,7 +8615,7 @@
         { key: 'enable_non_cn', stat: 'geosite_non_cn', title: '海外代理名单', tag: '交由代理', desc: '明确海外域名直接发 Fake-IP/境外 IP，交由代理分流' },
         { key: 'enable_ad_block', stat: 'ad_block', title: 'DNS 广告拦截', tag: '源头拦截', desc: '命中开源广告/追踪库直接返回空域名（按需开启）' },
         { key: 'enable_pcdn_block', stat: 'pcdn_domains', title: 'PCDN 屏蔽', tag: '源头拦截', desc: '拦截视频与网盘 PCDN 调度域名，防止偷跑上行带宽' },
-        { key: 'enable_auto_learn', stat: 'learned_cn', title: '国内域名自学习', tag: '智能学习', desc: 'Real-IP 智能分流查出国内 IP 的未知域名自动收录直连' }
+        { key: 'enable_auto_learn', stat: 'learned_cn', title: '白盒路由自动学习', tag: '智能学习', desc: '双向记忆直连/代理 + 国内无解析自动纠偏（7 天 TTL · 5000 LRU · 支持人工锁定）' }
       ];
       var actionLabels = { direct: '直连加速', proxy: '交由代理', realip: '境外真实IP', block: '源头拦截' };
       var customCardsHtml = cfg.custom_rulesets.map(function (cr, idx) {
@@ -8739,7 +8747,121 @@
             tabs.map(function (t) { return '<button class="wis-btn sm ' + (mosRuleKind === t[0] ? 'pri' : '') + '" data-k="' + t[0] + '">' + t[1] + '</button>'; }).join('') +
           '</div>' +
           '<textarea id="mos-reditor" class="wis-inp wis-mono" style="width:100%;box-sizing:border-box;min-height:240px;font-size:12.5px;line-height:1.55" placeholder="' + esc(placeholders[mosRuleKind] || '') + '">' + esc((rr.rules && rr.rules[mosRuleKind]) || '') + '</textarea>' +
+        '</div>' +
+        '<div class="wis-card" style="margin-top:14px" id="mos-learner-card">' +
+          '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">' +
+            '<div><div class="wis-h3">白盒路由自动学习（记忆直连 · 记忆代理 · 纠偏层）</div><div class="wis-sub" id="ml-meta">自动按 7 天 TTL 过期与 5000 条 LRU 淘汰，人工锁定条目永不过期</div></div>' +
+            '<div class="wis-row" style="gap:6px;flex-wrap:wrap">' +
+              '<button class="wis-btn sm" id="ml-sync">立即同步学习</button>' +
+              '<button class="wis-btn sm danger" id="ml-clear">清空非锁定</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="wis-row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">' +
+            '<button class="wis-btn sm pri ml-cat" data-c="all">全部 <span id="ml-c-all">0</span></button>' +
+            '<button class="wis-btn sm ml-cat" data-c="direct">记忆直连 <span id="ml-c-direct">0</span></button>' +
+            '<button class="wis-btn sm ml-cat" data-c="proxy">记忆代理 <span id="ml-c-proxy">0</span></button>' +
+            '<button class="wis-btn sm ml-cat" data-c="override">国内纠偏 <span id="ml-c-override">0</span></button>' +
+            '<button class="wis-btn sm ml-cat" data-c="pinned">已锁定 <span id="ml-c-pinned">0</span></button>' +
+            '<input class="wis-inp" id="ml-q" placeholder="搜索已学习域名…" style="flex:1;min-width:160px;max-width:260px;font-size:12px">' +
+          '</div>' +
+          '<div id="ml-list" style="max-height:320px;overflow:auto;border:1px solid var(--w-line);border-radius:10px;padding:6px">加载中…</div>' +
         '</div>';
+      (function initDNSLearnerPanel() {
+        var curCat = 'all', qTimer = null;
+        var catBadge = { direct: '<span class="wis-pill ok">记忆直连</span>', proxy: '<span class="wis-pill warn">记忆代理</span>', override: '<span class="wis-pill err">纠偏转代理</span>' };
+        var srcName = { learn_cn: '探测国内IP', learn_proxy: '探测非国内IP', learn_override: '国内NXDOMAIN纠偏', legacy_cn: '历史迁移', manual: '手动锁定' };
+        async function loadLearner() {
+          var qEl = document.getElementById('ml-q');
+          var qVal = qEl ? qEl.value.trim() : '';
+          var box = document.getElementById('ml-list');
+          if (!box) return;
+          try {
+            var res = await api('/dns/learner?category=' + encodeURIComponent(curCat) + '&q=' + encodeURIComponent(qVal));
+            var c = res.counts || {};
+            var setTxt = function (id, v) { var el = document.getElementById(id); if (el) el.textContent = String(v || 0); };
+            setTxt('ml-c-all', res.total || 0);
+            setTxt('ml-c-direct', c.direct || 0);
+            setTxt('ml-c-proxy', c.proxy || 0);
+            setTxt('ml-c-override', c.override || 0);
+            setTxt('ml-c-pinned', c.pinned || 0);
+            var entries = res.entries || [];
+            if (!entries.length) {
+              box.innerHTML = '<div class="wis-muted" style="padding:18px;text-align:center">暂无匹配的学习记录</div>';
+              return;
+            }
+            box.innerHTML = entries.map(function (e) {
+              var nextCat = e.category === 'direct' ? 'proxy' : 'direct';
+              return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--w-line);font-size:12.5px">' +
+                '<div style="min-width:0;flex:1">' +
+                  '<span class="wis-mono" style="font-weight:600;word-break:break-all">' + esc(e.domain) + '</span> ' +
+                  (catBadge[e.category] || '') + ' ' +
+                  (e.pinned ? '<span class="wis-pill">已锁定</span> ' : '') +
+                  '<span class="wis-muted" style="font-size:11.5px">' + esc(srcName[e.source] || e.source || '') + ' · 命中 ' + (e.hits || 1) + ' 次</span>' +
+                '</div>' +
+                '<div class="wis-row" style="gap:4px;flex:0 0 auto">' +
+                  '<button class="wis-btn sm ml-pin" data-d="' + esc(e.domain) + '" data-p="' + (e.pinned ? '0' : '1') + '" style="padding:2px 7px;font-size:11px">' + (e.pinned ? '解锁' : '锁定') + '</button>' +
+                  '<button class="wis-btn sm ml-flip" data-d="' + esc(e.domain) + '" data-c="' + nextCat + '" style="padding:2px 7px;font-size:11px">改' + (nextCat === 'direct' ? '直连' : '代理') + '</button>' +
+                  '<button class="wis-btn sm danger ml-del" data-d="' + esc(e.domain) + '" style="padding:2px 7px;font-size:11px">删</button>' +
+                '</div>' +
+              '</div>';
+            }).join('');
+            box.querySelectorAll('.ml-pin').forEach(function (btn) {
+              btn.onclick = async function () {
+                try {
+                  await api('/dns/learner/upsert', { method: 'POST', body: JSON.stringify({ domain: btn.dataset.d, pinned: btn.dataset.p === '1' }) });
+                  toast(btn.dataset.p === '1' ? '已锁定，永不过期' : '已解除锁定');
+                  loadLearner();
+                } catch (err) { toast(err.message, true); }
+              };
+            });
+            box.querySelectorAll('.ml-flip').forEach(function (btn) {
+              btn.onclick = async function () {
+                try {
+                  await api('/dns/learner/upsert', { method: 'POST', body: JSON.stringify({ domain: btn.dataset.d, category: btn.dataset.c, pinned: true }) });
+                  toast('已切换并锁定为' + (btn.dataset.c === 'direct' ? '直连' : '代理'));
+                  loadLearner();
+                } catch (err) { toast(err.message, true); }
+              };
+            });
+            box.querySelectorAll('.ml-del').forEach(function (btn) {
+              btn.onclick = async function () {
+                try {
+                  await api('/dns/learner/delete', { method: 'POST', body: JSON.stringify({ domain: btn.dataset.d }) });
+                  loadLearner();
+                } catch (err) { toast(err.message, true); }
+              };
+            });
+          } catch (err) {
+            box.innerHTML = '<div class="wis-muted" style="padding:12px">加载失败：' + esc(err.message) + '</div>';
+          }
+        }
+        root.querySelectorAll('.ml-cat').forEach(function (b) {
+          b.onclick = function () {
+            curCat = b.dataset.c;
+            root.querySelectorAll('.ml-cat').forEach(function (x) { x.classList.toggle('pri', x === b); });
+            loadLearner();
+          };
+        });
+        var qInp = document.getElementById('ml-q');
+        if (qInp) qInp.oninput = function () { clearTimeout(qTimer); qTimer = setTimeout(loadLearner, 200); };
+        var syncBtn = document.getElementById('ml-sync');
+        if (syncBtn) syncBtn.onclick = async function () {
+          syncBtn.disabled = true;
+          try { var r = await api('/dns/learner/sync', { method: 'POST' }); toast(r.message || '同步完成'); loadLearner(); }
+          catch (err) { toast(err.message, true); }
+          finally { syncBtn.disabled = false; }
+        };
+        var clrBtn = document.getElementById('ml-clear');
+        if (clrBtn) clrBtn.onclick = async function () {
+          if (!confirm('确认清空当前分类下所有未锁定的学习记录？')) return;
+          try {
+            var r = await api('/dns/learner/clear', { method: 'POST', body: JSON.stringify({ category: curCat === 'pinned' ? 'all' : curCat, include_pinned: false }) });
+            toast('已清理 ' + (r.removed || 0) + ' 条非锁定记录');
+            loadLearner();
+          } catch (err) { toast(err.message, true); }
+        };
+        loadLearner();
+      })();
       var autoGeoChk = document.getElementById('mos-auto-geo');
       var autoGeoSel = document.getElementById('mos-auto-geo-hrs');
       async function saveAutoGeoPrefs() {

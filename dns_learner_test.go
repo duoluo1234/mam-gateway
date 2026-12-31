@@ -1,0 +1,106 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDNSLearnerRecordPruneAndFlush(t *testing.T) {
+	tmp := t.TempDir()
+	oldState := dnsLearnerStatePath
+	oldRules := dnsLearnerRulesDir
+	dnsLearnerStatePath = filepath.Join(tmp, "dns-learner.json")
+	dnsLearnerRulesDir = filepath.Join(tmp, "rules")
+	t.Cleanup(func() {
+		dnsLearnerStatePath = oldState
+		dnsLearnerRulesDir = oldRules
+	})
+
+	st := defaultDNSLearnerState()
+	st.TTLSeconds = 3600
+	st.MaxEntries = 2
+	now := int64(100000)
+
+	// Record direct, proxy, override
+	if added, _ := recordLearnedDomain(st, "a.cn-test.com.", learnerCatDirect, "learn_cn", now-4000); !added {
+		t.Fatal("expected a.cn-test.com added")
+	}
+	recordLearnedDomain(st, "b.cn-test.com", learnerCatDirect, "learn_cn", now-100)
+	recordLearnedDomain(st, "c.cn-test.com", learnerCatDirect, "learn_cn", now-50)
+	recordLearnedDomain(st, "d.cn-test.com", learnerCatDirect, "learn_cn", now-10)
+	recordLearnedDomain(st, "p.global-test.com", learnerCatProxy, "learn_proxy", now)
+	recordLearnedDomain(st, "ov.cn-broken.com", learnerCatOverride, "learn_override", now)
+
+	// Pin an old entry so TTL/LRU never evicts it
+	st.Entries["b.cn-test.com"].Pinned = true
+	st.Entries["b.cn-test.com"].LastHit = now - 99999
+
+	// Automatic observation must not overwrite pinned entry category
+	recordLearnedDomain(st, "b.cn-test.com", learnerCatProxy, "learn_proxy", now)
+	if st.Entries["b.cn-test.com"].Category != learnerCatDirect {
+		t.Fatalf("pinned entry should keep direct category, got %s", st.Entries["b.cn-test.com"].Category)
+	}
+
+	// Prune: a.cn-test.com expires by TTL; unpinned direct has c & d (<= MaxEntries=2)
+	pruned := pruneDNSLearnerState(st, now)
+	if pruned != 1 {
+		t.Fatalf("expected 1 pruned (TTL), got %d", pruned)
+	}
+	if _, ok := st.Entries["a.cn-test.com"]; ok {
+		t.Fatal("expired a.cn-test.com should have been pruned")
+	}
+	if _, ok := st.Entries["b.cn-test.com"]; !ok {
+		t.Fatal("pinned b.cn-test.com must survive TTL/LRU")
+	}
+
+	// Add one more unpinned direct to trigger LRU eviction of oldest unpinned (c.cn-test.com)
+	recordLearnedDomain(st, "e.cn-test.com", learnerCatDirect, "learn_cn", now)
+	if p2 := pruneDNSLearnerState(st, now); p2 != 1 {
+		t.Fatalf("expected 1 LRU eviction, got %d", p2)
+	}
+	if _, ok := st.Entries["c.cn-test.com"]; ok {
+		t.Fatal("oldest unpinned c.cn-test.com should have been LRU-evicted")
+	}
+
+	// Flush rule files and verify contents
+	changed, err := flushDNSLearnerRuleFiles(st)
+	if err != nil || !changed {
+		t.Fatalf("flush failed: changed=%v err=%v", changed, err)
+	}
+	// Second flush with same state should report no change
+	if changed2, err := flushDNSLearnerRuleFiles(st); err != nil || changed2 {
+		t.Fatalf("expected idempotent flush, got changed=%v err=%v", changed2, err)
+	}
+
+	ovBytes, _ := os.ReadFile(filepath.Join(dnsLearnerRulesDir, "learned_override.txt"))
+	if !strings.Contains(string(ovBytes), "full:ov.cn-broken.com") {
+		t.Fatalf("missing override domain in learned_override.txt: %s", string(ovBytes))
+	}
+	prxBytes, _ := os.ReadFile(filepath.Join(dnsLearnerRulesDir, "learned_proxy.txt"))
+	if !strings.Contains(string(prxBytes), "full:p.global-test.com") {
+		t.Fatalf("missing proxy domain in learned_proxy.txt: %s", string(prxBytes))
+	}
+}
+
+func TestParseLearnerSummaryLogs(t *testing.T) {
+	sample := `
+2026-12-31T12:00:01Z	INFO	learn_cn	{"qname": "api.example.cn.", "qtype": 1}
+{"level":"info","msg":"learn_proxy","qname":"app.foreign.io."}
+2026-12-31T12:00:03Z	INFO	learn_override	qname="broken.cn-site.com." rcode=3
+`
+	obs := parseLearnerSummaryLogs(sample)
+	if len(obs) != 3 {
+		t.Fatalf("expected 3 parsed observations, got %d: %+v", len(obs), obs)
+	}
+	if obs[0].Tag != "learn_cn" || obs[0].Domain != "api.example.cn" {
+		t.Fatalf("unexpected obs[0]: %+v", obs[0])
+	}
+	if obs[1].Tag != "learn_proxy" || obs[1].Domain != "app.foreign.io" {
+		t.Fatalf("unexpected obs[1]: %+v", obs[1])
+	}
+	if obs[2].Tag != "learn_override" || obs[2].Domain != "broken.cn-site.com" {
+		t.Fatalf("unexpected obs[2]: %+v", obs[2])
+	}
+}

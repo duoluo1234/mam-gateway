@@ -287,6 +287,8 @@ func ensureMosDNSRuleFiles() {
 		"block_domains.txt",
 		"pcdn_domains.txt",
 		"learned_cn.txt",
+		"learned_proxy.txt",
+		"learned_override.txt",
 		"hosts.txt",
 		"geosite_cn.txt",
 		"geosite_non_cn.txt",
@@ -311,8 +313,8 @@ func renderMosDNSYAML(cfg MosDNSConfig) string {
 
 	b.WriteString("log:\n")
 	effLogLevel := cfg.LogLevel
-	if cfg.Mode == "realip-geoip" && cfg.EnableAutoLearn && effLogLevel == "warn" {
-		// 自学习模式下仅对漏网 CN 域名输出 query_summary 摘要（常规查询零日志，不影响 11 万 QPS）
+	if cfg.EnableAutoLearn && effLogLevel == "warn" {
+		// 自学习模式下仅对未知域名探测与纠偏分支输出 query_summary 摘要（常规命中零日志，不影响 QPS）
 		effLogLevel = "info"
 	}
 	b.WriteString(fmt.Sprintf("  level: %s\n", effLogLevel))
@@ -352,6 +354,8 @@ func renderMosDNSYAML(cfg MosDNSConfig) string {
 	}
 	if cfg.EnableAutoLearn {
 		writeDomainSet("learned_cn", "learned_cn.txt")
+		writeDomainSet("learned_proxy", "learned_proxy.txt")
+		writeDomainSet("learned_override", "learned_override.txt")
 	}
 
 	b.WriteString("  - tag: geoip_cn\n")
@@ -551,6 +555,10 @@ func renderMosDNSYAML(cfg MosDNSConfig) string {
 		}
 		b.WriteString("      - exec: $forward_remote\n")
 		b.WriteString("      - matches: \"!resp_ip $geoip_cn\"\n")
+		if cfg.EnableAutoLearn {
+			b.WriteString("        exec: query_summary learn_proxy\n")
+			b.WriteString("      - matches: \"!resp_ip $geoip_cn\"\n")
+		}
 		b.WriteString("        exec: accept\n")
 		if cfg.EnableAutoLearn {
 			b.WriteString("      - exec: query_summary learn_cn\n")
@@ -619,12 +627,32 @@ func renderMosDNSYAML(cfg MosDNSConfig) string {
 		b.WriteString("        exec: goto query_local\n")
 	}
 	if cfg.EnableAutoLearn {
+		// 纠偏层优先于 geosite_cn：将国内无解析或异常的域名自动转走代理
+		b.WriteString("      - matches: qname $learned_override\n")
+		b.WriteString("        exec: goto query_foreign\n")
 		b.WriteString("      - matches: qname $learned_cn\n")
 		b.WriteString("        exec: goto query_local\n")
+		b.WriteString("      - matches: qname $learned_proxy\n")
+		b.WriteString("        exec: goto query_foreign\n")
 	}
 	if cfg.EnableCN {
 		b.WriteString("      - matches: qname $geosite_cn\n")
-		b.WriteString("        exec: goto query_local\n")
+		if cfg.EnableAutoLearn {
+			// 国内名单查本地；若返回 NXDOMAIN(rcode 3) 则尝试海外纠偏并记录 learn_override
+			b.WriteString("        exec: $query_local\n")
+			b.WriteString("      - matches:\n")
+			b.WriteString("          - qname $geosite_cn\n")
+			b.WriteString("          - rcode 3\n")
+			b.WriteString("        exec: query_summary learn_override\n")
+			b.WriteString("      - matches:\n")
+			b.WriteString("          - qname $geosite_cn\n")
+			b.WriteString("          - rcode 3\n")
+			b.WriteString("        exec: goto query_foreign\n")
+			b.WriteString("      - matches: qname $geosite_cn\n")
+			b.WriteString("        exec: accept\n")
+		} else {
+			b.WriteString("        exec: goto query_local\n")
+		}
 	}
 	if cfg.EnableNonCN {
 		b.WriteString("      - matches: qname $geosite_non_cn\n")
