@@ -160,8 +160,8 @@ verify_release_tarball() {
   fi
   {
     printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'
-    printf '%s' "$MAM_RELEASE_PUBKEY_B64" | base64 -d
-  } | base64 | tr -d '\n' | fold -w 64 | awk 'BEGIN{print "-----BEGIN PUBLIC KEY-----"}{print}END{print "-----END PUBLIC KEY-----"}' > "${tmp_dir}/release-pub.pem"
+    printf '%s' "$MAM_RELEASE_PUBKEY_B64" | openssl base64 -d -A
+  } | openssl base64 | awk 'BEGIN{print "-----BEGIN PUBLIC KEY-----"}{print}END{print "-----END PUBLIC KEY-----"}' > "${tmp_dir}/release-pub.pem"
   if ! openssl pkeyutl -verify -pubin -inkey "${tmp_dir}/release-pub.pem" -rawin -in "${tmp_dir}/SHA256SUMS.txt" -sigfile "${tmp_dir}/SHA256SUMS.txt.sig" >/dev/null 2>&1; then
     echo "❌ SHA256SUMS.txt.sig 官方 Ed25519 签名校验失败，文件可能被镜像篡改，已中止安装" >&2
     exit 1
