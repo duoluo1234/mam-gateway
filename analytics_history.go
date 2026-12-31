@@ -156,9 +156,7 @@ func pruneAndFlushAnalyticsLocked(force bool) {
 	}
 
 	_ = os.MkdirAll(filepath.Dir(analyticsHistoryFile), 0o755)
-	tmp := analyticsHistoryFile + ".tmp"
-	if os.WriteFile(tmp, b, 0o644) == nil {
-		_ = os.Rename(tmp, analyticsHistoryFile)
+	if atomicWriteFile(analyticsHistoryFile, b, 0o644) == nil {
 		analyticsDirty = false
 		analyticsLastFlushT = now
 	}

@@ -597,7 +597,7 @@ func ensureMihomoOverrideDestination() {
 func applyProxyQUICBlock(enable bool) error {
 	_ = os.MkdirAll("/etc/mam", 0o755)
 	b, _ := json.MarshalIndent(map[string]any{"enabled": enable, "updated_at": time.Now().Unix()}, "", "  ")
-	_ = os.WriteFile(quicBlockStateFile, append(b, '\n'), 0o644)
+	_ = atomicWriteFile(quicBlockStateFile, append(b, '\n'), 0o644)
 
 	if enable {
 		if !isProxyQUICBlockActiveInKernel() {

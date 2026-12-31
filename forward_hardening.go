@@ -165,7 +165,7 @@ func ensureForwardPolicyUnit(binPath string) error {
 	if err := os.MkdirAll(filepath.Dir(forwardPolicyUnitPath), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(forwardPolicyUnitPath, []byte(unit), 0o644); err != nil {
+	if err := atomicWriteFile(forwardPolicyUnitPath, []byte(unit), 0o644); err != nil {
 		return err
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {

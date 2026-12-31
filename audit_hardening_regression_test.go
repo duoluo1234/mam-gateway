@@ -387,8 +387,18 @@ func TestLegacyEmptyMixedInboundClampedToLoopback(t *testing.T) {
 		}},
 	}
 	yml := buildMihomoListenersYAML(st)
-	if !strings.Contains(yml, "listen: 127.0.0.1") {
-		t.Fatalf("empty-cred mixed inbound must be clamped to 127.0.0.1 in Mihomo YAML:\n%s", yml)
+	// 真解析（含重复键检测）：旧断言只 Contains，漏掉了 type:/listen: 重复键回归
+	doc := mustParseYAML(t, yml)
+	listeners := yamlList(t, doc["listeners"], "listeners")
+	if len(listeners) != 1 {
+		t.Fatalf("expected 1 listener, got %d:\n%s", len(listeners), yml)
+	}
+	l0 := yamlMap(t, listeners[0], "listener")
+	if l0["type"] != "mixed" || l0["listen"] != "127.0.0.1" {
+		t.Fatalf("empty-cred mixed must be type=mixed listen=127.0.0.1, got %v:\n%s", l0, yml)
+	}
+	if _, hasUsers := l0["users"]; hasUsers {
+		t.Fatalf("empty-cred mixed must not emit users:\n%s", yml)
 	}
 	if err := saveInboundsStateFile(st); err != nil {
 		t.Fatal(err)

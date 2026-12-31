@@ -183,7 +183,7 @@ func buildMihomoListenersYAML(st InboundsState) string {
 	var b strings.Builder
 	b.WriteString("listeners:\n")
 	for _, db := range dnsBindings {
-		b.WriteString(fmt.Sprintf("  - name: %s\n", db.Tag))
+		b.WriteString(fmt.Sprintf("  - name: %q\n", db.Tag))
 		b.WriteString("    type: socks\n")
 		b.WriteString(fmt.Sprintf("    port: %d\n", db.Port))
 		b.WriteString("    listen: \"127.0.0.1\"\n")
@@ -195,47 +195,54 @@ func buildMihomoListenersYAML(st InboundsState) string {
 		if listen == "" {
 			listen = "0.0.0.0"
 		}
+		// 存量/导入的无凭据 mixed 严禁开放监听：头部 listen 直接收紧为回环。
+		// 切勿在分支里再追加 type:/listen:，会生成重复键的非法 YAML 被 Mihomo 拒绝。
+		mixedNoCred := it.Protocol == "mixed" &&
+			(strings.TrimSpace(it.Username) == "" || strings.TrimSpace(it.Secret) == "")
+		if mixedNoCred {
+			listen = "127.0.0.1"
+		}
 		name := sanitizeKey(it.ID)
 		if name == "" {
 			name = fmt.Sprintf("inb-%d", it.Port)
 		}
-		b.WriteString(fmt.Sprintf("  - name: %s\n", name))
+		b.WriteString(fmt.Sprintf("  - name: %q\n", name))
 		if it.Protocol != "vless-ws" && it.Protocol != "vless-reality" {
-			b.WriteString(fmt.Sprintf("    type: %s\n", it.Protocol))
+			b.WriteString(fmt.Sprintf("    type: %q\n", it.Protocol))
 		}
 		b.WriteString(fmt.Sprintf("    port: %d\n", it.Port))
-		b.WriteString(fmt.Sprintf("    listen: \"%s\"\n", listen))
+		b.WriteString(fmt.Sprintf("    listen: %q\n", listen))
 		switch it.Protocol {
 		case "shadowsocks":
 			cipher := it.Cipher
 			if cipher == "" {
 				cipher = "aes-256-gcm"
 			}
-			b.WriteString(fmt.Sprintf("    cipher: \"%s\"\n", cipher))
-			b.WriteString(fmt.Sprintf("    password: \"%s\"\n", it.Secret))
+			b.WriteString(fmt.Sprintf("    cipher: %q\n", cipher))
+			b.WriteString(fmt.Sprintf("    password: %q\n", it.Secret))
 			b.WriteString("    udp: true\n")
 		case "trojan":
 			b.WriteString("    users:\n")
-			b.WriteString(fmt.Sprintf("      - username: home\n        password: \"%s\"\n", it.Secret))
-			b.WriteString(fmt.Sprintf("    certificate: \"%s\"\n", it.CertPath))
-			b.WriteString(fmt.Sprintf("    private-key: \"%s\"\n", it.KeyPath))
+			b.WriteString(fmt.Sprintf("      - username: home\n        password: %q\n", it.Secret))
+			b.WriteString(fmt.Sprintf("    certificate: %q\n", it.CertPath))
+			b.WriteString(fmt.Sprintf("    private-key: %q\n", it.KeyPath))
 		case "vless":
 			b.WriteString("    users:\n")
-			b.WriteString(fmt.Sprintf("      - username: home\n        uuid: \"%s\"\n", it.Secret))
-			b.WriteString(fmt.Sprintf("    certificate: \"%s\"\n", it.CertPath))
-			b.WriteString(fmt.Sprintf("    private-key: \"%s\"\n", it.KeyPath))
+			b.WriteString(fmt.Sprintf("      - username: home\n        uuid: %q\n", it.Secret))
+			b.WriteString(fmt.Sprintf("    certificate: %q\n", it.CertPath))
+			b.WriteString(fmt.Sprintf("    private-key: %q\n", it.KeyPath))
 		case "vless-ws":
 			wsPath := it.WSPath
 			if wsPath == "" {
 				wsPath = "/ws"
 			}
 			b.WriteString("    type: vless\n")
-			b.WriteString(fmt.Sprintf("    ws-path: \"%s\"\n", wsPath))
+			b.WriteString(fmt.Sprintf("    ws-path: %q\n", wsPath))
 			b.WriteString("    users:\n")
-			b.WriteString(fmt.Sprintf("      - username: home\n        uuid: \"%s\"\n", it.Secret))
+			b.WriteString(fmt.Sprintf("      - username: home\n        uuid: %q\n", it.Secret))
 			if it.TLS && it.CertPath != "" && it.KeyPath != "" {
-				b.WriteString(fmt.Sprintf("    certificate: \"%s\"\n", it.CertPath))
-				b.WriteString(fmt.Sprintf("    private-key: \"%s\"\n", it.KeyPath))
+				b.WriteString(fmt.Sprintf("    certificate: %q\n", it.CertPath))
+				b.WriteString(fmt.Sprintf("    private-key: %q\n", it.KeyPath))
 			} else {
 				b.WriteString("    allow-insecure: true\n")
 			}
@@ -251,24 +258,20 @@ func buildMihomoListenersYAML(st InboundsState) string {
 			}
 			b.WriteString("    type: vless\n")
 			b.WriteString("    users:\n")
-			b.WriteString(fmt.Sprintf("      - username: home\n        uuid: \"%s\"\n        flow: \"%s\"\n", it.Secret, flow))
+			b.WriteString(fmt.Sprintf("      - username: home\n        uuid: %q\n        flow: %q\n", it.Secret, flow))
 			b.WriteString("    reality-config:\n")
-			b.WriteString(fmt.Sprintf("      dest: \"%s:%d\"\n", hHost, hPort))
-			b.WriteString(fmt.Sprintf("      private-key: \"%s\"\n", it.PrivateKey))
+			b.WriteString(fmt.Sprintf("      dest: %q\n", fmt.Sprintf("%s:%d", hHost, hPort)))
+			b.WriteString(fmt.Sprintf("      private-key: %q\n", it.PrivateKey))
 			b.WriteString("      short-id:\n")
-			b.WriteString(fmt.Sprintf("        - \"%s\"\n", it.ShortID))
+			b.WriteString(fmt.Sprintf("        - %q\n", it.ShortID))
 			b.WriteString("      server-names:\n")
-			b.WriteString(fmt.Sprintf("        - \"%s\"\n", sni))
+			b.WriteString(fmt.Sprintf("        - %q\n", sni))
 		case "mixed":
-			if strings.TrimSpace(it.Username) != "" && strings.TrimSpace(it.Secret) != "" {
-				b.WriteString("    type: mixed\n")
+			if !mixedNoCred {
 				b.WriteString("    users:\n")
 				b.WriteString(fmt.Sprintf("      - username: %q\n        password: %q\n", it.Username, it.Secret))
-			} else {
-				// 存量/导入的无凭据 mixed 严禁开放 0.0.0.0 监听，强制收紧为仅本机回环
-				b.WriteString("    type: mixed\n")
-				b.WriteString("    listen: 127.0.0.1\n")
 			}
+			// mixedNoCred 时不写 users，listen 已在头部收紧为 127.0.0.1
 		}
 	}
 	return b.String()
@@ -294,11 +297,15 @@ func replaceListenersSectionInConfig(cfgText string, st InboundsState) string {
 		return cfgText
 	}
 	wrapped := beginMark + "\n" + block + endMark + "\n\n"
-	if idx := strings.Index(cfgText, "\nproxy-providers:"); idx >= 0 {
-		return cfgText[:idx+1] + wrapped + cfgText[idx+1:]
-	}
-	if idx := strings.Index(cfgText, "\nproxy-groups:"); idx >= 0 {
-		return cfgText[:idx+1] + wrapped + cfgText[idx+1:]
+	// 锚点须识别引号键（"proxy-providers":），且只认顶层键，避免插进嵌套段
+	lines := strings.Split(cfgText, "\n")
+	for _, anchor := range []string{"proxy-providers", "proxy-groups"} {
+		if start, _, _ := topLevelSectionRange(lines, anchor); start >= 0 {
+			out := append([]string{}, lines[:start]...)
+			out = append(out, strings.Split(strings.TrimSuffix(wrapped, "\n"), "\n")...)
+			out = append(out, lines[start:]...)
+			return strings.Join(out, "\n")
+		}
 	}
 	return cfgText + "\n" + wrapped
 }
@@ -915,41 +922,20 @@ func buildHomeExportConfigs(it InboundItem, host string, port int, homeCIDR, mod
 		}
 		cred := base64.StdEncoding.EncodeToString([]byte(cipher + ":" + it.Secret))
 		shareURI = fmt.Sprintf("ss://%s@%s:%d#%s", cred, host, port, label)
-		clashProxy = fmt.Sprintf(`  - name: "🏠 %s"
-    type: ss
-    server: %s
-    port: %d
-    cipher: %s
-    password: "%s"
-    udp: true`, it.Name, host, port, cipher, it.Secret)
+		clashProxy = fmt.Sprintf("  - name: %q\n    type: ss\n    server: %q\n    port: %d\n    cipher: %q\n    password: %q\n    udp: true", "🏠 "+it.Name, host, port, cipher, it.Secret)
 		sbOut = map[string]any{
 			"type": "shadowsocks", "tag": "home-gw", "server": host, "server_port": port, "method": cipher, "password": it.Secret,
 		}
 	case "trojan":
 		shareURI = fmt.Sprintf("trojan://%s@%s:%d?sni=%s&allowInsecure=1#%s", url.QueryEscape(it.Secret), host, port, url.QueryEscape(sni), label)
-		clashProxy = fmt.Sprintf(`  - name: "🏠 %s"
-    type: trojan
-    server: %s
-    port: %d
-    password: "%s"
-    sni: %s
-    skip-cert-verify: true
-    udp: true`, it.Name, host, port, it.Secret, sni)
+		clashProxy = fmt.Sprintf("  - name: %q\n    type: trojan\n    server: %q\n    port: %d\n    password: %q\n    sni: %q\n    skip-cert-verify: true\n    udp: true", "🏠 "+it.Name, host, port, it.Secret, sni)
 		sbOut = map[string]any{
 			"type": "trojan", "tag": "home-gw", "server": host, "server_port": port, "password": it.Secret,
 			"tls": map[string]any{"enabled": true, "server_name": sni, "insecure": true},
 		}
 	case "vless":
 		shareURI = fmt.Sprintf("vless://%s@%s:%d?encryption=none&security=tls&sni=%s&allowInsecure=1#%s", it.Secret, host, port, url.QueryEscape(sni), label)
-		clashProxy = fmt.Sprintf(`  - name: "🏠 %s"
-    type: vless
-    server: %s
-    port: %d
-    uuid: %s
-    tls: true
-    servername: %s
-    skip-cert-verify: true
-    udp: true`, it.Name, host, port, it.Secret, sni)
+		clashProxy = fmt.Sprintf("  - name: %q\n    type: vless\n    server: %q\n    port: %d\n    uuid: %q\n    tls: true\n    servername: %q\n    skip-cert-verify: true\n    udp: true", "🏠 "+it.Name, host, port, it.Secret, sni)
 		sbOut = map[string]any{
 			"type": "vless", "tag": "home-gw", "server": host, "server_port": port, "uuid": it.Secret,
 			"tls": map[string]any{"enabled": true, "server_name": sni, "insecure": true},
@@ -964,7 +950,7 @@ func buildHomeExportConfigs(it InboundItem, host string, port int, homeCIDR, mod
 		tlsLine := "    tls: false\n"
 		if useTLS {
 			sec = "tls"
-			tlsLine = fmt.Sprintf("    tls: true\n    servername: %s\n    skip-cert-verify: true\n", sni)
+			tlsLine = fmt.Sprintf("    tls: true\n    servername: %q\n    skip-cert-verify: true\n", sni)
 		}
 		shareURI = fmt.Sprintf("vless://%s@%s:%d?encryption=none&security=%s&type=ws&path=%s&host=%s%s#%s",
 			it.Secret, host, port, sec, url.QueryEscape(wsPath), url.QueryEscape(sni),
@@ -974,17 +960,7 @@ func buildHomeExportConfigs(it InboundItem, host string, port int, homeCIDR, mod
 				}
 				return ""
 			}(), label)
-		clashProxy = fmt.Sprintf(`  - name: "🏠 %s"
-    type: vless
-    server: %s
-    port: %d
-    uuid: %s
-%s    network: ws
-    ws-opts:
-      path: %s
-      headers:
-        Host: %s
-    udp: true`, it.Name, host, port, it.Secret, tlsLine, wsPath, sni)
+		clashProxy = fmt.Sprintf("  - name: %q\n    type: vless\n    server: %q\n    port: %d\n    uuid: %q\n%s    network: ws\n    ws-opts:\n      path: %q\n      headers:\n        Host: %q\n    udp: true", "🏠 "+it.Name, host, port, it.Secret, tlsLine, wsPath, sni)
 		sbOut = map[string]any{
 			"type": "vless", "tag": "home-gw", "server": host, "server_port": port, "uuid": it.Secret,
 			"transport": map[string]any{"type": "ws", "path": wsPath, "headers": map[string]string{"Host": sni}},
@@ -1003,20 +979,7 @@ func buildHomeExportConfigs(it InboundItem, host string, port int, homeCIDR, mod
 		}
 		shareURI = fmt.Sprintf("vless://%s@%s:%d?encryption=none&flow=%s&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp#%s",
 			it.Secret, host, port, url.QueryEscape(flow), url.QueryEscape(rSNI), url.QueryEscape(it.PublicKey), url.QueryEscape(it.ShortID), label)
-		clashProxy = fmt.Sprintf(`  - name: "🏠 %s"
-    type: vless
-    server: %s
-    port: %d
-    uuid: %s
-    network: tcp
-    tls: true
-    udp: true
-    flow: %s
-    servername: %s
-    client-fingerprint: chrome
-    reality-opts:
-      public-key: %s
-      short-id: %s`, it.Name, host, port, it.Secret, flow, rSNI, it.PublicKey, it.ShortID)
+		clashProxy = fmt.Sprintf("  - name: %q\n    type: vless\n    server: %q\n    port: %d\n    uuid: %q\n    network: tcp\n    tls: true\n    udp: true\n    flow: %q\n    servername: %q\n    client-fingerprint: chrome\n    reality-opts:\n      public-key: %q\n      short-id: %q", "🏠 "+it.Name, host, port, it.Secret, flow, rSNI, it.PublicKey, it.ShortID)
 		sbOut = map[string]any{
 			"type":        "vless",
 			"tag":         "home-gw",
@@ -1041,13 +1004,7 @@ func buildHomeExportConfigs(it InboundItem, host string, port int, homeCIDR, mod
 			authPart = url.QueryEscape(it.Username) + ":" + url.QueryEscape(it.Secret) + "@"
 		}
 		shareURI = fmt.Sprintf("socks5://%s%s:%d#%s", authPart, host, port, label)
-		clashProxy = fmt.Sprintf(`  - name: "🏠 %s"
-    type: socks5
-    server: %s
-    port: %d
-    username: "%s"
-    password: "%s"
-    udp: true`, it.Name, host, port, it.Username, it.Secret)
+		clashProxy = fmt.Sprintf("  - name: %q\n    type: socks5\n    server: %q\n    port: %d\n    username: %q\n    password: %q\n    udp: true", "🏠 "+it.Name, host, port, it.Username, it.Secret)
 		sbOut = map[string]any{
 			"type": "socks", "tag": "home-gw", "server": host, "server_port": port, "username": it.Username, "password": it.Secret,
 		}
@@ -1057,14 +1014,8 @@ func buildHomeExportConfigs(it InboundItem, host string, port int, homeCIDR, mod
 	if mode == "home_proxy" {
 		finalRule = fmt.Sprintf("🏠 %s", it.Name)
 	}
-	clashYAML = fmt.Sprintf(`# m@m 回家客户端配置（模式：%s）
-proxies:
-%s
-
-rules:
-  - IP-CIDR,%s,🏠 %s,no-resolve
-  - MATCH,%s
-`, mode, clashProxy, homeCIDR, it.Name, finalRule)
+	clashYAML = fmt.Sprintf("# m@m 回家客户端配置（模式：%s）\nproxies:\n%s\n\nrules:\n  - %q\n  - %q\n", mode, clashProxy,
+		fmt.Sprintf("IP-CIDR,%s,🏠 %s,no-resolve", homeCIDR, it.Name), "MATCH,"+finalRule)
 
 	sbFinal := "direct"
 	if mode == "home_proxy" {

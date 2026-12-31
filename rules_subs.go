@@ -187,20 +187,24 @@ func loadRulesState() RulesState {
 	b, err := os.ReadFile(*rulesStatePath)
 	if err != nil {
 		if os.IsNotExist(err) {
+			// 仅全新安装（文件不存在）才播种默认规则并落盘
 			st := defaultRulesState()
 			_ = saveRulesStateFile(st)
 			return st
 		}
-		return defaultRulesState()
+		// 读失败（权限/IO）不复活默认：返回空，绝不把默认 32 条写回覆盖用户状态
+		return RulesState{Items: []RuleItem{}}
 	}
 	var st RulesState
 	if jerr := json.Unmarshal(b, &st); jerr != nil {
-		// 文件已存在但 JSON 损坏：仅在 .corrupt 不存在时保留原件备份，不反复覆盖
+		// 文件已存在但 JSON 损坏/为空/为 [] 等非对象：仅在 .corrupt 不存在时保留原件备份，
+		// 内存返回空列表且不落盘——旧行为返回默认 32 条，后续任何保存都会把默认写回，
+		// 用户清空/损坏前的真实状态被静默复活覆盖。
 		corruptPath := *rulesStatePath + ".corrupt"
 		if _, statErr := os.Stat(corruptPath); os.IsNotExist(statErr) {
 			_ = os.WriteFile(corruptPath, b, 0o600)
 		}
-		return defaultRulesState()
+		return RulesState{Items: []RuleItem{}}
 	}
 	// 用户主动清空全部规则时（Items 为空数组），保持空列表不再强行复活 32 条默认规则
 	if len(st.Items) == 0 {
@@ -381,11 +385,59 @@ func ensureNormalizedRulesStateOrder() bool {
 	return true
 }
 
-func buildRulesSectionYAML(st RulesState) string {
-	return buildRulesSectionYAMLWithPinned(st, nil)
+// coreGroupTargets 是规则生成时实际可用的核心出口：
+// 用户删/改名 🚀 默认代理 / 🐟 漏网之鱼 后，生成器不得再硬编码引用不存在的组
+// （悬空引用会让 Mihomo reload 整体拒绝），必须回退到现存组/静态节点/DIRECT。
+type coreGroupTargets struct {
+	Default string // 规则集拉取与 custom-proxy 的出口
+	Final   string // MATCH 兜底出口
 }
 
-func buildRulesSectionYAMLWithPinned(st RulesState, pinnedTargets map[string]string) string {
+func resolveCoreGroupTargets(cfgText string) coreGroupTargets {
+	groups := collectSectionItemNames(cfgText, "proxy-groups")
+	statics := collectSectionItemNames(cfgText, "proxies")
+	has := func(n string) bool {
+		for _, g := range groups {
+			if g == n {
+				return true
+			}
+		}
+		return false
+	}
+	first := "DIRECT"
+	if len(groups) > 0 {
+		first = groups[0]
+	} else if len(statics) > 0 {
+		first = statics[0]
+	}
+	def := first
+	if has("🚀 默认代理") {
+		def = "🚀 默认代理"
+	} else if has("🐟 漏网之鱼") {
+		def = "🐟 漏网之鱼"
+	}
+	fin := first
+	if has("🐟 漏网之鱼") {
+		fin = "🐟 漏网之鱼"
+	} else if has("🚀 默认代理") {
+		fin = "🚀 默认代理"
+	}
+	return coreGroupTargets{Default: def, Final: fin}
+}
+
+func buildRulesSectionYAML(st RulesState) string {
+	// 无配置上下文时（仅测试/独立生成）沿用默认组名；真实保存路径走
+	// replaceRulesSectionInConfig，按现存组解析回退。
+	return buildRulesSectionYAMLWithPinned(st, nil, coreGroupTargets{Default: "🚀 默认代理", Final: "🐟 漏网之鱼"})
+}
+
+func buildRulesSectionYAMLWithPinned(st RulesState, pinnedTargets map[string]string, targets coreGroupTargets) string {
+	if targets.Default == "" {
+		targets.Default = "DIRECT"
+	}
+	if targets.Final == "" {
+		targets.Final = targets.Default
+	}
 	var rp strings.Builder
 	rp.WriteString("rule-providers:\n")
 	rp.WriteString("  custom-direct:\n")
@@ -423,7 +475,9 @@ func buildRulesSectionYAMLWithPinned(st RulesState, pinnedTargets map[string]str
 		rp.WriteString("    type: http\n")
 		rp.WriteString(fmt.Sprintf("    format: %s\n", format))
 		rp.WriteString(fmt.Sprintf("    behavior: %s\n", beh))
-		rp.WriteString("    proxy: \"🚀 默认代理\"\n")
+		if targets.Default != "DIRECT" {
+			rp.WriteString(fmt.Sprintf("    proxy: %q\n", targets.Default))
+		}
 		rp.WriteString(fmt.Sprintf("    url: %q\n", strings.TrimSpace(it.URL)))
 		rp.WriteString(fmt.Sprintf("    path: ./ruleset/%s.%s\n", key, ext))
 		rp.WriteString("    interval: 86400\n")
@@ -436,7 +490,7 @@ func buildRulesSectionYAMLWithPinned(st RulesState, pinnedTargets map[string]str
 	rl.WriteString("  - IP-CIDR,1.12.12.12/32,DIRECT,no-resolve\n")
 	rl.WriteString("  - IP-CIDR,119.29.29.29/32,DIRECT,no-resolve\n")
 	rl.WriteString("  - RULE-SET,custom-direct,DIRECT\n")
-	rl.WriteString("  - RULE-SET,custom-proxy,🚀 默认代理\n")
+	rl.WriteString(fmt.Sprintf("  - %q\n", "RULE-SET,custom-proxy,"+targets.Default))
 	// 分层注入 cf-auto-direct：必须排在 AI / TG / 流媒体 / GFW 等明确代理规则组之后，
 	// 但在 mrs-cloudflare / mrs-non-cn / IP 兜底规则之前，避免把被墙或锁区 CF 站强拉直连。
 	cfAutoInserted := false
@@ -496,7 +550,7 @@ func buildRulesSectionYAMLWithPinned(st RulesState, pinnedTargets map[string]str
 	rl.WriteString("  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\n")
 	rl.WriteString("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n")
 	rl.WriteString("  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve\n")
-	rl.WriteString("  - MATCH,🐟 漏网之鱼\n")
+	rl.WriteString(fmt.Sprintf("  - %q\n", "MATCH,"+targets.Final))
 	return rp.String() + rl.String()
 }
 
@@ -517,40 +571,22 @@ func syncPinnedNodeGroups(cfgText string, st RulesState) (string, map[string]str
 		}
 	}
 
+	// 已知出口 = 内置 + 现存组 + 静态节点（block/flow/引号键/name 非首键均识别，
+	// 否则会把现存组误判为节点名再生成 🎯 虚拟组，或反之漏判悬空引用）
 	known := map[string]bool{
 		"DIRECT": true, "REJECT": true, "REJECT-DROP": true, "PASS": true, "COMPATIBLE": true,
 	}
-	inGroups, inStatic := false, false
-	for _, raw := range strings.Split(cfgText, "\n") {
-		trim := strings.TrimSpace(raw)
-		if !strings.HasPrefix(raw, " ") && strings.HasSuffix(trim, ":") {
-			inGroups = (trim == "proxy-groups:")
-			inStatic = (trim == "proxies:")
-			continue
-		}
-		if (inGroups || inStatic) && strings.HasPrefix(raw, "  - name:") {
-			n := strings.Trim(strings.TrimSpace(strings.TrimPrefix(raw, "  - name:")), `"'`)
-			if n != "" {
-				known[n] = true
-			}
-		}
+	for _, n := range collectSectionItemNames(cfgText, "proxy-groups") {
+		known[n] = true
+	}
+	for _, n := range collectSectionItemNames(cfgText, "proxies") {
+		known[n] = true
 	}
 
-	provMap := extractProviderURLs(cfgText)
-	var provNames []string
-	for k := range provMap {
-		if strings.TrimSpace(k) != "" {
-			provNames = append(provNames, k)
-		}
-	}
+	provNames := extractProviderNamesAll(cfgText)
 	sort.Strings(provNames)
 
-	fallbackTarget := "DIRECT"
-	if known["🚀 默认代理"] {
-		fallbackTarget = "🚀 默认代理"
-	} else if known["🐟 漏网之鱼"] {
-		fallbackTarget = "🐟 漏网之鱼"
-	}
+	fallbackTarget := resolveCoreGroupTargets(cfgText).Default
 
 	pinnedMap := map[string]string{}
 	var pinnedOrder []string
@@ -563,8 +599,19 @@ func syncPinnedNodeGroups(cfgText string, st RulesState) (string, map[string]str
 			continue
 		}
 		if _, exists := pinnedMap[t]; !exists {
-			if len(provNames) == 0 {
-				// 无订阅/无地区组（如全新开箱态）时，不可生成悬空 🎯 虚拟组，安全降级到默认代理组/DIRECT
+			// 核心组/地区组名是组名而非节点名：组被删/改名后回退现存出口，
+			// 不得生成 🎯 虚拟组去匹配同名节点（几乎必然匹配不到且掩盖悬空引用）
+			isGroupName := protectedGroups[t]
+			if !isGroupName {
+				for _, spec := range globalRegionSpecs {
+					if spec.Name == t {
+						isGroupName = true
+						break
+					}
+				}
+			}
+			if isGroupName || len(provNames) == 0 {
+				// 无订阅或目标为已删组名时，不可生成悬空 🎯 虚拟组，安全降级到现存核心组/DIRECT
 				pinnedMap[t] = fallbackTarget
 			} else {
 				pinnedMap[t] = "🎯 " + t
@@ -580,21 +627,25 @@ func syncPinnedNodeGroups(cfgText string, st RulesState) (string, map[string]str
 	blk.WriteString(pinnedBlockStart + "\n")
 	for _, node := range pinnedOrder {
 		gName := pinnedMap[node]
-		escaped := strings.ReplaceAll(regexp.QuoteMeta(node), `\`, `\\`)
-		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
 		blk.WriteString(fmt.Sprintf("  - name: %q\n", gName))
 		blk.WriteString("    type: select\n")
 		blk.WriteString("    hidden: true\n")
-		blk.WriteString("    use: [" + strings.Join(provNames, ", ") + "]\n")
-		blk.WriteString(fmt.Sprintf("    filter: \"^%s$\"\n", escaped))
+		blk.WriteString("    use: " + quoteYAMLList(provNames) + "\n")
+		blk.WriteString(fmt.Sprintf("    filter: %q\n", "^"+regexp.QuoteMeta(node)+"$"))
 	}
 	blk.WriteString(pinnedBlockEnd + "\n")
 
+	// 插入点：🐟 漏网之鱼 之前；无此组时插到 proxy-groups 段尾（段外插入会生成非法结构）
 	anchor := "  - name: \"🐟 漏网之鱼\""
 	if idx := strings.Index(cfgText, anchor); idx >= 0 {
 		cfgText = cfgText[:idx] + blk.String() + cfgText[idx:]
-	} else if idx := strings.Index(cfgText, "\nrule-providers:"); idx >= 0 {
-		cfgText = cfgText[:idx+1] + blk.String() + cfgText[idx+1:]
+	} else if lines := strings.Split(cfgText, "\n"); true {
+		if gs, ge, _ := topLevelSectionRange(lines, "proxy-groups"); gs >= 0 {
+			out := append([]string{}, lines[:ge]...)
+			out = append(out, strings.Split(strings.TrimSuffix(blk.String(), "\n"), "\n")...)
+			out = append(out, lines[ge:]...)
+			cfgText = strings.Join(out, "\n")
+		}
 	}
 	return cfgText, pinnedMap
 }
@@ -618,20 +669,44 @@ func extractManagedBlock(text, beginMark, endMark string) string {
 // extractTrailingTopLevelSectionsAfterRules 按顶层 YAML 块过滤保留 rule-providers:/rules: 之后
 // （含夹在 rule-providers 与 rules 之间）的所有手写顶层段（如 tunnels:/listeners:/sniffer: 等），
 // 跳过 rule-providers 与 rules 本身，彻底避免生成重复 rules: 键或截断自定义段。
+// 引号键（"rules":）与 flow 段同样识别；段前注释随保留段一起保留，
+// 被跳过段的注释随段丢弃，文末游离注释保留。
 func extractTrailingTopLevelSectionsAfterRules(section string) string {
 	lines := strings.Split(strings.ReplaceAll(section, "\r\n", "\n"), "\n")
 	var kept []string
-	curKey := ""
+	var pending []string // 尚未归属的注释/空行，归下一段所有
 	skipCurrent := true
+	seenSection := false
 	for _, ln := range lines {
-		isTopLevel := ln != "" && ln[0] != ' ' && ln[0] != '\t' && ln[0] != '#' && ln[0] != '-'
-		if isTopLevel {
-			if colon := strings.IndexByte(ln, ':'); colon > 0 {
-				curKey = strings.Trim(strings.TrimSpace(ln[:colon]), `"'`)
-				skipCurrent = (curKey == "rule-providers" || curKey == "rules")
+		trim := strings.TrimSpace(ln)
+		if trim == "" || strings.HasPrefix(trim, "#") {
+			pending = append(pending, ln)
+			continue
+		}
+		if key, _, ok := topLevelYAMLKey(ln); ok {
+			seenSection = true
+			skipCurrent = (key == "rule-providers" || key == "rules")
+			if !skipCurrent {
+				kept = append(kept, pending...)
+				kept = append(kept, ln)
 			}
+			pending = nil
+			continue
+		}
+		if !seenSection {
+			// 段首之前的游离内容（不应出现）直接丢弃，避免生成非法顶层行
+			pending = nil
+			continue
 		}
 		if !skipCurrent {
+			kept = append(kept, pending...)
+			kept = append(kept, ln)
+		}
+		pending = nil
+	}
+	// 文末注释保留（哪怕最后一段被跳过，注释本身无害且可能是用户备忘）
+	for _, ln := range pending {
+		if strings.HasPrefix(strings.TrimSpace(ln), "#") {
 			kept = append(kept, ln)
 		}
 	}
@@ -648,24 +723,29 @@ func replaceRulesSectionInConfig(cfgText string, st RulesState) (string, error) 
 	quicBlk := extractManagedBlock(cfgText, quicBlockBeginMark, quicBlockEndMark)
 
 	cfgText, pinnedMap := syncPinnedNodeGroups(cfgText, st)
-	idx := strings.Index(cfgText, "\nrule-providers:")
-	if idx < 0 {
-		if strings.HasPrefix(cfgText, "rule-providers:") {
-			idx = 0
-		} else if rIdx := strings.Index(cfgText, "\nrules:"); rIdx >= 0 {
-			idx = rIdx + 1
-		} else {
-			cfgText = strings.TrimRight(cfgText, "\n") + "\n\n"
-			idx = len(cfgText)
+	targets := resolveCoreGroupTargets(cfgText)
+	// 定位第一个顶层 rule-providers:/rules:（引号键/flow 均可），其后全部重建，
+	// 其它手写顶层段由 extractTrailing 保留——字面锚点 "\nrule-providers:" 会漏掉
+	// 引号键写法，导致旧段残留生成重复 rules: 键。
+	lines := strings.Split(strings.ReplaceAll(cfgText, "\r\n", "\n"), "\n")
+	cut := -1
+	for i, ln := range lines {
+		if key, _, ok := topLevelYAMLKey(ln); ok && (key == "rule-providers" || key == "rules") {
+			cut = i
+			break
 		}
+	}
+	var head, trailing string
+	if cut < 0 {
+		head = strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n\n"
 	} else {
-		idx++ // keep leading newline
+		head = strings.Join(lines[:cut], "\n")
+		if head != "" {
+			head += "\n"
+		}
+		trailing = extractTrailingTopLevelSectionsAfterRules(strings.Join(lines[cut:], "\n"))
 	}
-	trailing := ""
-	if idx < len(cfgText) {
-		trailing = extractTrailingTopLevelSectionsAfterRules(cfgText[idx:])
-	}
-	out := cfgText[:idx] + buildRulesSectionYAMLWithPinned(st, pinnedMap) + trailing
+	out := head + buildRulesSectionYAMLWithPinned(st, pinnedMap, targets) + trailing
 	if clientPolBlk != "" || quicBlk != "" {
 		if rIdx := strings.Index(out, "\nrules:\n"); rIdx >= 0 {
 			ins := rIdx + len("\nrules:\n")
@@ -681,107 +761,233 @@ func replaceRulesSectionInConfig(cfgText string, st RulesState) (string, error) 
 // syncCoreSelectorGroups keeps "🚀 默认代理" and "🐟 漏网之鱼" member lists aligned
 // with all defined region/business proxy groups, static nodes (e.g. ECMP), DIRECT,
 // and all configured proxy-providers (via `use:`) so single nodes can be selected directly.
+// 核心组缺失时不生成对它的引用（🐟 成员不再硬塞不存在的 🚀）；
+// block / flow 条目 / 整段 flow / 引号键写法均同步，且不产生重复 proxies:/use: 键。
 func syncCoreSelectorGroups(cfgText string) string {
+	cfgText = strings.ReplaceAll(cfgText, "\r\n", "\n")
 	lines := strings.Split(cfgText, "\n")
-	inGroups := false
-	inStaticProxies := false
+	gs, ge, rest := topLevelSectionRange(lines, "proxy-groups")
+	if gs < 0 {
+		return cfgText
+	}
+
 	var allGroups []string
-	var staticNodes []string
-	for _, raw := range lines {
-		trim := strings.TrimSpace(raw)
-		if !strings.HasPrefix(raw, " ") && strings.HasSuffix(trim, ":") {
-			inGroups = (trim == "proxy-groups:")
-			inStaticProxies = (trim == "proxies:")
-			continue
-		}
-		if inStaticProxies && strings.HasPrefix(raw, "  - name:") {
-			name := strings.Trim(strings.TrimSpace(strings.TrimPrefix(raw, "  - name:")), `"'`)
-			if name != "" {
-				staticNodes = append(staticNodes, name)
-			}
-			continue
-		}
-		if !inGroups {
-			continue
-		}
-		if strings.HasPrefix(raw, "  - name:") {
-			name := strings.TrimSpace(strings.TrimPrefix(raw, "  - name:"))
-			name = strings.Trim(name, `"'`)
-			if name != "" && name != "🚀 默认代理" && name != "🐟 漏网之鱼" && !strings.HasPrefix(name, "🎯 ") {
-				allGroups = append(allGroups, name)
-			}
+	groupSet := map[string]bool{}
+	for _, n := range collectSectionItemNames(cfgText, "proxy-groups") {
+		groupSet[n] = true
+		if n != "🚀 默认代理" && n != "🐟 漏网之鱼" && !strings.HasPrefix(n, "🎯 ") {
+			allGroups = append(allGroups, n)
 		}
 	}
-	// 即使没有任何地区/业务组（allGroups 为空），也要继续同步，清理 🚀 默认代理 / 🐟 漏网之鱼 中已删除组的悬空引用
-	provMap := extractProviderURLs(cfgText)
-	var provNames []string
-	for k := range provMap {
-		if strings.TrimSpace(k) != "" {
-			provNames = append(provNames, k)
-		}
-	}
+	staticNodes := collectSectionItemNames(cfgText, "proxies")
+	provNames := extractProviderNamesAll(cfgText)
 	sort.Strings(provNames)
 
-	formatList := func(items []string) string {
-		q := make([]string, 0, len(items))
-		for _, it := range items {
-			q = append(q, fmt.Sprintf("%q", it))
+	dedupe := func(in []string) []string {
+		seen := map[string]bool{}
+		var out []string
+		for _, x := range in {
+			if x != "" && !seen[x] {
+				seen[x] = true
+				out = append(out, x)
+			}
 		}
-		return "[" + strings.Join(q, ", ") + "]"
+		return out
 	}
-	defaultMembers := append(append([]string{}, allGroups...), staticNodes...)
-	defaultMembers = append(defaultMembers, "DIRECT")
-	finalMembers := append([]string{"🚀 默认代理"}, defaultMembers...)
+	defaultMembers := dedupe(append(append(append([]string{}, allGroups...), staticNodes...), "DIRECT"))
+	finalMembers := defaultMembers
+	if groupSet["🚀 默认代理"] {
+		finalMembers = dedupe(append([]string{"🚀 默认代理"}, defaultMembers...))
+	}
+	membersFor := func(name string) []string {
+		if name == "🐟 漏网之鱼" {
+			return finalMembers
+		}
+		return defaultMembers
+	}
+	isCore := func(name string) bool {
+		return name == "🚀 默认代理" || name == "🐟 漏网之鱼"
+	}
 
+	// 整段 flow：proxy-groups: [{...}, {...}]（可跨行）→ 转 block 条目逐个改写核心组，
+	// 其余组 flow 原文保留，避免整段不同步或生成重复键。
+	if strings.HasPrefix(strings.TrimSpace(rest), "[") {
+		joined, flowEnd := flowSectionText(lines, gs, ge, rest)
+		inner, bracket, ok := flowInner(joined)
+		if !ok || bracket != '[' {
+			return cfgText
+		}
+		var out []string
+		out = append(out, lines[:gs]...)
+		out = append(out, "proxy-groups:")
+		for _, item := range splitYAMLFlowItems(inner) {
+			out = append(out, "  - "+rewriteFlowGroupItem(item, isCore, membersFor, provNames))
+		}
+		out = append(out, lines[flowEnd:ge]...)
+		out = append(out, lines[ge:]...)
+		return strings.Join(out, "\n")
+	}
+
+	childInd := sectionChildIndent(lines, gs, ge)
+	if childInd < 0 {
+		return cfgText
+	}
+	// 按条目切分 section：条目行 = childInd 缩进的 "- ..."
+	var starts []int
+	for i := gs + 1; i < ge; i++ {
+		trim := strings.TrimSpace(lines[i])
+		if yamlLineIndent(lines[i]) == childInd && (strings.HasPrefix(trim, "- ") || trim == "-") {
+			starts = append(starts, i)
+		}
+	}
+	if len(starts) == 0 {
+		return cfgText
+	}
 	var out []string
-	inGroups = false
-	curGroup := ""
-	skipMultilineProxies := false
-	for i := 0; i < len(lines); i++ {
-		raw := lines[i]
-		trim := strings.TrimSpace(raw)
-		if !strings.HasPrefix(raw, " ") && strings.HasSuffix(trim, ":") {
-			inGroups = (trim == "proxy-groups:")
-			curGroup = ""
-			skipMultilineProxies = false
-			out = append(out, raw)
+	out = append(out, lines[:starts[0]]...)
+	for k, st := range starts {
+		en := ge
+		if k+1 < len(starts) {
+			en = starts[k+1]
+		}
+		chunk := lines[st:en]
+		out = append(out, rewriteCoreGroupChunk(chunk, childInd, isCore, membersFor, provNames)...)
+	}
+	out = append(out, lines[ge:]...)
+	return strings.Join(out, "\n")
+}
+
+// rewriteFlowGroupItem 改写 flow 写法策略组条目 {name: ..., proxies: [...], use: [...]}
+// 的核心组成员；非核心组原文返回。重复 proxies/use 键只保留一份新值。
+func rewriteFlowGroupItem(item string, isCore func(string) bool, membersFor func(string) []string, provNames []string) string {
+	inner, bracket, ok := flowInner(item)
+	if !ok || bracket != '{' {
+		return item
+	}
+	entries := flowMapEntries(inner)
+	name := ""
+	for _, e := range entries {
+		if e[0] == "name" {
+			name = unquoteYAMLScalar(e[1])
+			break
+		}
+	}
+	if !isCore(name) {
+		return item
+	}
+	var parts []string
+	inserted := false
+	for _, e := range entries {
+		if e[0] == "proxies" || e[0] == "use" {
+			if !inserted {
+				parts = append(parts, "proxies: "+quoteYAMLList(membersFor(name)))
+				if len(provNames) > 0 {
+					parts = append(parts, "use: "+quoteYAMLList(provNames))
+				}
+				inserted = true
+			}
 			continue
 		}
-		if inGroups {
-			if strings.HasPrefix(raw, "  - name:") {
-				curGroup = strings.Trim(strings.TrimSpace(strings.TrimPrefix(raw, "  - name:")), `"'`)
-				skipMultilineProxies = false
-				out = append(out, raw)
-				continue
-			}
-			if skipMultilineProxies {
-				if strings.HasPrefix(raw, "      -") || trim == "" {
-					continue
-				}
-				skipMultilineProxies = false
-			}
-			if (curGroup == "🚀 默认代理" || curGroup == "🐟 漏网之鱼") && strings.HasPrefix(raw, "    use:") {
-				// Will be re-emitted right after proxies:
-				continue
-			}
-			if (curGroup == "🚀 默认代理" || curGroup == "🐟 漏网之鱼") && strings.HasPrefix(raw, "    proxies:") {
-				targetList := defaultMembers
-				if curGroup == "🐟 漏网之鱼" {
-					targetList = finalMembers
-				}
-				out = append(out, "    proxies: "+formatList(targetList))
-				if len(provNames) > 0 {
-					out = append(out, "    use: "+formatList(provNames))
-				}
-				if trim == "proxies:" {
-					skipMultilineProxies = true
-				}
-				continue
+		parts = append(parts, e[0]+": "+e[1])
+	}
+	if !inserted {
+		parts = append(parts, "proxies: "+quoteYAMLList(membersFor(name)))
+		if len(provNames) > 0 {
+			parts = append(parts, "use: "+quoteYAMLList(provNames))
+		}
+	}
+	return "{" + strings.Join(parts, ", ") + "}"
+}
+
+// rewriteCoreGroupChunk 改写 block 写法核心组 chunk：删除旧 proxies:/use:
+// （inline / block / 跨行 flow 均可，含重复键），在 name 行后插入一份新值。
+// 非核心组 chunk 原样返回。
+func rewriteCoreGroupChunk(chunk []string, childInd int, isCore func(string) bool, membersFor func(string) []string, provNames []string) []string {
+	if len(chunk) == 0 {
+		return chunk
+	}
+	// flow 条目单行：  - {name: ..., proxies: [...]}
+	first := strings.TrimSpace(stripYAMLComment(chunk[0]))
+	if strings.HasPrefix(first, "- ") {
+		item := strings.TrimSpace(strings.TrimPrefix(first, "-"))
+		if _, bracket, ok := flowInner(item); ok && bracket == '{' {
+			indent := chunk[0][:yamlLineIndent(chunk[0])]
+			out := []string{indent + "- " + rewriteFlowGroupItem(item, isCore, membersFor, provNames)}
+			return append(out, chunk[1:]...)
+		}
+	}
+	name := ""
+	nameLine := -1
+	for i, ln := range chunk {
+		trim := strings.TrimSpace(stripYAMLComment(ln))
+		cand := trim
+		if strings.HasPrefix(cand, "- ") {
+			cand = strings.TrimSpace(strings.TrimPrefix(cand, "-"))
+		}
+		if yamlLineIndent(ln) <= childInd+2 {
+			if k, r, ok := parseYAMLKeyAt(cand); ok && k == "name" {
+				name = unquoteYAMLScalar(r)
+				nameLine = i
+				break
 			}
 		}
-		out = append(out, raw)
 	}
-	return strings.Join(out, "\n")
+	if !isCore(name) {
+		return chunk
+	}
+	keyInd := groupKeyIndent(chunk, childInd)
+	var kept []string
+	insertAt := -1
+	for i := 0; i < len(chunk); i++ {
+		ln := chunk[i]
+		trim := strings.TrimSpace(stripYAMLComment(ln))
+		ind := yamlLineIndent(ln)
+		isMemberKey := false
+		memberRest := ""
+		if i != nameLine && ind == keyInd {
+			if k, r, ok := parseYAMLKeyAt(trim); ok && (k == "proxies" || k == "use") {
+				isMemberKey = true
+				memberRest = r
+			}
+		}
+		if isMemberKey {
+			// 跳过 block 列表项 / 跨行 flow 的后续行，避免旧成员残留成孤儿行
+			if memberRest == "" {
+				for i+1 < len(chunk) {
+					nt := strings.TrimSpace(chunk[i+1])
+					if yamlLineIndent(chunk[i+1]) > keyInd && strings.HasPrefix(nt, "-") {
+						i++
+						continue
+					}
+					break
+				}
+			} else if (strings.HasPrefix(memberRest, "[") || strings.HasPrefix(memberRest, "{")) &&
+				matchingFlowEnd(memberRest, 0) < 0 {
+				joined := memberRest
+				for i+1 < len(chunk) && matchingFlowEnd(joined, 0) < 0 {
+					i++
+					joined += "\n" + stripYAMLComment(chunk[i])
+				}
+			}
+			continue
+		}
+		kept = append(kept, ln)
+		if i == nameLine {
+			insertAt = len(kept)
+		}
+	}
+	if insertAt < 0 {
+		insertAt = 1
+	}
+	pad := strings.Repeat(" ", keyInd)
+	newLines := []string{pad + "proxies: " + quoteYAMLList(membersFor(name))}
+	if len(provNames) > 0 {
+		newLines = append(newLines, pad+"use: "+quoteYAMLList(provNames))
+	}
+	out := append([]string{}, kept[:insertAt]...)
+	out = append(out, newLines...)
+	out = append(out, kept[insertAt:]...)
+	return out
 }
 
 var validIdentRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
@@ -837,6 +1043,12 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	if err := os.Rename(tmpName, path); err != nil {
 		_ = os.Remove(tmpName)
 		return err
+	}
+	// fsync the directory so the rename itself survives a crash/power loss,
+	// not just the file contents. Best-effort: some filesystems reject it.
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
 	}
 	return nil
 }
@@ -902,14 +1114,370 @@ func applyConfigWithRollbackOpts(newCfg string, flushConns bool) error {
 
 // --- Provider Add / Delete / Use-Toggle in config.yaml ---
 
+// --- proxy-groups chunk 解析（updateRegionUseList / prune / ensure 共用） ---
+
+// splitGroupChunks 返回 proxy-groups section 内各条目 chunk 的起始行号。
+func splitGroupChunks(lines []string, gs, ge, childInd int) []int {
+	var starts []int
+	for i := gs + 1; i < ge; i++ {
+		trim := strings.TrimSpace(lines[i])
+		if yamlLineIndent(lines[i]) == childInd && (strings.HasPrefix(trim, "- ") || trim == "-") {
+			starts = append(starts, i)
+		}
+	}
+	return starts
+}
+
+// groupKeyIndent 推断 chunk 内组键（type/use/proxies/filter）的缩进。
+func groupKeyIndent(chunk []string, childInd int) int {
+	for i, ln := range chunk {
+		ind := yamlLineIndent(ln)
+		if ind <= childInd {
+			continue
+		}
+		trim := strings.TrimSpace(stripYAMLComment(ln))
+		if trim == "" || strings.HasPrefix(trim, "#") || strings.HasPrefix(trim, "-") {
+			continue
+		}
+		if _, _, ok := parseYAMLKeyAt(trim); ok {
+			_ = i
+			return ind
+		}
+	}
+	return childInd + 2
+}
+
+// groupChunkName 提取 chunk 的组名；flow 条目返回 isFlow=true。
+func groupChunkName(chunk []string, childInd int) (name string, nameLine int, isFlow bool) {
+	if len(chunk) == 0 {
+		return "", -1, false
+	}
+	first := strings.TrimSpace(stripYAMLComment(chunk[0]))
+	if strings.HasPrefix(first, "- ") {
+		item := strings.TrimSpace(strings.TrimPrefix(first, "-"))
+		if inner, bracket, ok := flowInner(item); ok && bracket == '{' {
+			for _, e := range flowMapEntries(inner) {
+				if e[0] == "name" {
+					return unquoteYAMLScalar(e[1]), 0, true
+				}
+			}
+			return "", 0, true
+		}
+	}
+	for i, ln := range chunk {
+		trim := strings.TrimSpace(stripYAMLComment(ln))
+		cand := trim
+		if strings.HasPrefix(cand, "- ") {
+			cand = strings.TrimSpace(strings.TrimPrefix(cand, "-"))
+		}
+		if yamlLineIndent(ln) <= childInd+2 {
+			if k, r, ok := parseYAMLKeyAt(cand); ok && k == "name" {
+				return unquoteYAMLScalar(r), i, false
+			}
+		}
+	}
+	return "", -1, false
+}
+
+// groupChunkHasKey 判断 chunk 是否含指定组键（block 或 flow 条目）。
+func groupChunkHasKey(chunk []string, childInd int, want string) bool {
+	_, _, isFlow := groupChunkName(chunk, childInd)
+	if isFlow {
+		first := strings.TrimSpace(stripYAMLComment(chunk[0]))
+		item := strings.TrimSpace(strings.TrimPrefix(first, "-"))
+		if inner, bracket, ok := flowInner(item); ok && bracket == '{' {
+			for _, e := range flowMapEntries(inner) {
+				if e[0] == want {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	keyInd := groupKeyIndent(chunk, childInd)
+	for _, ln := range chunk {
+		if yamlLineIndent(ln) != keyInd {
+			continue
+		}
+		if k, _, ok := parseYAMLKeyAt(strings.TrimSpace(stripYAMLComment(ln))); ok && k == want {
+			return true
+		}
+	}
+	return false
+}
+
+// isRegionOrCoreGroup 判断组是否属于「挂载地区组」的目标：核心组、
+// 自动地区组（规格名，或带 filter 的非 🎯 组——改名后的地区组靠 filter 识别）。
+// 业务组（use+proxies 无 filter）与 🎯 钉选组不算，新增订阅不得误伤它们。
+func isRegionOrCoreGroup(name string, hasFilter bool) bool {
+	if name == "🚀 默认代理" || name == "🐟 漏网之鱼" {
+		return true
+	}
+	if strings.HasPrefix(name, "🎯 ") {
+		return false
+	}
+	for _, spec := range globalRegionSpecs {
+		if spec.Name == name {
+			return true
+		}
+	}
+	return hasFilter
+}
+
+// parseUseItems 解析 use 的值文本：inline flow [a, "b"] 或单个标量。
+func parseUseItems(rest string) []string {
+	rest = strings.TrimSpace(rest)
+	if rest == "" {
+		return nil
+	}
+	if inner, bracket, ok := flowInner(rest); ok && bracket == '[' {
+		var items []string
+		for _, it := range splitYAMLFlowItems(inner) {
+			if v := unquoteYAMLScalar(it); v != "" {
+				items = append(items, v)
+			}
+		}
+		return items
+	}
+	if v := unquoteYAMLScalar(rest); v != "" {
+		return []string{v}
+	}
+	return nil
+}
+
+// computeUseItems 计算改写后的 use 列表：去重；add 时仅 target 组追加；
+// remove 时所有组都删（防悬空），删空且有 fallback 时回退到 fallback。
+func computeUseItems(existing []string, name string, add, target bool, fallback string) []string {
+	var items []string
+	seen := map[string]bool{}
+	had := false
+	for _, p := range existing {
+		if p == name {
+			had = true
+			if !add {
+				continue
+			}
+		}
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		items = append(items, p)
+	}
+	if add && target && !seen[name] {
+		items = append(items, name)
+	}
+	if !add && had && len(items) == 0 && fallback != "" && fallback != name {
+		items = append(items, fallback)
+	}
+	return items
+}
+
+// rewriteGroupUseChunk 改写单个组 chunk 的 use:（block / inline / flow 条目均可），
+// 合并重复 use 键为一份；无 use 且 add&&target 时在 name 行后插入。
+func rewriteGroupUseChunk(chunk []string, childInd int, name string, add bool, fallback string) []string {
+	gName, nameLine, isFlow := groupChunkName(chunk, childInd)
+	target := isRegionOrCoreGroup(gName, groupChunkHasKey(chunk, childInd, "filter"))
+	if isFlow {
+		first := strings.TrimSpace(stripYAMLComment(chunk[0]))
+		item := strings.TrimSpace(strings.TrimPrefix(first, "-"))
+		inner, bracket, ok := flowInner(item)
+		if !ok || bracket != '{' {
+			return chunk
+		}
+		entries := flowMapEntries(inner)
+		var existing []string
+		hasUse := false
+		for _, e := range entries {
+			if e[0] == "use" {
+				hasUse = true
+				existing = append(existing, parseUseItems(e[1])...)
+			}
+		}
+		if !hasUse && !(add && target) {
+			return chunk
+		}
+		items := computeUseItems(existing, name, add, target, fallback)
+		var parts []string
+		inserted := false
+		for _, e := range entries {
+			if e[0] == "use" {
+				if !inserted {
+					parts = append(parts, "use: "+quoteYAMLList(items))
+					inserted = true
+				}
+				continue
+			}
+			parts = append(parts, e[0]+": "+e[1])
+		}
+		if !inserted {
+			parts = append(parts, "use: "+quoteYAMLList(items))
+		}
+		indent := chunk[0][:yamlLineIndent(chunk[0])]
+		out := []string{indent + "- {" + strings.Join(parts, ", ") + "}"}
+		return append(out, chunk[1:]...)
+	}
+
+	keyInd := groupKeyIndent(chunk, childInd)
+	var existing []string
+	hasUse := false
+	var kept []string
+	insertAt := -1
+	for i := 0; i < len(chunk); i++ {
+		ln := chunk[i]
+		trim := strings.TrimSpace(stripYAMLComment(ln))
+		isUse := false
+		useRest := ""
+		if yamlLineIndent(ln) == keyInd {
+			if k, r, ok := parseYAMLKeyAt(trim); ok && k == "use" {
+				isUse = true
+				useRest = r
+			}
+		}
+		if isUse {
+			hasUse = true
+			if insertAt < 0 {
+				insertAt = len(kept)
+			}
+			if useRest == "" {
+				// block 写法：use:\n      - sub1
+				for i+1 < len(chunk) {
+					nt := strings.TrimSpace(stripYAMLComment(chunk[i+1]))
+					if yamlLineIndent(chunk[i+1]) > keyInd && strings.HasPrefix(nt, "-") {
+						if v := unquoteYAMLScalar(strings.TrimSpace(strings.TrimPrefix(nt, "-"))); v != "" {
+							existing = append(existing, v)
+						}
+						i++
+						continue
+					}
+					break
+				}
+			} else if strings.HasPrefix(useRest, "[") && matchingFlowEnd(useRest, 0) < 0 {
+				joined := useRest
+				for i+1 < len(chunk) && matchingFlowEnd(joined, 0) < 0 {
+					i++
+					joined += "\n" + stripYAMLComment(chunk[i])
+				}
+				existing = append(existing, parseUseItems(joined)...)
+			} else {
+				existing = append(existing, parseUseItems(useRest)...)
+			}
+			continue
+		}
+		kept = append(kept, ln)
+		if i == nameLine && insertAt < 0 && add && target {
+			// 无 use 时的插入点先记在 name 行后；若后面发现 use 键会改到 use 原位
+			insertAt = len(kept)
+		}
+	}
+	if !hasUse && !(add && target) {
+		return chunk
+	}
+	items := computeUseItems(existing, name, add, target, fallback)
+	if insertAt < 0 {
+		insertAt = len(kept)
+	}
+	pad := strings.Repeat(" ", keyInd)
+	useLine := pad + "use: " + quoteYAMLList(items)
+	out := append([]string{}, kept[:insertAt]...)
+	out = append(out, useLine)
+	out = append(out, kept[insertAt:]...)
+	return out
+}
+
 func listProviderUseMap(cfgText string) map[string]bool {
 	used := map[string]bool{}
-	re := regexp.MustCompile(`(?m)^\s+use:\s*\[([^\]]*)\]`)
-	for _, m := range re.FindAllStringSubmatch(cfgText, -1) {
-		for _, part := range strings.Split(m[1], ",") {
-			p := strings.Trim(strings.TrimSpace(part), `"'`)
-			if p != "" {
-				used[p] = true
+	cfgText = strings.ReplaceAll(cfgText, "\r\n", "\n")
+	lines := strings.Split(cfgText, "\n")
+	gs, ge, rest := topLevelSectionRange(lines, "proxy-groups")
+	if gs < 0 {
+		return used
+	}
+	collect := func(items []string) {
+		for _, it := range items {
+			used[it] = true
+		}
+	}
+	if strings.HasPrefix(strings.TrimSpace(rest), "[") {
+		joined, _ := flowSectionText(lines, gs, ge, rest)
+		if inner, bracket, ok := flowInner(joined); ok && bracket == '[' {
+			for _, item := range splitYAMLFlowItems(inner) {
+				if in2, b2, ok2 := flowInner(item); ok2 && b2 == '{' {
+					gName := ""
+					var items []string
+					for _, e := range flowMapEntries(in2) {
+						if e[0] == "name" {
+							gName = unquoteYAMLScalar(e[1])
+						}
+						if e[0] == "use" {
+							items = append(items, parseUseItems(e[1])...)
+						}
+					}
+					if !strings.HasPrefix(gName, "🎯 ") {
+						collect(items)
+					}
+				}
+			}
+		}
+		return used
+	}
+	childInd := sectionChildIndent(lines, gs, ge)
+	if childInd < 0 {
+		return used
+	}
+	starts := splitGroupChunks(lines, gs, ge, childInd)
+	for k, st := range starts {
+		en := ge
+		if k+1 < len(starts) {
+			en = starts[k+1]
+		}
+		chunk := lines[st:en]
+		gName, _, isFlow := groupChunkName(chunk, childInd)
+		if strings.HasPrefix(gName, "🎯 ") {
+			continue
+		}
+		if isFlow {
+			first := strings.TrimSpace(stripYAMLComment(chunk[0]))
+			item := strings.TrimSpace(strings.TrimPrefix(first, "-"))
+			if inner, bracket, ok := flowInner(item); ok && bracket == '{' {
+				for _, e := range flowMapEntries(inner) {
+					if e[0] == "use" {
+						collect(parseUseItems(e[1]))
+					}
+				}
+			}
+			continue
+		}
+		keyInd := groupKeyIndent(chunk, childInd)
+		for i := 0; i < len(chunk); i++ {
+			if yamlLineIndent(chunk[i]) != keyInd {
+				continue
+			}
+			k2, r, ok := parseYAMLKeyAt(strings.TrimSpace(stripYAMLComment(chunk[i])))
+			if !ok || k2 != "use" {
+				continue
+			}
+			if r == "" {
+				for i+1 < len(chunk) {
+					nt := strings.TrimSpace(stripYAMLComment(chunk[i+1]))
+					if yamlLineIndent(chunk[i+1]) > keyInd && strings.HasPrefix(nt, "-") {
+						if v := unquoteYAMLScalar(strings.TrimSpace(strings.TrimPrefix(nt, "-"))); v != "" {
+							used[v] = true
+						}
+						i++
+						continue
+					}
+					break
+				}
+			} else if strings.HasPrefix(r, "[") && matchingFlowEnd(r, 0) < 0 {
+				joined := r
+				for i+1 < len(chunk) && matchingFlowEnd(joined, 0) < 0 {
+					i++
+					joined += "\n" + stripYAMLComment(chunk[i])
+				}
+				collect(parseUseItems(joined))
+			} else {
+				collect(parseUseItems(r))
 			}
 		}
 	}
@@ -924,83 +1492,114 @@ func addProviderToConfig(cfgText, name, subURL string, interval int, mountRegion
 	if hasUnsafeLineChars(subURL) {
 		return "", fmt.Errorf("订阅 URL 包含非法控制符或换行符")
 	}
-	if existing := extractProviderURLs(cfgText); existing[name] != "" {
-		return "", fmt.Errorf("订阅 %q 已存在", name)
+	for _, existing := range extractProviderNamesAll(cfgText) {
+		if existing == name {
+			return "", fmt.Errorf("订阅 %q 已存在", name)
+		}
 	}
 	if interval < 60 {
 		interval = 3600
 	}
-	out := strings.Replace(cfgText, "\nproxy-providers: {}", "\nproxy-providers:", 1)
-	idx := strings.Index(out, "\nproxy-groups:")
-	if idx < 0 {
+	entryLines := []string{
+		"  " + name + ":",
+		"    type: http",
+		fmt.Sprintf("    url: %q", subURL),
+		fmt.Sprintf("    path: %q", "./providers/"+name+".yaml"),
+		fmt.Sprintf("    interval: %d", interval),
+		"    health-check:",
+		"      enable: true",
+		"      url: http://cp.cloudflare.com/generate_204",
+		"      interval: 300",
+	}
+	flowEntry := fmt.Sprintf("%s: {type: http, url: %q, path: %q, interval: %d, health-check: {enable: true, url: http://cp.cloudflare.com/generate_204, interval: 300}}",
+		name, subURL, "./providers/"+name+".yaml", interval)
+	res, err := insertProviderEntry(cfgText, entryLines, flowEntry)
+	if err != nil {
+		return "", err
+	}
+	if mountRegions {
+		res = updateRegionUseList(res, name, true, "")
+	}
+	return res, nil
+}
+
+// insertProviderEntry 把 provider 条目插入 proxy-providers 段
+// （block 段尾 / flow 父级并入 / 无段时在 proxy-groups 前新建），不产生重复键。
+func insertProviderEntry(cfgText string, entryLines []string, flowEntry string) (string, error) {
+	cfgText = strings.ReplaceAll(cfgText, "\r\n", "\n")
+	lines := strings.Split(cfgText, "\n")
+	gs, _, _ := topLevelSectionRange(lines, "proxy-groups")
+	if gs < 0 {
 		return "", fmt.Errorf("proxy-groups section not found")
 	}
-	block := fmt.Sprintf(
-		"  %s:\n    type: http\n    url: %q\n    path: ./providers/%s.yaml\n    interval: %d\n    health-check:\n      enable: true\n      url: http://cp.cloudflare.com/generate_204\n      interval: 300\n",
-		name, subURL, name, interval,
-	)
-	if !strings.Contains(out[:idx], "\nproxy-providers:") && !strings.HasPrefix(out, "proxy-providers:") {
-		block = "\nproxy-providers:\n" + block
+	ps, pe, rest := topLevelSectionRange(lines, "proxy-providers")
+	var out []string
+	switch {
+	case ps < 0:
+		// 无 proxy-providers 段：在 proxy-groups 前新建整段
+		out = append(out, lines[:gs]...)
+		out = append(out, "proxy-providers:")
+		out = append(out, entryLines...)
+		out = append(out, lines[gs:]...)
+	case strings.HasPrefix(strings.TrimSpace(rest), "{"):
+		// flow 父级：把新 provider 并入 flow map，不得在其后追加 block 条目（非法 YAML）
+		joined, flowEnd := flowSectionText(lines, ps, pe, rest)
+		inner, bracket, ok := flowInner(joined)
+		if !ok || bracket != '{' {
+			return "", fmt.Errorf("proxy-providers flow 写法无法解析，请先改为 block 写法")
+		}
+		merged := flowEntry
+		if strings.TrimSpace(inner) != "" {
+			merged += ", " + strings.TrimSpace(inner)
+		}
+		out = append(out, lines[:ps]...)
+		out = append(out, "proxy-providers: {"+merged+"}")
+		out = append(out, lines[flowEnd:pe]...)
+		out = append(out, lines[pe:]...)
+	default:
+		// block 父级：插到段尾（尾部空行/注释归下一段，插在其前）
+		insertAt := pe
+		for insertAt > ps+1 {
+			t := strings.TrimSpace(lines[insertAt-1])
+			if t == "" || strings.HasPrefix(t, "#") {
+				insertAt--
+				continue
+			}
+			break
+		}
+		out = append(out, lines[:insertAt]...)
+		out = append(out, entryLines...)
+		out = append(out, lines[insertAt:]...)
 	}
-	out = out[:idx] + "\n" + strings.TrimRight(block, "\n") + out[idx:]
-	if mountRegions {
-		out = updateRegionUseList(out, name, true, "")
-	}
-	return out, nil
+	return strings.Join(out, "\n"), nil
 }
 
 func deleteProviderFromConfig(cfgText, name string) (string, error) {
-	urls := extractProviderURLs(cfgText)
-	if _, ok := urls[name]; !ok {
+	names := extractProviderNamesAll(cfgText)
+	found := false
+	var others []string
+	for _, n := range names {
+		if n == name {
+			found = true
+		} else {
+			others = append(others, n)
+		}
+	}
+	if !found {
 		return "", fmt.Errorf("订阅 %q 不存在", name)
 	}
+	sort.Strings(others)
 	fallback := ""
-	for k := range urls {
-		if k != name {
-			fallback = k
-			break
-		}
+	if len(others) > 0 {
+		fallback = others[0]
 	}
 
-	lines := strings.Split(cfgText, "\n")
-	var out []string
-	inProviders := false
-	skipping := false
-	for _, raw := range lines {
-		trim := strings.TrimSpace(raw)
-		if !strings.HasPrefix(raw, " ") && strings.HasSuffix(trim, ":") {
-			inProviders = (trim == "proxy-providers:")
-			skipping = false
-			out = append(out, raw)
-			continue
-		}
-		if inProviders {
-			if strings.HasPrefix(raw, "  ") && !strings.HasPrefix(raw, "    ") && strings.HasSuffix(trim, ":") {
-				cur := strings.TrimSuffix(trim, ":")
-				skipping = (cur == name)
-			}
-			if skipping {
-				continue
-			}
-		}
-		out = append(out, raw)
-	}
-	res := strings.Join(out, "\n")
-	if len(urls) <= 1 {
-		// 删光所有订阅时，将空的 proxy-providers: 规整为 proxy-providers: {}，避免 YAML 解析为空值
-		var normalized []string
-		for _, ln := range strings.Split(res, "\n") {
-			if strings.TrimSpace(ln) == "proxy-providers:" {
-				normalized = append(normalized, "proxy-providers: {}")
-			} else {
-				normalized = append(normalized, ln)
-			}
-		}
-		res = strings.Join(normalized, "\n")
+	res, err := removeProviderEntry(cfgText, name, len(others) == 0)
+	if err != nil {
+		return "", err
 	}
 	res = updateRegionUseList(res, name, false, fallback)
-	if len(urls) <= 1 {
-		// 删光所有订阅时，自动清理变成空壳的非核心地区组（use: []），避免残留“当前：国内直连”的空壳组
+	if len(others) == 0 {
 		res, _ = pruneEmptyAutoGroups(res)
 		res = syncCoreSelectorGroups(res)
 		res = ensureNonEmptyGroups(res)
@@ -1008,118 +1607,303 @@ func deleteProviderFromConfig(cfgText, name string) (string, error) {
 	return res, nil
 }
 
-func pruneEmptyAutoGroups(cfgText string) (string, []string) {
+// removeProviderEntry 从 proxy-providers 段删除指定条目（block/flow/引号键均可）；
+// normalizeEmpty 为真且删后段空时规整为 proxy-providers: {}。
+func removeProviderEntry(cfgText, name string, normalizeEmpty bool) (string, error) {
+	cfgText = strings.ReplaceAll(cfgText, "\r\n", "\n")
 	lines := strings.Split(cfgText, "\n")
+	ps, pe, rest := topLevelSectionRange(lines, "proxy-providers")
 	var out []string
-	var removed []string
-	reName := regexp.MustCompile(`^\s+-\s+name:\s*"?([^"]+)"?\s*$`)
-	i := 0
-	for i < len(lines) {
-		if strings.HasPrefix(lines[i], "  - name:") {
-			start := i
-			i++
-			for i < len(lines) && !strings.HasPrefix(lines[i], "  - name:") && (strings.HasPrefix(lines[i], " ") || strings.TrimSpace(lines[i]) == "") {
-				i++
+	if ps >= 0 && strings.HasPrefix(strings.TrimSpace(rest), "{") {
+		joined, flowEnd := flowSectionText(lines, ps, pe, rest)
+		inner, bracket, ok := flowInner(joined)
+		if !ok || bracket != '{' {
+			return "", fmt.Errorf("proxy-providers flow 写法无法解析，请先改为 block 写法")
+		}
+		var kept []string
+		for _, e := range flowMapEntries(inner) {
+			if e[0] != name {
+				kept = append(kept, e[0]+": "+e[1])
 			}
-			blk := lines[start:i]
-			gName := ""
-			if m := reName.FindStringSubmatch(blk[0]); len(m) == 2 {
-				gName = strings.TrimSpace(m[1])
+		}
+		out = append(out, lines[:ps]...)
+		if len(kept) == 0 {
+			out = append(out, "proxy-providers: {}")
+		} else {
+			out = append(out, "proxy-providers: {"+strings.Join(kept, ", ")+"}")
+		}
+		out = append(out, lines[flowEnd:pe]...)
+		out = append(out, lines[pe:]...)
+	} else if ps >= 0 {
+		childInd := sectionChildIndent(lines, ps, pe)
+		out = append(out, lines[:ps+1]...)
+		if childInd >= 0 {
+			// 按直属子键切分条目，删除目标条目（引号键亦可），保留其尾部注释/空行
+			var starts []int
+			for i := ps + 1; i < pe; i++ {
+				if yamlLineIndent(lines[i]) != childInd {
+					continue
+				}
+				trim := strings.TrimSpace(stripYAMLComment(lines[i]))
+				if trim == "" || strings.HasPrefix(trim, "#") || strings.HasPrefix(trim, "-") {
+					continue
+				}
+				if _, _, ok := parseYAMLKeyAt(trim); ok {
+					starts = append(starts, i)
+				}
 			}
-			hasEmptyUse := false
-			for _, ln := range blk {
-				if strings.TrimSpace(ln) == "use: []" {
-					hasEmptyUse = true
+			if len(starts) == 0 {
+				out = append(out, lines[ps+1:pe]...)
+			} else {
+				out = append(out, lines[ps+1:starts[0]]...)
+				for k, st := range starts {
+					en := pe
+					if k+1 < len(starts) {
+						en = starts[k+1]
+					}
+					k2, _, _ := parseYAMLKeyAt(strings.TrimSpace(stripYAMLComment(lines[st])))
+					if k2 == name {
+						// 保留条目尾部的空行/注释（多半归下一条目）
+						tail := en
+						for tail > st+1 {
+							t := strings.TrimSpace(lines[tail-1])
+							if t == "" || strings.HasPrefix(t, "#") {
+								tail--
+								continue
+							}
+							break
+						}
+						out = append(out, lines[tail:en]...)
+						continue
+					}
+					out = append(out, lines[st:en]...)
+				}
+			}
+		} else {
+			out = append(out, lines[ps+1:pe]...)
+		}
+		out = append(out, lines[pe:]...)
+		if normalizeEmpty {
+			// 删光所有订阅：将空 block 规整为 proxy-providers: {}，避免 YAML 解析为空值
+			for i, ln := range out {
+				if k, r, ok := topLevelYAMLKey(ln); ok && k == "proxy-providers" && r == "" {
+					out[i] = "proxy-providers: {}"
 					break
 				}
 			}
-			if gName != "" && !protectedGroups[gName] && hasEmptyUse {
-				removed = append(removed, gName)
-				continue
+		}
+	} else {
+		out = lines
+	}
+	return strings.Join(out, "\n"), nil
+}
+
+// groupUseState 返回 chunk 的 use 状态：是否有 use 键、其条目、是否有 proxies 键。
+func groupUseState(chunk []string, childInd int) (hasUse bool, items []string, hasProxies bool) {
+	_, _, isFlow := groupChunkName(chunk, childInd)
+	if isFlow {
+		first := strings.TrimSpace(stripYAMLComment(chunk[0]))
+		item := strings.TrimSpace(strings.TrimPrefix(first, "-"))
+		if inner, bracket, ok := flowInner(item); ok && bracket == '{' {
+			for _, e := range flowMapEntries(inner) {
+				switch e[0] {
+				case "use":
+					hasUse = true
+					items = append(items, parseUseItems(e[1])...)
+				case "proxies":
+					hasProxies = true
+				}
 			}
-			out = append(out, blk...)
+		}
+		return
+	}
+	keyInd := groupKeyIndent(chunk, childInd)
+	for i := 0; i < len(chunk); i++ {
+		if yamlLineIndent(chunk[i]) != keyInd {
 			continue
 		}
-		out = append(out, lines[i])
-		i++
+		k, r, ok := parseYAMLKeyAt(strings.TrimSpace(stripYAMLComment(chunk[i])))
+		if !ok {
+			continue
+		}
+		switch k {
+		case "proxies":
+			hasProxies = true
+		case "use":
+			hasUse = true
+			if r == "" {
+				for i+1 < len(chunk) {
+					nt := strings.TrimSpace(stripYAMLComment(chunk[i+1]))
+					if yamlLineIndent(chunk[i+1]) > keyInd && strings.HasPrefix(nt, "-") {
+						if v := unquoteYAMLScalar(strings.TrimSpace(strings.TrimPrefix(nt, "-"))); v != "" {
+							items = append(items, v)
+						}
+						i++
+						continue
+					}
+					break
+				}
+			} else if strings.HasPrefix(r, "[") && matchingFlowEnd(r, 0) < 0 {
+				joined := r
+				for i+1 < len(chunk) && matchingFlowEnd(joined, 0) < 0 {
+					i++
+					joined += "\n" + stripYAMLComment(chunk[i])
+				}
+				items = append(items, parseUseItems(joined)...)
+			} else {
+				items = append(items, parseUseItems(r)...)
+			}
+		}
 	}
+	return
+}
+
+func pruneEmptyAutoGroups(cfgText string) (string, []string) {
+	cfgText = strings.ReplaceAll(cfgText, "\r\n", "\n")
+	lines := strings.Split(cfgText, "\n")
+	gs, ge, rest := topLevelSectionRange(lines, "proxy-groups")
+	if gs < 0 || strings.HasPrefix(strings.TrimSpace(rest), "[") {
+		return cfgText, nil
+	}
+	childInd := sectionChildIndent(lines, gs, ge)
+	if childInd < 0 {
+		return cfgText, nil
+	}
+	starts := splitGroupChunks(lines, gs, ge, childInd)
+	if len(starts) == 0 {
+		return cfgText, nil
+	}
+	var out []string
+	var removed []string
+	out = append(out, lines[:starts[0]]...)
+	for k, st := range starts {
+		en := ge
+		if k+1 < len(starts) {
+			en = starts[k+1]
+		}
+		chunk := lines[st:en]
+		gName, _, _ := groupChunkName(chunk, childInd)
+		hasUse, items, _ := groupUseState(chunk, childInd)
+		if gName != "" && !protectedGroups[gName] && hasUse && len(items) == 0 {
+			removed = append(removed, gName)
+			continue
+		}
+		out = append(out, chunk...)
+	}
+	out = append(out, lines[ge:]...)
 	return strings.Join(out, "\n"), removed
 }
 
 func ensureNonEmptyGroups(cfgText string) string {
+	cfgText = strings.ReplaceAll(cfgText, "\r\n", "\n")
 	lines := strings.Split(cfgText, "\n")
-	var out []string
-	i := 0
-	for i < len(lines) {
-		if strings.HasPrefix(lines[i], "  - name:") {
-			// 收集整个策略组块
-			start := i
-			i++
-			for i < len(lines) && !strings.HasPrefix(lines[i], "  - name:") && (strings.HasPrefix(lines[i], " ") || strings.TrimSpace(lines[i]) == "") {
-				i++
-			}
-			blk := lines[start:i]
-			hasEmptyUse := false
-			hasProxies := false
-			for _, ln := range blk {
-				t := strings.TrimSpace(ln)
-				if t == "use: []" {
-					hasEmptyUse = true
-				}
-				if strings.HasPrefix(t, "proxies:") {
-					hasProxies = true
-				}
-			}
-			out = append(out, blk...)
-			if hasEmptyUse && !hasProxies {
-				out = append(out, "    proxies: [DIRECT]")
-			}
-			continue
-		}
-		out = append(out, lines[i])
-		i++
+	gs, ge, rest := topLevelSectionRange(lines, "proxy-groups")
+	if gs < 0 || strings.HasPrefix(strings.TrimSpace(rest), "[") {
+		return cfgText
 	}
+	childInd := sectionChildIndent(lines, gs, ge)
+	if childInd < 0 {
+		return cfgText
+	}
+	starts := splitGroupChunks(lines, gs, ge, childInd)
+	if len(starts) == 0 {
+		return cfgText
+	}
+	var out []string
+	out = append(out, lines[:starts[0]]...)
+	for k, st := range starts {
+		en := ge
+		if k+1 < len(starts) {
+			en = starts[k+1]
+		}
+		chunk := lines[st:en]
+		hasUse, items, hasProxies := groupUseState(chunk, childInd)
+		if hasUse && len(items) == 0 && !hasProxies {
+			_, _, isFlow := groupChunkName(chunk, childInd)
+			if isFlow {
+				first := strings.TrimSpace(stripYAMLComment(chunk[0]))
+				item := strings.TrimSpace(strings.TrimPrefix(first, "-"))
+				if inner, bracket, ok := flowInner(item); ok && bracket == '{' {
+					indent := chunk[0][:yamlLineIndent(chunk[0])]
+					merged := strings.TrimSpace(inner)
+					if merged != "" {
+						merged += ", "
+					}
+					merged += "proxies: [DIRECT]"
+					chunk = append([]string{indent + "- {" + merged + "}"}, chunk[1:]...)
+				}
+			} else {
+				keyInd := groupKeyIndent(chunk, childInd)
+				insertAt := len(chunk)
+				for insertAt > 0 {
+					t := strings.TrimSpace(chunk[insertAt-1])
+					if t == "" || strings.HasPrefix(t, "#") {
+						insertAt--
+						continue
+					}
+					break
+				}
+				nc := append([]string{}, chunk[:insertAt]...)
+				nc = append(nc, strings.Repeat(" ", keyInd)+"proxies: [DIRECT]")
+				nc = append(nc, chunk[insertAt:]...)
+				chunk = nc
+			}
+		}
+		out = append(out, chunk...)
+	}
+	out = append(out, lines[ge:]...)
 	return strings.Join(out, "\n")
 }
 
+// updateRegionUseList 挂载/卸载订阅到地区组：
+//   - add=true：仅核心组与地区组（规格名或带 filter）追加，业务组/🎯 组不误伤；
+//     无 use 的地区组新建 use（block/inline/flow 条目均可，不产生重复 use 键）。
+//   - add=false：所有组的 use 都删除该 provider（防删订阅后悬空引用），
+//     删空时回退 fallback（若有）。
 func updateRegionUseList(cfgText, name string, add bool, fallback string) string {
-	re := regexp.MustCompile(`(?m)^(\s+use:\s*\[)([^\]]*)(\])`)
-	if re.MatchString(cfgText) {
-		return re.ReplaceAllStringFunc(cfgText, func(match string) string {
-			sub := re.FindStringSubmatch(match)
-			if len(sub) != 4 {
-				return match
-			}
-			var items []string
-			has := false
-			for _, part := range strings.Split(sub[2], ",") {
-				p := strings.Trim(strings.TrimSpace(part), `"'`)
-				if p == "" {
-					continue
-				}
-				if p == name {
-					has = true
-					if !add {
-						continue
-					}
-				}
-				items = append(items, p)
-			}
-			if add && !has {
-				items = append(items, name)
-			}
-			if len(items) == 0 && fallback != "" {
-				items = append(items, fallback)
-			}
-			return sub[1] + strings.Join(items, ", ") + sub[3]
-		})
-	}
-	if !add {
+	cfgText = strings.ReplaceAll(cfgText, "\r\n", "\n")
+	lines := strings.Split(cfgText, "\n")
+	gs, ge, rest := topLevelSectionRange(lines, "proxy-groups")
+	if gs < 0 {
 		return cfgText
 	}
-	// Fallback for fresh configs whose proxy-groups do not yet have a `use: [...]` line
-	reGrp := regexp.MustCompile(`(?m)^(\s+- name:\s*"?(?:🚀 默认代理|🇯🇵 日本节点|🇭🇰 香港节点|🇸🇬 新加坡节点|🇹🇼 台湾节点|🇺🇸 美国节点)"?\n\s+type:\s*\S+\n)`)
-	return reGrp.ReplaceAllString(cfgText, "${1}    use: ["+name+"]\n")
+	if strings.HasPrefix(strings.TrimSpace(rest), "[") {
+		// 整段 flow：转 block 条目逐个改写
+		joined, flowEnd := flowSectionText(lines, gs, ge, rest)
+		inner, bracket, ok := flowInner(joined)
+		if !ok || bracket != '[' {
+			return cfgText
+		}
+		var out []string
+		out = append(out, lines[:gs]...)
+		out = append(out, "proxy-groups:")
+		for _, item := range splitYAMLFlowItems(inner) {
+			chunk := []string{"  - " + item}
+			out = append(out, rewriteGroupUseChunk(chunk, 2, name, add, fallback)...)
+		}
+		out = append(out, lines[flowEnd:ge]...)
+		out = append(out, lines[ge:]...)
+		return strings.Join(out, "\n")
+	}
+	childInd := sectionChildIndent(lines, gs, ge)
+	if childInd < 0 {
+		return cfgText
+	}
+	starts := splitGroupChunks(lines, gs, ge, childInd)
+	if len(starts) == 0 {
+		return cfgText
+	}
+	var out []string
+	out = append(out, lines[:starts[0]]...)
+	for k, st := range starts {
+		en := ge
+		if k+1 < len(starts) {
+			en = starts[k+1]
+		}
+		out = append(out, rewriteGroupUseChunk(lines[st:en], childInd, name, add, fallback)...)
+	}
+	out = append(out, lines[ge:]...)
+	return strings.Join(out, "\n")
 }
 
 // --- HTTP Handlers ---
@@ -1181,14 +1965,19 @@ func handleProviderDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	// 若删光订阅顺带清理了空壳地区组，将指向已删组的规则自动回退到 🚀 默认代理
-	if len(extractProviderURLs(updated)) == 0 {
+	// 若删光订阅顺带清理了空壳地区组，将指向已删组的规则回退到现存核心组/DIRECT
+	if len(extractProviderNamesAll(updated)) == 0 {
 		st := loadRulesState()
+		liveGroups := map[string]bool{}
+		for _, g := range collectSectionItemNames(updated, "proxy-groups") {
+			liveGroups[g] = true
+		}
+		fallbackTarget := resolveCoreGroupTargets(updated).Default
 		reassigned := false
 		for i := range st.Items {
 			t := st.Items[i].Target
-			if t != "" && t != "DIRECT" && t != "REJECT" && !protectedGroups[t] && !strings.Contains(updated, fmt.Sprintf(`name: %q`, t)) {
-				st.Items[i].Target = "🚀 默认代理"
+			if t != "" && t != "DIRECT" && t != "REJECT" && !protectedGroups[t] && !liveGroups[t] {
+				st.Items[i].Target = fallbackTarget
 				reassigned = true
 			}
 		}
@@ -1236,9 +2025,8 @@ func handleProviderMountToggle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	urls := extractProviderURLs(string(raw))
 	fallback := ""
-	for k := range urls {
+	for _, k := range extractProviderNamesAll(string(raw)) {
 		if k != body.Name {
 			fallback = k
 			break
@@ -1559,19 +2347,77 @@ var protectedGroups = map[string]bool{
 	"🐟 漏网之鱼": true,
 }
 
+// insertGroupBlocks 把新组 block 插入 proxy-groups 段：优先 🐟 漏网之鱼 之前，
+// 无此组则段尾；整段 flow 时先转 block 条目。段外插入会生成非法结构，故无段时报错。
+func insertGroupBlocks(cfgText, block string) (string, error) {
+	cfgText = strings.ReplaceAll(cfgText, "\r\n", "\n")
+	lines := strings.Split(cfgText, "\n")
+	gs, ge, rest := topLevelSectionRange(lines, "proxy-groups")
+	if gs < 0 {
+		return "", fmt.Errorf("proxy-groups section not found")
+	}
+	blockLines := strings.Split(strings.TrimSuffix(block, "\n"), "\n")
+	if strings.HasPrefix(strings.TrimSpace(rest), "[") {
+		joined, flowEnd := flowSectionText(lines, gs, ge, rest)
+		inner, bracket, ok := flowInner(joined)
+		if !ok || bracket != '[' {
+			return "", fmt.Errorf("proxy-groups flow 写法无法解析，请先改为 block 写法")
+		}
+		var out []string
+		out = append(out, lines[:gs]...)
+		out = append(out, "proxy-groups:")
+		for _, item := range splitYAMLFlowItems(inner) {
+			out = append(out, "  - "+item)
+		}
+		out = append(out, blockLines...)
+		out = append(out, lines[flowEnd:ge]...)
+		out = append(out, lines[ge:]...)
+		return strings.Join(out, "\n"), nil
+	}
+	childInd := sectionChildIndent(lines, gs, ge)
+	insertAt := ge
+	if childInd >= 0 {
+		starts := splitGroupChunks(lines, gs, ge, childInd)
+		for k, st := range starts {
+			en := ge
+			if k+1 < len(starts) {
+				en = starts[k+1]
+			}
+			if n, _, _ := groupChunkName(lines[st:en], childInd); n == "🐟 漏网之鱼" {
+				insertAt = st
+				break
+			}
+		}
+	}
+	if insertAt == ge {
+		for insertAt > gs+1 {
+			t := strings.TrimSpace(lines[insertAt-1])
+			if t == "" || strings.HasPrefix(t, "#") {
+				insertAt--
+				continue
+			}
+			break
+		}
+	}
+	out := append([]string{}, lines[:insertAt]...)
+	out = append(out, blockLines...)
+	out = append(out, lines[insertAt:]...)
+	return strings.Join(out, "\n"), nil
+}
+
 func addBusinessGroupToConfig(cfgText, name string, members []string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || hasUnsafeLineChars(name) || strings.ContainsAny(name, "\"\\:") {
 		return "", fmt.Errorf("策略组名称不能为空且不能包含控制符、引号、反斜杠或冒号")
 	}
-	if strings.Contains(cfgText, fmt.Sprintf(`name: %q`, name)) {
-		return "", fmt.Errorf("策略组 %q 已存在", name)
+	for _, g := range collectSectionItemNames(cfgText, "proxy-groups") {
+		if g == name {
+			return "", fmt.Errorf("策略组 %q 已存在", name)
+		}
 	}
 	var useProviders []string
 	if len(members) == 0 {
-		for p := range extractProviderURLs(cfgText) {
-			useProviders = append(useProviders, p)
-		}
+		useProviders = extractProviderNamesAll(cfgText)
 		sort.Strings(useProviders)
 		members = []string{"DIRECT"}
 	}
@@ -1589,20 +2435,14 @@ func addBusinessGroupToConfig(cfgText, name string, members []string) (string, e
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "  - name: %q\n    type: select\n", name)
 	if len(useProviders) > 0 {
-		fmt.Fprintf(&sb, "    use: [%s]\n", strings.Join(useProviders, ", "))
+		fmt.Fprintf(&sb, "    use: %s\n", quoteYAMLList(useProviders))
 	}
 	fmt.Fprintf(&sb, "    proxies: [%s]\n", strings.Join(quoted, ", "))
-	block := sb.String()
-	anchor := "  - name: \"🐟 漏网之鱼\""
-	idx := strings.Index(cfgText, anchor)
-	if idx < 0 {
-		idx = strings.Index(cfgText, "\nrule-providers:")
-		if idx < 0 {
-			return "", fmt.Errorf("proxy-groups insertion anchor not found")
-		}
-		return syncCoreSelectorGroups(cfgText[:idx] + "\n" + strings.TrimRight(block, "\n") + cfgText[idx:]), nil
+	merged, err := insertGroupBlocks(cfgText, sb.String())
+	if err != nil {
+		return "", err
 	}
-	return syncCoreSelectorGroups(cfgText[:idx] + block + cfgText[idx:]), nil
+	return syncCoreSelectorGroups(merged), nil
 }
 
 type globalRegionSpec struct {
@@ -1646,18 +2486,19 @@ var globalRegionSpecs = []globalRegionSpec{
 }
 
 func addAutoRegionGroupsToConfig(cfgText string, nodeNames []string) (string, []string, error) {
-	var providers []string
-	for p := range extractProviderURLs(cfgText) {
-		providers = append(providers, p)
-	}
+	providers := extractProviderNamesAll(cfgText)
 	sort.Strings(providers)
 	if len(providers) == 0 {
 		return cfgText, nil, fmt.Errorf("当前没有可用的订阅源，请先添加订阅后再自动生成地区组")
 	}
+	existing := map[string]bool{}
+	for _, g := range collectSectionItemNames(cfgText, "proxy-groups") {
+		existing[g] = true
+	}
 	var added []string
 	var blocks strings.Builder
 	for _, spec := range globalRegionSpecs {
-		if strings.Contains(cfgText, fmt.Sprintf(`name: %q`, spec.Name)) {
+		if existing[spec.Name] {
 			continue
 		}
 		re, err := regexp.Compile(spec.Pattern)
@@ -1674,23 +2515,18 @@ func addAutoRegionGroupsToConfig(cfgText string, nodeNames []string) (string, []
 		if !matched {
 			continue
 		}
-		fmt.Fprintf(&blocks, "  - name: %q\n    type: select\n    use: [%s]\n    filter: %q\n",
-			spec.Name, strings.Join(providers, ", "), spec.Pattern)
+		fmt.Fprintf(&blocks, "  - name: %q\n    type: select\n    use: %s\n    filter: %q\n",
+			spec.Name, quoteYAMLList(providers), spec.Pattern)
 		added = append(added, spec.Name)
 	}
 	if len(added) == 0 {
 		return cfgText, nil, nil
 	}
-	anchor := "  - name: \"🐟 漏网之鱼\""
-	idx := strings.Index(cfgText, anchor)
-	if idx < 0 {
-		idx = strings.Index(cfgText, "\nrule-providers:")
-		if idx < 0 {
-			return cfgText, nil, fmt.Errorf("proxy-groups insertion anchor not found")
-		}
-		return syncCoreSelectorGroups(cfgText[:idx] + "\n" + strings.TrimRight(blocks.String(), "\n") + cfgText[idx:]), added, nil
+	merged, err := insertGroupBlocks(cfgText, blocks.String())
+	if err != nil {
+		return cfgText, nil, err
 	}
-	return syncCoreSelectorGroups(cfgText[:idx] + blocks.String() + cfgText[idx:]), added, nil
+	return syncCoreSelectorGroups(merged), added, nil
 }
 
 func handleGroupsAutoRegions(w http.ResponseWriter, r *http.Request) {
@@ -1755,29 +2591,64 @@ func deleteBusinessGroupFromConfig(cfgText, name string) (string, error) {
 	if protectedGroups[name] {
 		return "", fmt.Errorf("核心策略组 %q 不允许删除", name)
 	}
-	targetHeader := fmt.Sprintf(`  - name: "%s"`, name)
+	cfgText = strings.ReplaceAll(cfgText, "\r\n", "\n")
 	lines := strings.Split(cfgText, "\n")
-	var out []string
-	found := false
-	skipping := false
-	for _, raw := range lines {
-		if skipping {
-			if strings.HasPrefix(raw, "  - name:") || (!strings.HasPrefix(raw, " ") && strings.TrimSpace(raw) != "") {
-				skipping = false
-			} else {
+	gs, ge, rest := topLevelSectionRange(lines, "proxy-groups")
+	if gs < 0 {
+		return "", fmt.Errorf("策略组 %q 不存在", name)
+	}
+	if strings.HasPrefix(strings.TrimSpace(rest), "[") {
+		joined, flowEnd := flowSectionText(lines, gs, ge, rest)
+		inner, bracket, ok := flowInner(joined)
+		if !ok || bracket != '[' {
+			return "", fmt.Errorf("proxy-groups flow 写法无法解析，请先改为 block 写法")
+		}
+		var out []string
+		out = append(out, lines[:gs]...)
+		out = append(out, "proxy-groups:")
+		found := false
+		for _, item := range splitYAMLFlowItems(inner) {
+			chunk := []string{"  - " + item}
+			if n, _, _ := groupChunkName(chunk, 2); n == name {
+				found = true
 				continue
 			}
+			out = append(out, "  - "+item)
 		}
-		if strings.TrimRight(raw, "\r") == targetHeader {
+		if !found {
+			return "", fmt.Errorf("策略组 %q 不存在", name)
+		}
+		out = append(out, lines[flowEnd:ge]...)
+		out = append(out, lines[ge:]...)
+		return syncCoreSelectorGroups(strings.Join(out, "\n")), nil
+	}
+	childInd := sectionChildIndent(lines, gs, ge)
+	if childInd < 0 {
+		return "", fmt.Errorf("策略组 %q 不存在", name)
+	}
+	starts := splitGroupChunks(lines, gs, ge, childInd)
+	var out []string
+	out = append(out, lines[:gs+1]...)
+	if len(starts) > 0 {
+		out = append(out, lines[gs+1:starts[0]]...)
+	}
+	found := false
+	for k, st := range starts {
+		en := ge
+		if k+1 < len(starts) {
+			en = starts[k+1]
+		}
+		chunk := lines[st:en]
+		if n, _, _ := groupChunkName(chunk, childInd); n == name {
 			found = true
-			skipping = true
 			continue
 		}
-		out = append(out, raw)
+		out = append(out, chunk...)
 	}
 	if !found {
 		return "", fmt.Errorf("策略组 %q 不存在", name)
 	}
+	out = append(out, lines[ge:]...)
 	return syncCoreSelectorGroups(strings.Join(out, "\n")), nil
 }
 
@@ -1839,12 +2710,13 @@ func handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	// Reassign any rules targeting the deleted group back to "🚀 默认代理"
+	// 指向已删组的规则回退到现存核心组/DIRECT（核心组可能已被用户删/改名）
 	st := loadRulesState()
+	fallbackTarget := resolveCoreGroupTargets(updated).Default
 	reassigned := false
 	for i := range st.Items {
 		if st.Items[i].Target == name {
-			st.Items[i].Target = "🚀 默认代理"
+			st.Items[i].Target = fallbackTarget
 			reassigned = true
 		}
 	}

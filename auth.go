@@ -53,6 +53,10 @@ var (
 	authMu           sync.Mutex
 	authFails        = map[string]*authFailRecord{}
 	authPathOverride string
+	// bootstrapEnvConsumed makes MAM_BOOTSTRAP_TOKEN one-time per process:
+	// after a successful setup the env value is unset and never honoured
+	// again, even if the panel is later disabled.
+	bootstrapEnvConsumed bool
 )
 
 func getAuthConfigPath() string {
@@ -68,8 +72,40 @@ func getBootstrapTokenPath() string {
 
 // readExistingBootstrapTokenLocked reads the existing bootstrap token (or env override)
 // without creating a new token file on disk. Used when auth.json already exists.
-func readExistingBootstrapTokenLocked() string {
+func bootstrapEnvTokenLocked() string {
+	if bootstrapEnvConsumed {
+		return ""
+	}
 	if envTok := strings.TrimSpace(os.Getenv("MAM_BOOTSTRAP_TOKEN")); len(envTok) >= 12 {
+		return envTok
+	}
+	return ""
+}
+
+// consumeBootstrapTokenLocked burns both bootstrap sources after a
+// successful setup: the file token is removed and the env token is
+// marked consumed (and unset so child processes do not inherit it).
+func consumeBootstrapTokenLocked() {
+	if strings.TrimSpace(os.Getenv("MAM_BOOTSTRAP_TOKEN")) != "" {
+		bootstrapEnvConsumed = true
+		_ = os.Unsetenv("MAM_BOOTSTRAP_TOKEN")
+	}
+	_ = os.Remove(getBootstrapTokenPath())
+}
+
+// bootstrapTokenMatchesLocked reports whether a presented token equals
+// the currently valid (unconsumed) bootstrap token, without creating one.
+func bootstrapTokenMatchesLocked(got string) bool {
+	got = strings.TrimSpace(got)
+	if got == "" {
+		return false
+	}
+	expected := readExistingBootstrapTokenLocked()
+	return expected != "" && subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
+}
+
+func readExistingBootstrapTokenLocked() string {
+	if envTok := bootstrapEnvTokenLocked(); envTok != "" {
 		return envTok
 	}
 	b, err := os.ReadFile(getBootstrapTokenPath())
@@ -86,7 +122,7 @@ func readExistingBootstrapTokenLocked() string {
 // ensureBootstrapTokenLocked returns the one-time setup token for fresh installations
 // where auth.json does not yet exist. Can be overridden via MAM_BOOTSTRAP_TOKEN env.
 func ensureBootstrapTokenLocked() string {
-	if envTok := strings.TrimSpace(os.Getenv("MAM_BOOTSTRAP_TOKEN")); len(envTok) >= 12 {
+	if envTok := bootstrapEnvTokenLocked(); envTok != "" {
 		return envTok
 	}
 	p := getBootstrapTokenPath()
@@ -104,17 +140,68 @@ func ensureBootstrapTokenLocked() string {
 	return tok
 }
 
+const authFailsMaxEntries = 10000
+
+// pruneAuthFailsLocked drops expired records so the map cannot grow
+// unboundedly under a spray of distinct source IPs.
+func pruneAuthFailsLocked(now time.Time) {
+	for ip, rec := range authFails {
+		if rec == nil || now.After(rec.Until) {
+			delete(authFails, ip)
+		}
+	}
+}
+
 func checkAuthRateLimitLocked(ip string) bool {
-	if rec, ok := authFails[ip]; ok && time.Now().Before(rec.Until) && rec.Count >= authMaxFailCount {
-		return false
+	now := time.Now()
+	if rec, ok := authFails[ip]; ok {
+		if now.After(rec.Until) {
+			delete(authFails, ip)
+		} else if rec.Count >= authMaxFailCount {
+			return false
+		}
+	}
+	if len(authFails) > 1024 {
+		pruneAuthFailsLocked(now)
 	}
 	return true
 }
 
+// authRetryAfterSecondsLocked returns seconds until the lockout lifts.
+func authRetryAfterSecondsLocked(ip string) int {
+	if rec, ok := authFails[ip]; ok {
+		if d := time.Until(rec.Until); d > 0 {
+			secs := int(d.Seconds()) + 1
+			if secs < 1 {
+				secs = 1
+			}
+			return secs
+		}
+	}
+	return int(authFailWindow.Seconds())
+}
+
+func writeAuthRateLimited(w http.ResponseWriter, retryAfter int, msg string) {
+	if retryAfter < 1 {
+		retryAfter = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	writeJSON(w, http.StatusTooManyRequests, map[string]any{
+		"ok": false, "error": msg, "retry_after": retryAfter,
+	})
+}
+
 func recordAuthFailureLocked(ip string) {
+	now := time.Now()
 	rec := authFails[ip]
-	if rec == nil || time.Now().After(rec.Until) {
-		rec = &authFailRecord{Count: 0, Until: time.Now().Add(authFailWindow)}
+	if rec == nil || now.After(rec.Until) {
+		if rec == nil && len(authFails) >= authFailsMaxEntries {
+			pruneAuthFailsLocked(now)
+			if len(authFails) >= authFailsMaxEntries {
+				return // map full of live records; do not grow further
+			}
+		}
+		rec = &authFailRecord{Count: 0, Until: now.Add(authFailWindow)}
 		authFails[ip] = rec
 	}
 	rec.Count++
@@ -650,8 +737,9 @@ func handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	ip := clientRemoteIP(r)
 	authMu.Lock()
 	if !checkAuthRateLimitLocked(ip) {
+		retryAfter := authRetryAfterSecondsLocked(ip)
 		authMu.Unlock()
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "登录失败次数过多，请 10 分钟后再试"})
+		writeAuthRateLimited(w, retryAfter, "登录失败次数过多，请稍后再试")
 		return
 	}
 	missing := isAuthFileMissingLocked()
@@ -772,7 +860,7 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	authMu.Lock()
 	defer authMu.Unlock()
 	if !checkAuthRateLimitLocked(ip) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "失败次数过多，请 10 分钟后再试"})
+		writeAuthRateLimited(w, authRetryAfterSecondsLocked(ip), "失败次数过多，请稍后再试")
 		return
 	}
 	missing := isAuthFileMissingLocked()
@@ -805,6 +893,10 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "原密码不正确"})
 			return
 		}
+		// 原密码+引导码同给时也消费引导码，杜绝留待复用。
+		if bootstrapTokenMatchesLocked(body.BootstrapToken) {
+			usedBootstrap = true
+		}
 	} else {
 		// 即使面板鉴权当前处于关闭状态，重新启用/修改管理员密码也必须校验原密码或已存在的引导码，
 		// 且绝不因未认证请求自动创建新引导码。
@@ -812,12 +904,10 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		if cfg.PasswordHash != "" && body.OldPassword != "" && verifyPanelPassword(cfg, body.OldPassword) {
 			verified = true
 		}
-		if !verified && strings.TrimSpace(body.BootstrapToken) != "" {
-			expected := readExistingBootstrapTokenLocked()
-			if expected != "" && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(body.BootstrapToken)), []byte(expected)) == 1 {
-				verified = true
-				usedBootstrap = true
-			}
+		// 即使原密码已验证，引导码同给也必须消费（一次性）。
+		if bootstrapTokenMatchesLocked(body.BootstrapToken) {
+			verified = true
+			usedBootstrap = true
 		}
 		if !verified {
 			recordAuthFailureLocked(ip)
@@ -856,7 +946,7 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	delete(authFails, ip)
 	if missing || usedBootstrap {
-		_ = os.Remove(getBootstrapTokenPath())
+		consumeBootstrapTokenLocked()
 	}
 	exp := time.Now().Add(authSessionTTL).Unix()
 	tok := signSessionToken(cfg.Username, cfg.SessionSecret, exp)
@@ -879,7 +969,7 @@ func handleAuthDisable(w http.ResponseWriter, r *http.Request) {
 	authMu.Lock()
 	defer authMu.Unlock()
 	if !checkAuthRateLimitLocked(ip) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "失败次数过多，请 10 分钟后再试"})
+		writeAuthRateLimited(w, authRetryAfterSecondsLocked(ip), "失败次数过多，请稍后再试")
 		return
 	}
 	if isAuthFileMissingLocked() {

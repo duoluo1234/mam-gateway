@@ -34,7 +34,7 @@ func saveOnboardingState(st OnboardingState) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(onboardingStateFile, append(b, '\n'), 0o600)
+	return atomicWriteFile(onboardingStateFile, append(b, '\n'), 0o600)
 }
 
 func handleOnboardingStatus(w http.ResponseWriter, r *http.Request) {

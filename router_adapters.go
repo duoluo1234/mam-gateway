@@ -1090,7 +1090,7 @@ func syncRouterLeasesInternal(cfg RouterAdapterConfig) (int, []RouterLeaseEntry,
 	if aliasChanged {
 		_ = os.MkdirAll(mamStateRoot, 0o755)
 		if b, merr := json.MarshalIndent(aliases, "", "  "); merr == nil {
-			_ = os.WriteFile(filepath.Join(mamStateRoot, "client-aliases.json"), append(b, '\n'), 0o644)
+			_ = atomicWriteFile(filepath.Join(mamStateRoot, "client-aliases.json"), append(b, '\n'), 0o644)
 		}
 	}
 	// Also sync MAC->IP updates into device groups & MAC port-forwards

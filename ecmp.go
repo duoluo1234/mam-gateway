@@ -18,7 +18,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -1129,50 +1128,8 @@ const (
 	ecmpManagedProxiesEnd   = "# LDM-ECMP-PROXIES-END"
 )
 
-var ecmpGroupInlineProxiesRe = regexp.MustCompile(`(?m)^    proxies:[ \t]*\[(.*)\][ \t]*\n?`)
-var ecmpGroupBlockProxiesRe = regexp.MustCompile(`(?m)^    proxies:[ \t]*\n((?:      -[^\n]*(?:\n|$))*)`)
-
 func parseYAMLListItem(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return ""
-	}
-	if strings.HasPrefix(s, `"`) {
-		var v string
-		if json.Unmarshal([]byte(s), &v) == nil {
-			return v
-		}
-	}
-	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
-		return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
-	}
-	return s
-}
-
-func parseYAMLInlineNames(raw string) []string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
-	}
-	var names []string
-	if json.Unmarshal([]byte("["+raw+"]"), &names) == nil {
-		return names
-	}
-	for _, part := range strings.Split(raw, ",") {
-		if n := parseYAMLListItem(part); n != "" {
-			names = append(names, n)
-		}
-	}
-	return names
-}
-
-func formatYAMLStringList(names []string) string {
-	quoted := make([]string, len(names))
-	for i, n := range names {
-		b, _ := json.Marshal(n)
-		quoted[i] = string(b)
-	}
-	return strings.Join(quoted, ", ")
+	return unquoteYAMLScalar(s)
 }
 
 func extractManagedECMPProxyNames(cfgText string) map[string]bool {
@@ -1201,34 +1158,8 @@ func extractManagedECMPProxyNames(cfgText string) map[string]bool {
 	return names
 }
 
-func syncECMPGroupProxies(body string, managed map[string]bool, add []string) string {
-	inlineLoc := ecmpGroupInlineProxiesRe.FindStringSubmatchIndex(body)
-	blockLoc := ecmpGroupBlockProxiesRe.FindStringSubmatchIndex(body)
-	loc := inlineLoc
-	block := false
-	if loc == nil {
-		loc = blockLoc
-		block = true
-	}
-	if loc == nil {
-		if len(add) == 0 {
-			return body
-		}
-		return "    proxies: [" + formatYAMLStringList(add) + "]\n" + body
-	}
-	var existing []string
-	if block {
-		for _, line := range strings.Split(body[loc[2]:loc[3]], "\n") {
-			t := strings.TrimSpace(line)
-			if strings.HasPrefix(t, "-") {
-				if n := parseYAMLListItem(strings.TrimSpace(strings.TrimPrefix(t, "-"))); n != "" {
-					existing = append(existing, n)
-				}
-			}
-		}
-	} else {
-		existing = parseYAMLInlineNames(body[loc[2]:loc[3]])
-	}
+// mergeECMPGroupMembers 从现有成员中剔除托管 ECMP 名后追加本组 ECMP 名（去重保序）。
+func mergeECMPGroupMembers(existing []string, managed map[string]bool, add []string) []string {
 	var kept []string
 	seen := map[string]bool{}
 	for _, n := range existing {
@@ -1238,71 +1169,173 @@ func syncECMPGroupProxies(body string, managed map[string]bool, add []string) st
 		seen[n] = true
 		kept = append(kept, n)
 	}
-	changed := len(kept) != len(existing)
 	for _, n := range add {
 		if n == "" || seen[n] {
 			continue
 		}
 		seen[n] = true
 		kept = append(kept, n)
-		changed = true
 	}
-	if !changed {
-		return body
+	return kept
+}
+
+// syncECMPGroupChunk 改写单个组 chunk 的 proxies: 成员（inline/block/跨行 flow/
+// flow 条目均可，重复 proxies 键合并为一份），保留非 ECMP 成员。
+func syncECMPGroupChunk(chunk []string, childInd int, managed map[string]bool, add []string) []string {
+	_, nameLine, isFlow := groupChunkName(chunk, childInd)
+	if isFlow {
+		first := strings.TrimSpace(stripYAMLComment(chunk[0]))
+		item := strings.TrimSpace(strings.TrimPrefix(first, "-"))
+		inner, bracket, ok := flowInner(item)
+		if !ok || bracket != '{' {
+			return chunk
+		}
+		entries := flowMapEntries(inner)
+		var existing []string
+		hasProxies := false
+		for _, e := range entries {
+			if e[0] == "proxies" {
+				hasProxies = true
+				existing = append(existing, parseUseItems(e[1])...)
+			}
+		}
+		kept := mergeECMPGroupMembers(existing, managed, add)
+		if !hasProxies && len(kept) == 0 {
+			return chunk
+		}
+		var parts []string
+		inserted := false
+		for _, e := range entries {
+			if e[0] == "proxies" {
+				if !inserted && len(kept) > 0 {
+					parts = append(parts, "proxies: "+quoteYAMLList(kept))
+					inserted = true
+				}
+				continue
+			}
+			parts = append(parts, e[0]+": "+e[1])
+		}
+		if !inserted && len(kept) > 0 {
+			parts = append(parts, "proxies: "+quoteYAMLList(kept))
+		}
+		indent := chunk[0][:yamlLineIndent(chunk[0])]
+		out := []string{indent + "- {" + strings.Join(parts, ", ") + "}"}
+		return append(out, chunk[1:]...)
+	}
+
+	keyInd := groupKeyIndent(chunk, childInd)
+	var existing []string
+	hasProxies := false
+	var keptLines []string
+	insertAt := -1
+	for i := 0; i < len(chunk); i++ {
+		ln := chunk[i]
+		trim := strings.TrimSpace(stripYAMLComment(ln))
+		isProxies := false
+		rest := ""
+		if yamlLineIndent(ln) == keyInd {
+			if k, r, ok := parseYAMLKeyAt(trim); ok && k == "proxies" {
+				isProxies = true
+				rest = r
+			}
+		}
+		if isProxies {
+			hasProxies = true
+			if insertAt < 0 {
+				insertAt = len(keptLines)
+			}
+			if rest == "" {
+				for i+1 < len(chunk) {
+					nt := strings.TrimSpace(stripYAMLComment(chunk[i+1]))
+					if yamlLineIndent(chunk[i+1]) > keyInd && strings.HasPrefix(nt, "-") {
+						if v := unquoteYAMLScalar(strings.TrimSpace(strings.TrimPrefix(nt, "-"))); v != "" {
+							existing = append(existing, v)
+						}
+						i++
+						continue
+					}
+					break
+				}
+			} else if strings.HasPrefix(rest, "[") && matchingFlowEnd(rest, 0) < 0 {
+				joined := rest
+				for i+1 < len(chunk) && matchingFlowEnd(joined, 0) < 0 {
+					i++
+					joined += "\n" + stripYAMLComment(chunk[i])
+				}
+				existing = append(existing, parseUseItems(joined)...)
+			} else {
+				existing = append(existing, parseUseItems(rest)...)
+			}
+			continue
+		}
+		keptLines = append(keptLines, ln)
+		if i == nameLine && insertAt < 0 {
+			insertAt = len(keptLines)
+		}
+	}
+	kept := mergeECMPGroupMembers(existing, managed, add)
+	if !hasProxies && len(kept) == 0 {
+		return chunk
 	}
 	if len(kept) == 0 {
-		return body[:loc[0]] + body[loc[1]:]
+		// 成员删空：整行移除 proxies，避免空列表组（与旧行为一致）
+		return keptLines
 	}
-	return body[:loc[0]] + "    proxies: [" + formatYAMLStringList(kept) + "]\n" + body[loc[1]:]
+	if insertAt < 0 {
+		insertAt = len(keptLines)
+	}
+	pad := strings.Repeat(" ", keyInd)
+	out := append([]string{}, keptLines[:insertAt]...)
+	out = append(out, pad+"proxies: "+quoteYAMLList(kept))
+	out = append(out, keptLines[insertAt:]...)
+	return out
 }
 
 func syncECMPGroupsToMihomo(cfgText string, managed map[string]bool, byGroup map[string][]string) string {
+	cfgText = strings.ReplaceAll(cfgText, "\r\n", "\n")
 	lines := strings.Split(cfgText, "\n")
-	var out []string
-	for i := 0; i < len(lines); {
-		if lines[i] != "proxy-groups:" {
-			out = append(out, lines[i])
-			i++
-			continue
-		}
-		out = append(out, lines[i])
-		i++
-		secStart := i
-		for i < len(lines) && (lines[i] == "" || strings.HasPrefix(lines[i], " ")) {
-			i++
-		}
-		secLines := lines[secStart:i]
-		var starts []int
-		for j, line := range secLines {
-			if strings.HasPrefix(line, "  - name:") {
-				starts = append(starts, j)
-			}
-		}
-		if len(starts) == 0 {
-			out = append(out, secLines...)
-			continue
-		}
-		out = append(out, secLines[:starts[0]]...)
-		for k, st := range starts {
-			en := len(secLines)
-			if k+1 < len(starts) {
-				en = starts[k+1]
-			}
-			header := secLines[st]
-			name := parseYAMLListItem(strings.TrimSpace(strings.TrimPrefix(header, "  - name:")))
-			body := strings.Join(secLines[st+1:en], "\n")
-			newBody := syncECMPGroupProxies(body, managed, byGroup[name])
-			out = append(out, header)
-			if newBody != "" {
-				if newBody != body {
-					newBody = strings.TrimSuffix(newBody, "\n")
-				}
-				if newBody != "" {
-					out = append(out, strings.Split(newBody, "\n")...)
-				}
-			}
-		}
+	gs, ge, rest := topLevelSectionRange(lines, "proxy-groups")
+	if gs < 0 {
+		return cfgText
 	}
+	if strings.HasPrefix(strings.TrimSpace(rest), "[") {
+		joined, flowEnd := flowSectionText(lines, gs, ge, rest)
+		inner, bracket, ok := flowInner(joined)
+		if !ok || bracket != '[' {
+			return cfgText
+		}
+		var out []string
+		out = append(out, lines[:gs]...)
+		out = append(out, "proxy-groups:")
+		for _, item := range splitYAMLFlowItems(inner) {
+			chunk := []string{"  - " + item}
+			name, _, _ := groupChunkName(chunk, 2)
+			out = append(out, syncECMPGroupChunk(chunk, 2, managed, byGroup[name])...)
+		}
+		out = append(out, lines[flowEnd:ge]...)
+		out = append(out, lines[ge:]...)
+		return strings.Join(out, "\n")
+	}
+	childInd := sectionChildIndent(lines, gs, ge)
+	if childInd < 0 {
+		return cfgText
+	}
+	starts := splitGroupChunks(lines, gs, ge, childInd)
+	if len(starts) == 0 {
+		return cfgText
+	}
+	var out []string
+	out = append(out, lines[:starts[0]]...)
+	for k, st := range starts {
+		en := ge
+		if k+1 < len(starts) {
+			en = starts[k+1]
+		}
+		chunk := lines[st:en]
+		name, _, _ := groupChunkName(chunk, childInd)
+		out = append(out, syncECMPGroupChunk(chunk, childInd, managed, byGroup[name])...)
+	}
+	out = append(out, lines[ge:]...)
 	return strings.Join(out, "\n")
 }
 
@@ -1328,36 +1361,76 @@ func syncECMPToMihomoConfig(cfgText string, st ECMPState) string {
 		}
 	}
 
-	// 2. Insert new managed ECMP proxies block:
-	//    if a user top-level proxies: block (including proxies: []) already exists, append managed
-	//    items inside it instead of stripping user proxies or creating a duplicate proxies: key.
+	// 2. Insert new managed ECMP proxies into the existing top-level proxies section
+	//    (block / 引号键 / flow 非空 proxies: [{...}] 均可)，绝不另起重复 proxies: 键，
+	//    也不删除用户静态节点。无 proxies 段时在 proxy-groups 前新建。
 	block := buildECMPProxiesYAML(st)
 	if block != "" {
 		itemsOnly := strings.TrimPrefix(block, "proxies:\n")
-		wrappedItems := beginMark + "\n" + itemsOnly + endMark + "\n"
+		wrappedItems := beginMark + "\n" + strings.TrimSuffix(itemsOnly, "\n") + "\n" + endMark
 		lines := strings.Split(cfgText, "\n")
-		injected := false
-		for i, ln := range lines {
-			if strings.HasPrefix(ln, " ") || strings.HasPrefix(ln, "\t") {
-				continue
+		ps, pe, rest := topLevelSectionRange(lines, "proxies")
+		var out []string
+		switch {
+		case ps >= 0 && strings.HasPrefix(strings.TrimSpace(rest), "["):
+			// flow 非空/空：转 block，用户条目原文保留，托管条目追加其后
+			joined, flowEnd := flowSectionText(lines, ps, pe, rest)
+			inner, bracket, ok := flowInner(joined)
+			if ok && bracket == '[' {
+				out = append(out, lines[:ps]...)
+				out = append(out, "proxies:")
+				for _, item := range splitYAMLFlowItems(inner) {
+					out = append(out, "  - "+item)
+				}
+				out = append(out, strings.Split(wrappedItems, "\n")...)
+				out = append(out, lines[flowEnd:pe]...)
+				out = append(out, lines[pe:]...)
+				cfgText = strings.Join(out, "\n")
 			}
-			trim := strings.TrimSpace(ln)
-			if h := strings.IndexByte(trim, '#'); h >= 0 {
-				trim = strings.TrimSpace(trim[:h])
-			}
-			if trim == "proxies:" || trim == "proxies: []" || trim == "proxies: [ ]" {
-				lines[i] = "proxies:\n" + strings.TrimSuffix(wrappedItems, "\n")
-				cfgText = strings.Join(lines, "\n")
-				injected = true
+		case ps >= 0:
+			// block（含引号键）：托管条目插到段尾（尾部空行/注释归下一段）
+			insertAt := pe
+			for insertAt > ps+1 {
+				t := strings.TrimSpace(lines[insertAt-1])
+				if t == "" || strings.HasPrefix(t, "#") {
+					insertAt--
+					continue
+				}
 				break
 			}
-		}
-		if !injected {
-			wrapped := beginMark + "\n" + block + endMark + "\n\n"
-			if gIdx := strings.Index(cfgText, "\nproxy-groups:"); gIdx >= 0 {
-				cfgText = cfgText[:gIdx+1] + wrapped + cfgText[gIdx+1:]
+			out = append(out, lines[:insertAt]...)
+			out = append(out, strings.Split(wrappedItems, "\n")...)
+			out = append(out, lines[insertAt:]...)
+			cfgText = strings.Join(out, "\n")
+		default:
+			wrapped := beginMark + "\n" + strings.TrimSuffix(block, "\n") + "\n" + endMark + "\n"
+			gs, _, _ := topLevelSectionRange(lines, "proxy-groups")
+			if gs >= 0 {
+				out = append(out, lines[:gs]...)
+				out = append(out, strings.Split(strings.TrimSuffix(wrapped, "\n"), "\n")...)
+				out = append(out, lines[gs:]...)
+				cfgText = strings.Join(out, "\n")
 			} else {
-				cfgText = cfgText + "\n" + wrapped
+				cfgText = strings.TrimRight(cfgText, "\n") + "\n" + wrapped
+			}
+		}
+	}
+
+	if block == "" {
+		// 托管条目全部移除后 proxies 段可能只剩空头，规整为 [] 避免 null 值
+		lines := strings.Split(cfgText, "\n")
+		if ps, pe, rest := topLevelSectionRange(lines, "proxies"); ps >= 0 && rest == "" {
+			empty := true
+			for i := ps + 1; i < pe; i++ {
+				t := strings.TrimSpace(lines[i])
+				if t != "" && !strings.HasPrefix(t, "#") {
+					empty = false
+					break
+				}
+			}
+			if empty {
+				lines[ps] = "proxies: []"
+				cfgText = strings.Join(lines, "\n")
 			}
 		}
 	}

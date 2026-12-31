@@ -1,0 +1,14 @@
+# Pinned upstream cores. Bump procedure: update version+sha256 together from the
+# upstream release asset digest, mirror the same constants in install.sh, and
+# let CI verify both copies agree. geoip.metadb is a rolling 'latest' asset:
+# the pinned digest makes CI fail closed when upstream republishes it.
+MOSDNS_VERSION=v5.3.4
+MOSDNS_AMD64_SHA256=3abcc73080789eb1ccca78dab5049b85ac1e9b8f865ab60158a527b77cd72e85
+MOSDNS_ARM64_SHA256=82d80a1a21606fca0bc6b65ac6f90d30cff6bb4a19a6ab6a246cf247dbb78bc0
+MIHOMO_VERSION=v1.19.36
+MIHOMO_AMD64_SHA256=fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69
+MIHOMO_ARM64_SHA256=8ded8c0519e8c10cecdc0e41f1317e798c47947f7337c91a562600ab3ce60925
+SINGBOX_VERSION=v1.14.12
+SINGBOX_AMD64_SHA256=46c37c49897680f296d2af2b142ddc02fce6f9db139ffbf51b61389f6c22be2a
+SINGBOX_ARM64_SHA256=7dcf7445d816d8a0069255625a70836bb1ff5750c7422d8a13ce74c0a3a19ff6
+GEOIP_SHA256=6e9acfd264b5549e3fd39063150143b22d52f9209002c08c4cb9634ddd211b4c

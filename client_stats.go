@@ -107,9 +107,7 @@ func saveClientStatsLocked(force bool) {
 	if err != nil {
 		return
 	}
-	tmp := clientStatsFilePath() + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, clientStatsFilePath())
+	if atomicWriteFile(clientStatsFilePath(), b, 0o600) == nil {
 		clientStatsMgr.dirty = false
 		clientStatsMgr.lastSaveAt = time.Now()
 	}

@@ -76,6 +76,74 @@ gh_url() {
 # 官方 Ed25519 发布公钥（与 release_pubkey.go 一致），用于校验 SHA256SUMS.txt.sig 防镜像劫持
 MAM_RELEASE_PUBKEY_B64="zrvkSZdLzrJ7NbXvStDdT1pRCcI0MEBduSjFwfaDxQE="
 
+# Pinned upstream cores (mirror of cores.lock; CI refuses drift). Cores are
+# normally taken from the signature-verified release tarball; these pins are
+# the fail-closed fallback and the trust anchor GH_PROXY cannot substitute.
+MOSDNS_VERSION=v5.3.4
+MOSDNS_AMD64_SHA256=3abcc73080789eb1ccca78dab5049b85ac1e9b8f865ab60158a527b77cd72e85
+MOSDNS_ARM64_SHA256=82d80a1a21606fca0bc6b65ac6f90d30cff6bb4a19a6ab6a246cf247dbb78bc0
+MIHOMO_VERSION=v1.19.36
+MIHOMO_AMD64_SHA256=fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69
+MIHOMO_ARM64_SHA256=8ded8c0519e8c10cecdc0e41f1317e798c47947f7337c91a562600ab3ce60925
+SINGBOX_VERSION=v1.14.12
+SINGBOX_AMD64_SHA256=46c37c49897680f296d2af2b142ddc02fce6f9db139ffbf51b61389f6c22be2a
+SINGBOX_ARM64_SHA256=7dcf7445d816d8a0069255625a70836bb1ff5750c7422d8a13ce74c0a3a19ff6
+GEOIP_SHA256=6e9acfd264b5549e3fd39063150143b22d52f9209002c08c4cb9634ddd211b4c
+# Anti-downgrade floor: a replayed old signed tarball below this is refused
+# unless MAM_ALLOW_DOWNGRADE=1 is set explicitly.
+INSTALL_SH_VERSION="v1.8.10"
+MAM_VERSION_FLOOR="v1.8.10"
+
+ver_lt() { # ver_lt A B -> true if A < B (vX.Y.Z)
+  local a="${1#v}" b="${2#v}" i x y
+  local IFS=.
+  # shellcheck disable=SC2206
+  local av=($a) bv=($b)
+  for i in 0 1 2; do
+    x="${av[$i]:-0}"; y="${bv[$i]:-0}"
+    x="${x%%[^0-9]*}"; y="${y%%[^0-9]*}"
+    [[ -n "$x" ]] || x=0; [[ -n "$y" ]] || y=0
+    ((10#$x < 10#$y)) && return 0
+    ((10#$x > 10#$y)) && return 1
+  done
+  return 1
+}
+
+guard_target_version() { # target installed_or_empty
+  local target="$1" installed="${2:-}"
+  if [[ ! "$target" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "❌ 版本号格式无效: ${target}" >&2; exit 1
+  fi
+  if [[ "${MAM_ALLOW_DOWNGRADE:-0}" == "1" ]]; then return 0; fi
+  if ver_lt "$target" "$MAM_VERSION_FLOOR"; then
+    echo "❌ 目标版本 ${target} 低于本脚本下限 ${MAM_VERSION_FLOOR}，拒绝降级回放（如确需降级设 MAM_ALLOW_DOWNGRADE=1）" >&2; exit 1
+  fi
+  if [[ -n "$installed" ]] && ver_lt "$target" "$installed"; then
+    echo "❌ 目标版本 ${target} 低于已装版本 ${installed}，拒绝降级（如确需降级设 MAM_ALLOW_DOWNGRADE=1）" >&2; exit 1
+  fi
+}
+
+ensure_verify_tools() {
+  if command -v openssl >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; then return 0; fi
+  echo "  -> 补装验签工具 openssl/coreutils..."
+  if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssl coreutils >/dev/null 2>&1 || true
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q openssl coreutils >/dev/null 2>&1 || true
+  elif command -v yum >/dev/null 2>&1; then yum install -y -q openssl coreutils >/dev/null 2>&1 || true
+  elif command -v apk >/dev/null 2>&1; then apk add --no-cache openssl coreutils >/dev/null 2>&1 || true
+  fi
+  if ! command -v openssl >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then
+    echo "❌ 缺少 openssl/sha256sum，无法验证发布签名，已中止" >&2; exit 1
+  fi
+}
+
+fetch_pinned() { # url dest sha256
+  curl -fsSL -o "$2" "$(gh_url "$1")"
+  echo "$3  $2" | sha256sum -c - >/dev/null || {
+    echo "❌ 下载文件 SHA-256 与钉版摘要不符: $1" >&2; exit 1; }
+}
+
 verify_release_tarball() {
   local base_dl="$1" tar_name="$2" tmp_dir="$3"
   if ! curl -fsSL -o "${tmp_dir}/SHA256SUMS.txt" "$(gh_url "${base_dl}/SHA256SUMS.txt")"; then
@@ -389,58 +457,44 @@ if [[ "$MODE" == "docker" ]]; then
   mkdir -p "${DOCKER_DIR}/docker" "${DOCKER_DIR}/dist" "${DOCKER_DIR}/cores/linux-${ARCH}" "${DOCKER_DIR}/rules"
   mkdir -p "${DOCKER_DIR}/data/mosdns" "${DOCKER_DIR}/data/mihomo" "${DOCKER_DIR}/data/sing-box" "${DOCKER_DIR}/data/wireguard" "${DOCKER_DIR}/data/mam"
 
-  RAW_BASE="https://raw.githubusercontent.com/${REPO}/main"
-  for f in Dockerfile docker-compose.yml entrypoint.sh systemctl journalctl mihomo-default.yaml; do
-    curl -fsSL -o "${DOCKER_DIR}/docker/${f}" "$(gh_url "${RAW_BASE}/docker/${f}")"
-  done
-  chmod +x "${DOCKER_DIR}/docker/entrypoint.sh" "${DOCKER_DIR}/docker/systemctl" "${DOCKER_DIR}/docker/journalctl"
-  for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_cn.txt ad_block.txt geoip_cn.txt; do
-    curl -fsSL -o "${DOCKER_DIR}/rules/${f}" "$(gh_url "${RAW_BASE}/rules/${f}")"
-  done
-
-  echo "[Docker 2/4] 从 GitHub 拉取最新版 m@m Panel + 三大核心 (${ARCH})..."
+  ensure_verify_tools
+  echo "[Docker 2/4] 拉取签名校验的发布包（面板+三核心+规则+docker 文件同包）(${ARCH})..."
   if [[ "$MAM_VERSION" == "latest" ]]; then
     MAM_VERSION="$(get_latest_tag "$REPO")"
   fi
   [[ -n "$MAM_VERSION" ]] || { echo "❌ 获取最新版本号失败" >&2; exit 1; }
+  INSTALLED_VER=""
+  if [[ -x "${DOCKER_DIR}/dist/mam-panel-linux-${ARCH}" ]]; then
+    INSTALLED_VER="$("${DOCKER_DIR}/dist/mam-panel-linux-${ARCH}" --version 2>/dev/null | awk '{print $NF}')" || true
+  fi
+  guard_target_version "$MAM_VERSION" "$INSTALLED_VER"
   PANEL_TAR="mam-gateway-${MAM_VERSION}-linux-${ARCH}.tar.gz"
   BASE_DL="https://github.com/${REPO}/releases/download/${MAM_VERSION}"
   curl -fsSL -o "${TMP_DIR}/${PANEL_TAR}" "$(gh_url "${BASE_DL}/${PANEL_TAR}")"
   verify_release_tarball "$BASE_DL" "$PANEL_TAR" "$TMP_DIR"
   mkdir -p "${TMP_DIR}/panel-ext"
   tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "${TMP_DIR}/panel-ext"
-  PANEL_BIN="$(find "${TMP_DIR}/panel-ext" -name mam-panel -type f | head -n 1)"
-  [[ -n "$PANEL_BIN" ]] || { echo "❌ 解压包内未找到 mam-panel 二进制" >&2; exit 1; }
-  install_bin "$PANEL_BIN" "${DOCKER_DIR}/dist/mam-panel-linux-${ARCH}"
-
-  MOS_TAG="$(get_latest_tag "IrineSistiana/mosdns")"
-  curl -fsSL -o "${TMP_DIR}/mosdns.zip" "$(gh_url "https://github.com/IrineSistiana/mosdns/releases/download/${MOS_TAG}/mosdns-linux-${ARCH}.zip")"
-  unzip -qo "${TMP_DIR}/mosdns.zip" mosdns -d "$TMP_DIR"
-  install_bin "${TMP_DIR}/mosdns" "${DOCKER_DIR}/cores/linux-${ARCH}/mosdns"
-
-  MIH_TAG="$(get_latest_tag "MetaCubeX/mihomo")"
-  MIH_FILE="$([[ "$ARCH" == "amd64" ]] && echo "mihomo-linux-amd64-compatible-${MIH_TAG}.gz" || echo "mihomo-linux-arm64-${MIH_TAG}.gz")"
-  curl -fsSL -o "${TMP_DIR}/mihomo.gz" "$(gh_url "https://github.com/MetaCubeX/mihomo/releases/download/${MIH_TAG}/${MIH_FILE}")"
-  gzip -dc "${TMP_DIR}/mihomo.gz" > "${DOCKER_DIR}/cores/linux-${ARCH}/mihomo"
-  chmod 0755 "${DOCKER_DIR}/cores/linux-${ARCH}/mihomo"
-
-  # 预下载 geoip.metadb（避免 Mihomo 首次启动因 DNS 竞态无法拉取 MMDB 而退出）
-  if [[ ! -s "${DOCKER_DIR}/data/mihomo/geoip.metadb" ]]; then
-    curl -fsSL -o "${DOCKER_DIR}/data/mihomo/geoip.metadb" "$(gh_url "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb")" 2>/dev/null || true
+  PKG_TOP="$(find "${TMP_DIR}/panel-ext" -mindepth 1 -maxdepth 1 -type d -name 'mam-gateway-*' | head -n 1)"
+  [[ -n "$PKG_TOP" && -x "${PKG_TOP}/bin/mam-panel" ]] || { echo "❌ 解压包结构异常，未找到 bin/mam-panel" >&2; exit 1; }
+  NEW_VER="$("${PKG_TOP}/bin/mam-panel" --version 2>/dev/null | awk '{print $NF}')"
+  if [[ "$NEW_VER" != "$MAM_VERSION" ]]; then
+    echo "❌ 包内面板版本 ${NEW_VER:-未知} 与目标 ${MAM_VERSION} 不符，拒绝安装" >&2; exit 1
   fi
-
-  # Docker 版默认同时内置 sing-box 双核（Alpine 使用 musl 构建优先；设置 SKIP_SINGBOX=1 可跳过）
-  if [[ "$SKIP_SINGBOX" != "1" ]]; then
-    echo "  -> 下载 sing-box (${ARCH}-musl)..."
-    SB_TAG="$(get_latest_tag "SagerNet/sing-box")"
-    SB_VER="${SB_TAG#v}"
-    SB_NAME="sing-box-${SB_VER}-linux-${ARCH}-musl"
-    if ! curl -fsSL -o "${TMP_DIR}/sb.tar.gz" "$(gh_url "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/${SB_NAME}.tar.gz")" 2>/dev/null; then
-      SB_NAME="sing-box-${SB_VER}-linux-${ARCH}"
-      curl -fsSL -o "${TMP_DIR}/sb.tar.gz" "$(gh_url "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/${SB_NAME}.tar.gz")"
-    fi
-    tar -xzf "${TMP_DIR}/sb.tar.gz" -C "$TMP_DIR" "${SB_NAME}/sing-box"
-    install_bin "${TMP_DIR}/${SB_NAME}/sing-box" "${DOCKER_DIR}/cores/linux-${ARCH}/sing-box"
+  install_bin "${PKG_TOP}/bin/mam-panel" "${DOCKER_DIR}/dist/mam-panel-linux-${ARCH}"
+  for core in mosdns mihomo sing-box; do
+    if [[ "$core" == "sing-box" && "$SKIP_SINGBOX" == "1" ]]; then continue; fi
+    [[ -x "${PKG_TOP}/bin/${core}" ]] || { echo "❌ 发布包缺少核心 ${core}" >&2; exit 1; }
+    install_bin "${PKG_TOP}/bin/${core}" "${DOCKER_DIR}/cores/linux-${ARCH}/${core}"
+  done
+  for f in Dockerfile docker-compose.yml entrypoint.sh systemctl journalctl mihomo-default.yaml; do
+    cp -f "${PKG_TOP}/docker/${f}" "${DOCKER_DIR}/docker/${f}"
+  done
+  chmod +x "${DOCKER_DIR}/docker/entrypoint.sh" "${DOCKER_DIR}/docker/systemctl" "${DOCKER_DIR}/docker/journalctl"
+  for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_cn.txt ad_block.txt geoip_cn.txt; do
+    cp -f "${PKG_TOP}/rules/${f}" "${DOCKER_DIR}/rules/${f}"
+  done
+  if [[ ! -s "${DOCKER_DIR}/data/mihomo/geoip.metadb" ]]; then
+    cp -f "${PKG_TOP}/rules/geoip.metadb" "${DOCKER_DIR}/data/mihomo/geoip.metadb"
   fi
 
   echo "[Docker 3/4] 构建本地镜像 mam-gateway:latest..."
@@ -569,6 +623,11 @@ if [[ "$MAM_VERSION" == "latest" ]]; then
     exit 1
   fi
 fi
+INSTALLED_VER=""
+if [[ -x /usr/local/bin/mam-panel ]]; then
+  INSTALLED_VER="$(/usr/local/bin/mam-panel --version 2>/dev/null | awk '{print $NF}')" || true
+fi
+guard_target_version "$MAM_VERSION" "$INSTALLED_VER"
 echo "  -> 目标版本: ${MAM_VERSION} (${ARCH})"
 PANEL_TAR="mam-gateway-${MAM_VERSION}-linux-${ARCH}.tar.gz"
 BASE_DL="https://github.com/${REPO}/releases/download/${MAM_VERSION}"
@@ -576,46 +635,26 @@ curl -fsSL -o "${TMP_DIR}/${PANEL_TAR}" "$(gh_url "${BASE_DL}/${PANEL_TAR}")"
 verify_release_tarball "$BASE_DL" "$PANEL_TAR" "$TMP_DIR"
 mkdir -p "${TMP_DIR}/panel-ext"
 tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "${TMP_DIR}/panel-ext"
-PANEL_BIN="$(find "${TMP_DIR}/panel-ext" -name mam-panel -type f | head -n 1)"
-[[ -n "$PANEL_BIN" ]] || { echo "❌ 解压包内未找到 mam-panel 二进制" >&2; exit 1; }
+PKG_TOP="$(find "${TMP_DIR}/panel-ext" -mindepth 1 -maxdepth 1 -type d -name 'mam-gateway-*' | head -n 1)"
+[[ -n "$PKG_TOP" && -x "${PKG_TOP}/bin/mam-panel" ]] || { echo "❌ 解压包结构异常，未找到 bin/mam-panel" >&2; exit 1; }
+PANEL_BIN="${PKG_TOP}/bin/mam-panel"
+NEW_VER="$("$PANEL_BIN" --version 2>/dev/null | awk '{print $NF}')"
+if [[ "$NEW_VER" != "$MAM_VERSION" ]]; then
+  echo "❌ 包内面板版本 ${NEW_VER:-未知} 与目标 ${MAM_VERSION} 不符，拒绝安装" >&2; exit 1
+fi
 chmod 0755 "$PANEL_BIN"
 mv -f "$PANEL_BIN" /usr/local/bin/mam-panel
 echo "  -> 已安装: $(/usr/local/bin/mam-panel --version)"
 
-echo "[4/7] 按需安装核心引擎（MosDNS v5 / Mihomo / sing-box，已安装则无损保留）..."
-if [[ ! -x /usr/local/bin/mosdns ]]; then
-  echo "  -> 下载 MosDNS v5..."
-  MOS_TAG="$(get_latest_tag "IrineSistiana/mosdns")"
-  MOS_URL="https://github.com/IrineSistiana/mosdns/releases/download/${MOS_TAG}/mosdns-linux-${ARCH}.zip"
-  curl -fsSL -o "${TMP_DIR}/mosdns.zip" "$(gh_url "$MOS_URL")"
-  unzip -qo "${TMP_DIR}/mosdns.zip" mosdns -d "$TMP_DIR"
-  install_bin "${TMP_DIR}/mosdns" /usr/local/bin/mosdns
-fi
-
-if [[ ! -x /usr/local/bin/mihomo ]]; then
-  echo "  -> 下载 Mihomo (Meta)..."
-  MIH_TAG="$(get_latest_tag "MetaCubeX/mihomo")"
-  if [[ "$ARCH" == "amd64" ]]; then
-    MIH_FILE="mihomo-linux-amd64-compatible-${MIH_TAG}.gz"
-  else
-    MIH_FILE="mihomo-linux-arm64-${MIH_TAG}.gz"
+echo "[4/7] 按需安装核心引擎（取自已验签发布包，已安装则无损保留）..."
+for core in mosdns mihomo sing-box; do
+  if [[ "$core" == "sing-box" && "$SKIP_SINGBOX" == "1" ]]; then continue; fi
+  if [[ ! -x "/usr/local/bin/${core}" ]]; then
+    [[ -x "${PKG_TOP}/bin/${core}" ]] || { echo "❌ 发布包缺少核心 ${core}" >&2; exit 1; }
+    echo "  -> 安装 ${core}（发布包内钉版核心）"
+    install_bin "${PKG_TOP}/bin/${core}" "/usr/local/bin/${core}"
   fi
-  MIH_URL="https://github.com/MetaCubeX/mihomo/releases/download/${MIH_TAG}/${MIH_FILE}"
-  curl -fsSL -o "${TMP_DIR}/mihomo.gz" "$(gh_url "$MIH_URL")"
-  gzip -dc "${TMP_DIR}/mihomo.gz" > "${TMP_DIR}/mihomo"
-  install_bin "${TMP_DIR}/mihomo" /usr/local/bin/mihomo
-fi
-
-if [[ "$SKIP_SINGBOX" != "1" && ! -x /usr/local/bin/sing-box ]]; then
-  echo "  -> 下载 sing-box..."
-  SB_TAG="$(get_latest_tag "SagerNet/sing-box")"
-  SB_VER="${SB_TAG#v}"
-  SB_NAME="sing-box-${SB_VER}-linux-${ARCH}"
-  SB_URL="https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/${SB_NAME}.tar.gz"
-  curl -fsSL -o "${TMP_DIR}/sing-box.tar.gz" "$(gh_url "$SB_URL")"
-  tar -xzf "${TMP_DIR}/sing-box.tar.gz" -C "$TMP_DIR" "${SB_NAME}/sing-box"
-  install_bin "${TMP_DIR}/${SB_NAME}/sing-box" /usr/local/bin/sing-box
-fi
+done
 
 echo "[5/7] 初始化默认配置与离线规则集（绝不覆盖已有配置）..."
 mkdir -p /etc/mosdns/rules /etc/mihomo/rules /etc/sing-box /etc/wireguard /etc/mam /var/lib/mam /var/lib/ldm/snapshots
@@ -626,14 +665,16 @@ for f in custom-direct.yaml custom-proxy.yaml cf-auto-direct.yaml; do
   [[ -f "/etc/mihomo/rules/$f" ]] || printf 'payload: []\n' > "/etc/mihomo/rules/$f"
 done
 
-RAW_BASE="https://raw.githubusercontent.com/${REPO}/main"
 for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_cn.txt ad_block.txt geoip_cn.txt; do
   if [[ ! -s "/etc/mosdns/rules/$f" ]]; then
-    curl -fsSL -o "/etc/mosdns/rules/$f" "$(gh_url "${RAW_BASE}/rules/${f}")" || touch "/etc/mosdns/rules/$f"
+    cp -f "${PKG_TOP}/rules/$f" "/etc/mosdns/rules/$f" || touch "/etc/mosdns/rules/$f"
   fi
 done
+if [[ ! -s /etc/mihomo/geoip.metadb && -s "${PKG_TOP}/rules/geoip.metadb" ]]; then
+  cp -f "${PKG_TOP}/rules/geoip.metadb" /etc/mihomo/geoip.metadb
+fi
 if [[ ! -f /etc/mihomo/config.yaml ]]; then
-  curl -fsSL -o /etc/mihomo/config.yaml "$(gh_url "${RAW_BASE}/docker/mihomo-default.yaml")"
+  cp -f "${PKG_TOP}/docker/mihomo-default.yaml" /etc/mihomo/config.yaml
   if ! grep -q '^secret:' /etc/mihomo/config.yaml; then
     SECRET="$(openssl rand -hex 32 2>/dev/null || (head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'))"
     printf '\nsecret: "%s"\n' "$SECRET" >> /etc/mihomo/config.yaml

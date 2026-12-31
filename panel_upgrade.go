@@ -246,6 +246,8 @@ func handlePanelUpgrade(w http.ResponseWriter, r *http.Request) {
 			_ = os.Remove(tmpBin)
 		}
 	}()
+	allowDowngrade := r.URL.Query().Get("allow_downgrade") == "1"
+	targetVer := ""
 	ct := r.Header.Get("Content-Type")
 	if strings.HasPrefix(ct, "multipart/form-data") {
 		if err := r.ParseMultipartForm(180 << 20); err != nil {
@@ -265,14 +267,23 @@ func handlePanelUpgrade(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var body struct {
-			URL    string `json:"url"`
-			SHA256 string `json:"sha256"`
+			URL            string `json:"url"`
+			SHA256         string `json:"sha256"`
+			AllowDowngrade bool   `json:"allow_downgrade"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.URL) == "" {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "请提供有效的下载直链 URL"})
 			return
 		}
+		allowDowngrade = allowDowngrade || body.AllowDowngrade
 		dlURL := strings.TrimSpace(body.URL)
+		if isSignedReleaseURL(dlURL) {
+			targetVer = releaseTagFromURL(dlURL)
+			if targetVer == "" || !strings.Contains(filepath.Base(mustParsePath(dlURL)), targetVer) {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "官方 Release 下载地址的资产名与版本 tag 不一致，已中止更新"})
+				return
+			}
+		}
 		if err := validateUpgradeURL(dlURL); err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -315,6 +326,14 @@ func handlePanelUpgrade(w http.ResponseWriter, r *http.Request) {
 	if newVer == "" || newVer == "unknown" {
 		_ = os.Remove(tmpBin)
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "预检失败：新二进制无法在当前系统运行（已中止，原面板零影响）"})
+		return
+	}
+	// Anti-downgrade: a replayed old signed package must not replace a newer
+	// panel. Explicit allow_downgrade=1 (or the .bak rollback endpoint) is
+	// the only way back.
+	if err := checkPanelVersionGuard(panelVersion, newVer, targetVer, allowDowngrade); err != nil {
+		_ = os.Remove(tmpBin)
+		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 
@@ -364,6 +383,64 @@ func validateUpgradeURL(raw string) error {
 		if !isAllowedHostsProbeIP(ip) {
 			return fmt.Errorf("禁止从私网、回环或链路本地 IP 下载升级包 (%s)", host)
 		}
+	}
+	return nil
+}
+
+func mustParsePath(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return raw
+	}
+	return u.Path
+}
+
+// releaseTagFromURL extracts vX.Y.Z from .../releases/download/<tag>/<asset>.
+func releaseTagFromURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	for i := 0; i+2 < len(parts); i++ {
+		if parts[i] == "releases" && parts[i+1] == "download" {
+			tag := parts[i+2]
+			if _, _, ok := parseSemver3(tag); ok && strings.HasPrefix(tag, "v") {
+				return tag
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+func semverLess(a, b string) bool {
+	av, _, aok := parseSemver3(a)
+	bv, _, bok := parseSemver3(b)
+	if !aok || !bok {
+		return false
+	}
+	for i := 0; i < 3; i++ {
+		if av[i] != bv[i] {
+			return av[i] < bv[i]
+		}
+	}
+	return false
+}
+
+// checkPanelVersionGuard binds the upgrade to its claimed version and refuses
+// downgrades unless explicitly allowed. targetVer is the release tag from a
+// signed URL (empty for uploads/custom URLs).
+func checkPanelVersionGuard(current, newVer, targetVer string, allowDowngrade bool) error {
+	if targetVer != "" {
+		_, newClean, ok := parseSemver3(newVer)
+		_, tgtClean, tok := parseSemver3(targetVer)
+		if !ok || !tok || newClean != tgtClean {
+			return fmt.Errorf("包内面板版本 %s 与 Release tag %s 不一致，已中止更新", newVer, targetVer)
+		}
+	}
+	if !allowDowngrade && semverLess(newVer, current) {
+		return fmt.Errorf("目标版本 %s 低于当前版本 %s，拒绝降级（如确需降级请显式 allow_downgrade）", newVer, current)
 	}
 	return nil
 }

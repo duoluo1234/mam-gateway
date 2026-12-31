@@ -992,58 +992,59 @@ func applyCFDirectProxyCustomEntries(existing []string, activeManualDirect, lega
 	return out, changed
 }
 
-// hasCFAutoDirectProviderDef 按行严格检查 rule-providers: 段内是否存在真正的 cf-auto-direct: 定义
-// （忽略注释行与尾随注释），避免注释中出现字样时误跳过 provider 注入却生成悬空 RULE-SET。
+// hasCFAutoDirectProviderDef 严格检查 rule-providers 段的直属子键中是否存在
+// cf-auto-direct 定义：block / 引号键 / flow 父级 {cf-auto-direct: {...}} 均识别；
+// 注释提及、嵌套在其它 provider 下的同名键不算（假阳性会注入悬空 RULE-SET）。
 func hasCFAutoDirectProviderDef(cfg string) bool {
-	inRP := false
-	for _, raw := range strings.Split(strings.ReplaceAll(cfg, "\r\n", "\n"), "\n") {
-		trim := strings.TrimSpace(raw)
-		if trim == "" || strings.HasPrefix(trim, "#") {
-			continue
-		}
-		if !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "\t") {
-			key := trim
-			if c := strings.IndexByte(key, ':'); c > 0 {
-				key = strings.TrimSpace(key[:c])
-			}
-			inRP = (key == "rule-providers")
-			continue
-		}
-		if inRP {
-			// 剥离行尾注释后兼容 cf-auto-direct: / "cf-auto-direct": / cf-auto-direct: {...}
-			code := trim
-			if h := strings.IndexByte(code, '#'); h >= 0 {
-				code = strings.TrimSpace(code[:h])
-			}
-			if c := strings.IndexByte(code, ':'); c > 0 {
-				k := strings.Trim(strings.TrimSpace(code[:c]), `"'`)
-				if k == "cf-auto-direct" {
-					return true
-				}
-			}
-		}
+	lines := strings.Split(strings.ReplaceAll(cfg, "\r\n", "\n"), "\n")
+	start, end, rest := topLevelSectionRange(lines, "rule-providers")
+	if start < 0 {
+		return false
 	}
-	return false
-}
-
-func hasCFAutoDirectRuleLine(cfg string) bool {
-	for _, raw := range strings.Split(strings.ReplaceAll(cfg, "\r\n", "\n"), "\n") {
-		trim := strings.TrimSpace(raw)
-		if trim == "" || strings.HasPrefix(trim, "#") {
-			continue
+	if strings.HasPrefix(strings.TrimSpace(rest), "{") && matchingFlowEnd(strings.TrimSpace(rest), 0) < 0 {
+		joined := rest
+		for i := start + 1; i < end && matchingFlowEnd(strings.TrimSpace(joined), 0) < 0; i++ {
+			joined += "\n" + stripYAMLComment(lines[i])
 		}
-		if h := strings.IndexByte(trim, '#'); h >= 0 {
-			trim = strings.TrimSpace(trim[:h])
-		}
-		if strings.Contains(trim, "RULE-SET,cf-auto-direct,DIRECT") {
+		rest = joined
+	}
+	for _, k := range directChildKeys(lines, start, end, rest) {
+		if k == "cf-auto-direct" {
 			return true
 		}
 	}
 	return false
 }
 
+// hasCFAutoDirectRuleLine 只在 rules 段内检查生效的 RULE-SET,cf-auto-direct 规则
+// （注释行、其它段中的同名字样不算；flow rules 亦可）。
+func hasCFAutoDirectRuleLine(cfg string) bool {
+	lines := strings.Split(strings.ReplaceAll(cfg, "\r\n", "\n"), "\n")
+	start, end, rest := topLevelSectionRange(lines, "rules")
+	if start < 0 {
+		return false
+	}
+	if strings.Contains(rest, "RULE-SET,cf-auto-direct") {
+		return true
+	}
+	for i := start + 1; i < end; i++ {
+		trim := strings.TrimSpace(stripYAMLComment(lines[i]))
+		if trim == "" || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if strings.Contains(trim, "RULE-SET,cf-auto-direct") {
+			return true
+		}
+	}
+	return false
+}
+
+const cfAutoDirectProviderDef = "  cf-auto-direct:\n    type: file\n    behavior: domain\n    path: ./rules/cf-auto-direct.yaml\n"
+
 // ensureCFAutoDirectInMihomoConfig 确保升级用户的现存 /etc/mihomo/config.yaml 自动包含 cf-auto-direct 分层规则，
 // 无需用户手动去分流规则页重新保存一次。
+// 兼容 block / 引号键 / flow 父级 rule-providers 与 rules；注入失败方向为不注入，
+// 绝不生成重复键或悬空 RULE-SET。
 func ensureCFAutoDirectInMihomoConfig() bool {
 	if mihomoCfgPath == nil || strings.TrimSpace(*mihomoCfgPath) == "" {
 		return false
@@ -1055,28 +1056,52 @@ func ensureCFAutoDirectInMihomoConfig() bool {
 	cfg := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	changed := false
 	if !hasCFAutoDirectProviderDef(cfg) {
-		const providerDef = "  cf-auto-direct:\n    type: file\n    behavior: domain\n    path: ./rules/cf-auto-direct.yaml\n"
-		anchor := "  custom-proxy:\n    type: file\n    behavior: domain\n    path: ./rules/custom-proxy.yaml\n"
-		if strings.Contains(cfg, anchor) {
-			cfg = strings.Replace(cfg, anchor, anchor+providerDef, 1)
-			changed = true
-		} else {
-			lines := strings.Split(cfg, "\n")
-			for i, ln := range lines {
-				if strings.HasPrefix(ln, " ") || strings.HasPrefix(ln, "\t") {
-					continue
-				}
-				trim := strings.TrimSpace(ln)
-				if h := strings.IndexByte(trim, '#'); h >= 0 {
-					trim = strings.TrimSpace(trim[:h])
-				}
-				if trim == "rule-providers:" || trim == "rule-providers: {}" || trim == "rule-providers: { }" {
-					lines[i] = "rule-providers:\n" + strings.TrimSuffix(providerDef, "\n")
-					cfg = strings.Join(lines, "\n")
-					changed = true
-					break
-				}
+		lines := strings.Split(cfg, "\n")
+		start, end, rest := topLevelSectionRange(lines, "rule-providers")
+		switch {
+		case start >= 0 && strings.HasPrefix(strings.TrimSpace(rest), "{"):
+			// flow 父级：并入 flow map，不得在其后追加 block 条目
+			joined := rest
+			flowEnd := start + 1
+			for i := start + 1; i < end && matchingFlowEnd(strings.TrimSpace(joined), 0) < 0; i++ {
+				joined += "\n" + stripYAMLComment(lines[i])
+				flowEnd = i + 1
 			}
+			if inner, bracket, ok := flowInner(joined); ok && bracket == '{' {
+				entry := "cf-auto-direct: {type: file, behavior: domain, path: ./rules/cf-auto-direct.yaml}"
+				merged := entry
+				if strings.TrimSpace(inner) != "" {
+					merged += ", " + strings.TrimSpace(inner)
+				}
+				var out []string
+				out = append(out, lines[:start]...)
+				out = append(out, "rule-providers: {"+merged+"}")
+				out = append(out, lines[flowEnd:end]...)
+				out = append(out, lines[end:]...)
+				cfg = strings.Join(out, "\n")
+				changed = true
+			}
+		case start >= 0:
+			// block 父级（含引号键）：插到段首
+			var out []string
+			out = append(out, lines[:start+1]...)
+			out = append(out, strings.Split(strings.TrimSuffix(cfAutoDirectProviderDef, "\n"), "\n")...)
+			out = append(out, lines[start+1:]...)
+			cfg = strings.Join(out, "\n")
+			changed = true
+		default:
+			// 无 rule-providers 段：在 rules 段前新建整段，无 rules 则追加文末
+			section := "rule-providers:\n" + cfAutoDirectProviderDef
+			if rs, _, _ := topLevelSectionRange(lines, "rules"); rs >= 0 {
+				var out []string
+				out = append(out, lines[:rs]...)
+				out = append(out, strings.Split(strings.TrimSuffix(section, "\n"), "\n")...)
+				out = append(out, lines[rs:]...)
+				cfg = strings.Join(out, "\n")
+			} else {
+				cfg = strings.TrimRight(cfg, "\n") + "\n" + section
+			}
+			changed = true
 		}
 	}
 	// 仅在 rule-providers 已确认存在真正的 cf-auto-direct 定义时，才注入 RULE-SET，杜绝悬空引用炸毁 Mihomo
@@ -1088,29 +1113,100 @@ func ensureCFAutoDirectInMihomoConfig() bool {
 			_ = os.WriteFile(cfFile, []byte("payload:\n"), 0644)
 		}
 		lines := strings.Split(cfg, "\n")
-		inserted := false
-		for i, ln := range lines {
-			if strings.Contains(ln, "RULE-SET,mrs-gfw,") {
-				out := make([]string, 0, len(lines)+1)
-				out = append(out, lines[:i+1]...)
-				out = append(out, "  - RULE-SET,cf-auto-direct,DIRECT")
-				out = append(out, lines[i+1:]...)
-				cfg = strings.Join(out, "\n")
-				inserted = true
-				changed = true
-				break
+		start, end, rest := topLevelSectionRange(lines, "rules")
+		if start >= 0 && strings.HasPrefix(strings.TrimSpace(rest), "[") {
+			// flow rules：在 mrs-gfw 条目后 / MATCH 条目前插入
+			joined := rest
+			flowEnd := start + 1
+			for i := start + 1; i < end && matchingFlowEnd(strings.TrimSpace(joined), 0) < 0; i++ {
+				joined += "\n" + stripYAMLComment(lines[i])
+				flowEnd = i + 1
 			}
-		}
-		if !inserted {
-			for i, ln := range lines {
-				if strings.Contains(ln, "RULE-SET,mrs-non-cn,") || strings.Contains(ln, "MATCH,") {
-					out := make([]string, 0, len(lines)+1)
-					out = append(out, lines[:i]...)
+			if inner, bracket, ok := flowInner(joined); ok && bracket == '[' {
+				items := splitYAMLFlowItems(inner)
+				insertAt := len(items)
+				for i, it := range items {
+					if strings.Contains(it, "RULE-SET,mrs-gfw,") {
+						insertAt = i + 1
+						break
+					}
+					if strings.Contains(unquoteYAMLScalar(it), "MATCH,") {
+						insertAt = i
+						break
+					}
+				}
+				items = append(items[:insertAt:insertAt],
+					append([]string{`"RULE-SET,cf-auto-direct,DIRECT"`}, items[insertAt:]...)...)
+				var out []string
+				out = append(out, lines[:start]...)
+				out = append(out, "rules: ["+strings.Join(items, ", ")+"]")
+				out = append(out, lines[flowEnd:end]...)
+				out = append(out, lines[end:]...)
+				cfg = strings.Join(out, "\n")
+				changed = true
+			}
+		} else if start >= 0 {
+			inserted := false
+			for i := start + 1; i < end; i++ {
+				trim := strings.TrimSpace(stripYAMLComment(lines[i]))
+				if trim == "" || strings.HasPrefix(trim, "#") {
+					continue
+				}
+				if strings.Contains(trim, "RULE-SET,mrs-gfw,") {
+					var out []string
+					out = append(out, lines[:i+1]...)
 					out = append(out, "  - RULE-SET,cf-auto-direct,DIRECT")
-					out = append(out, lines[i:]...)
+					out = append(out, lines[i+1:]...)
 					cfg = strings.Join(out, "\n")
+					inserted = true
 					changed = true
 					break
+				}
+			}
+			if !inserted {
+				// rules 段为空/无锚点规则时追加到段尾，避免 provider 注入了却无规则引用
+				hasAnchor := false
+				for i := start + 1; i < end; i++ {
+					trim := strings.TrimSpace(stripYAMLComment(lines[i]))
+					if strings.Contains(trim, "RULE-SET,mrs-non-cn,") || strings.Contains(unquoteYAMLScalar(strings.TrimPrefix(trim, "- ")), "MATCH,") {
+						hasAnchor = true
+						break
+					}
+				}
+				if !hasAnchor {
+					insertAt := end
+					for insertAt > start+1 {
+						t := strings.TrimSpace(lines[insertAt-1])
+						if t == "" || strings.HasPrefix(t, "#") {
+							insertAt--
+							continue
+						}
+						break
+					}
+					var out []string
+					out = append(out, lines[:insertAt]...)
+					out = append(out, "  - RULE-SET,cf-auto-direct,DIRECT")
+					out = append(out, lines[insertAt:]...)
+					cfg = strings.Join(out, "\n")
+					changed = true
+					inserted = true
+				}
+			}
+			if !inserted {
+				for i := start + 1; i < end; i++ {
+					trim := strings.TrimSpace(stripYAMLComment(lines[i]))
+					if trim == "" || strings.HasPrefix(trim, "#") {
+						continue
+					}
+					if strings.Contains(trim, "RULE-SET,mrs-non-cn,") || strings.Contains(unquoteYAMLScalar(strings.TrimPrefix(trim, "- ")), "MATCH,") {
+						var out []string
+						out = append(out, lines[:i]...)
+						out = append(out, "  - RULE-SET,cf-auto-direct,DIRECT")
+						out = append(out, lines[i:]...)
+						cfg = strings.Join(out, "\n")
+						changed = true
+						break
+					}
 				}
 			}
 		}

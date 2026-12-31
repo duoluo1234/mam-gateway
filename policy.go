@@ -110,7 +110,7 @@ func (pm *PolicyManager) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(pm.path, b, 0o644)
+	return atomicWriteFile(pm.path, b, 0o644)
 }
 
 func (pm *PolicyManager) snapshot() PolicyConfig {

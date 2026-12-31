@@ -531,10 +531,10 @@ func storeCertificateMaterial(id, name, source string, certPEM, keyPEM []byte, c
 	}
 	certFile := filepath.Join(externalCertsDir, id+".crt")
 	keyFile := filepath.Join(externalCertsDir, id+".key")
-	if err := os.WriteFile(certFile, certPEM, 0o644); err != nil {
+	if err := atomicWriteFile(certFile, certPEM, 0o644); err != nil {
 		return ManagedCertificate{}, err
 	}
-	if err := os.WriteFile(keyFile, keyPEM, 0o600); err != nil {
+	if err := atomicWriteFile(keyFile, keyPEM, 0o600); err != nil {
 		return ManagedCertificate{}, err
 	}
 	if name == "" && len(domains) > 0 {

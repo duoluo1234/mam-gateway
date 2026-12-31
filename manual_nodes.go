@@ -156,50 +156,36 @@ func validateSingleManualNode(format, rawLine string) error {
 }
 
 func ensureFileProviderInConfig(cfgText, provName, relPath string, present bool) (string, error) {
-	hasBlock := strings.Contains(cfgText, "\n  "+provName+":\n")
+	exists := false
+	for _, n := range extractProviderNamesAll(cfgText) {
+		if n == provName {
+			exists = true
+			break
+		}
+	}
 	out := cfgText
-	if present && !hasBlock {
-		idx := strings.Index(out, "\nproxy-groups:")
-		if idx < 0 {
-			return "", fmt.Errorf("proxy-groups section not found")
+	if present && !exists {
+		entryLines := []string{
+			"  " + provName + ":",
+			"    type: file",
+			fmt.Sprintf("    path: %q", relPath),
+			"    health-check:",
+			"      enable: true",
+			"      url: http://cp.cloudflare.com/generate_204",
+			"      interval: 300",
 		}
-		block := fmt.Sprintf(
-			"  %s:\n    type: file\n    path: %s\n    health-check:\n      enable: true\n      url: http://cp.cloudflare.com/generate_204\n      interval: 300\n",
-			provName, relPath,
-		)
-		// Ensure top-level proxy-providers: header exists (fresh installs may have none or `proxy-providers: {}`)
-		out = strings.Replace(out, "\nproxy-providers: {}", "\nproxy-providers:", 1)
-		if !strings.Contains(out[:idx], "\nproxy-providers:") && !strings.HasPrefix(out, "proxy-providers:") {
-			block = "\nproxy-providers:\n" + block
+		flowEntry := fmt.Sprintf("%s: {type: file, path: %q, health-check: {enable: true, url: http://cp.cloudflare.com/generate_204, interval: 300}}", provName, relPath)
+		merged, err := insertProviderEntry(out, entryLines, flowEntry)
+		if err != nil {
+			return "", err
 		}
-		idx = strings.Index(out, "\nproxy-groups:")
-		out = out[:idx] + "\n" + strings.TrimRight(block, "\n") + out[idx:]
-		out = updateRegionUseList(out, provName, true, "")
-	} else if !present && hasBlock {
-		// Remove provider block & unmount from region use lists
-		lines := strings.Split(out, "\n")
-		var next []string
-		inProviders := false
-		skipping := false
-		for _, raw := range lines {
-			trim := strings.TrimSpace(raw)
-			if !strings.HasPrefix(raw, " ") && strings.HasSuffix(trim, ":") {
-				inProviders = (trim == "proxy-providers:")
-				skipping = false
-				next = append(next, raw)
-				continue
-			}
-			if inProviders {
-				if strings.HasPrefix(raw, "  ") && !strings.HasPrefix(raw, "    ") && strings.HasSuffix(trim, ":") {
-					skipping = (strings.TrimSuffix(trim, ":") == provName)
-				}
-				if skipping {
-					continue
-				}
-			}
-			next = append(next, raw)
+		out = updateRegionUseList(merged, provName, true, "")
+	} else if !present && exists {
+		removed, err := removeProviderEntry(out, provName, false)
+		if err != nil {
+			return "", err
 		}
-		out = updateRegionUseList(strings.Join(next, "\n"), provName, false, "")
+		out = updateRegionUseList(removed, provName, false, "")
 	}
 	return out, nil
 }

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1011,7 +1012,7 @@ func handleClientAliasSave(w http.ResponseWriter, r *http.Request) {
 	fp := filepath.Join(mamStateRoot, "client-aliases.json")
 	out, _ := json.MarshalIndent(aliases, "", "  ")
 	_ = os.MkdirAll(filepath.Dir(fp), 0755)
-	if err := os.WriteFile(fp, append(out, '\n'), 0644); err != nil {
+	if err := atomicWriteFile(fp, append(out, '\n'), 0644); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -1294,6 +1295,7 @@ func fullBackupSources() []string {
 		"/etc/mihomo/client-policies.json",
 		"/etc/mihomo/manual-nodes.json",
 		"/etc/mihomo/rules",
+		"/etc/mihomo/certs",
 		"/etc/mam",
 		"/etc/mosdns",
 		"/etc/sing-box/config.json",
@@ -1301,22 +1303,92 @@ func fullBackupSources() []string {
 	}
 }
 
+// backupTarRel maps an absolute source path to its archive member name.
+// Paths containing an /etc/ segment are anchored there so tests (and any
+// future relocated roots) produce the canonical etc/... member names.
+func backupTarRel(fullPath string) string {
+	clean := filepath.ToSlash(filepath.Clean(fullPath))
+	if idx := strings.LastIndex(clean, "/etc/"); idx >= 0 {
+		return clean[idx+1:]
+	}
+	return strings.TrimPrefix(clean, "/")
+}
+
+// isSecretBackupRel reports whether an archive member (etc/... form) carries
+// plaintext credentials and therefore must never leave the host in an
+// exported/downloaded backup. Local on-host snapshots (0600 in a 0700 dir)
+// keep these files so rollback stays complete; see createConfigSnapshot.
+func isSecretBackupRel(rel string) bool {
+	rel = strings.TrimPrefix(filepath.ToSlash(filepath.Clean(rel)), "/")
+	base := rel
+	if idx := strings.LastIndex(rel, "/"); idx >= 0 {
+		base = rel[idx+1:]
+	}
+	lowerBase := strings.ToLower(base)
+	ext := strings.ToLower(filepath.Ext(lowerBase))
+	switch ext {
+	case ".key", ".pem", ".p12", ".pfx", ".env":
+		return true
+	}
+	for _, marker := range []string{"token", "secret", "password", "credential", "private"} {
+		if strings.Contains(lowerBase, marker) {
+			return true
+		}
+	}
+	exact := map[string]bool{
+		"etc/mam/auth.json":               true,
+		"etc/mam/.bootstrap-token":        true,
+		"etc/mam/cf-tunnel.json":          true,
+		"etc/mam/cf-tunnel.env":           true,
+		"etc/mam/router-adapter.json":     true,
+		"etc/mam/external-access.json":    true,
+		"etc/mam/ros.json":                true,
+		"etc/mam/manual-nodes.json":       true,
+		"etc/mihomo/config.yaml":          true, // subscription URLs + controller secret + node passwords
+		"etc/mihomo/inbounds-state.json":  true,
+		"etc/mihomo/wireguard-state.json": true,
+		"etc/mihomo/ecmp-state.json":      true, // proxy_template may embed node credentials
+		"etc/mihomo/mcp-state.json":       true,
+		"etc/mihomo/manual-nodes.json":    true,
+		"etc/sing-box/config.json":        true, // clash_api secret + outbound credentials
+	}
+	if exact[rel] {
+		return true
+	}
+	if strings.HasPrefix(rel, "etc/mihomo/providers/") {
+		return true // cached subscription payloads contain node passwords/UUIDs
+	}
+	if strings.HasPrefix(rel, "etc/wireguard/") && ext == ".conf" {
+		return true // WireGuard private keys
+	}
+	// Certificate directories: only public certificates may be exported.
+	for _, dir := range []string{"etc/mam/certs/", "etc/mihomo/certs/"} {
+		if strings.HasPrefix(rel, dir) {
+			return ext != ".crt" && ext != ".cer"
+		}
+	}
+	return false
+}
+
+// shouldSkipBackupFile is the secure (export) default: secret-bearing files
+// are excluded. Local snapshots use shouldSkipBackupFileMode(..., true).
 func shouldSkipBackupFile(fullPath, name string) bool {
+	return shouldSkipBackupFileMode(fullPath, name, false)
+}
+
+func shouldSkipBackupFileMode(fullPath, name string, includeSecrets bool) bool {
 	if strings.Contains(name, ".bak-") || strings.HasSuffix(name, ".bak") || strings.HasSuffix(name, ".tmp") {
 		return true
 	}
-	// Never overwrite panel login credentials or bootstrap token on cross-host restore
-	if fullPath == "/etc/mam/auth.json" || fullPath == "/etc/mam/.bootstrap-token" || name == ".bootstrap-token" {
+	// Never carry panel login credentials, the bootstrap token, or the MCP
+	// bearer token in any archive, local or exported: restoring a profile
+	// must not revive or transplant them.
+	rel := backupTarRel(fullPath)
+	if rel == "etc/mam/auth.json" || rel == "etc/mam/.bootstrap-token" || name == ".bootstrap-token" ||
+		rel == "etc/mihomo/mcp-state.json" {
 		return true
 	}
-	// MCP is a long-lived bearer credential. Keep it out of exported backups;
-	// restoring a profile generates a fresh token instead of reviving an old one.
-	if fullPath == "/etc/mihomo/mcp-state.json" {
-		return true
-	}
-	// 默认不导出高敏明文凭据（CF Tunnel Token、TLS 证书私钥）
-	if fullPath == "/etc/mam/cf-tunnel.env" ||
-		(strings.HasPrefix(fullPath, "/etc/mam/certs/") && strings.HasSuffix(strings.ToLower(name), ".key")) {
+	if !includeSecrets && isSecretBackupRel(rel) {
 		return true
 	}
 	// Skip large transient cache dumps
@@ -1326,104 +1398,283 @@ func shouldSkipBackupFile(fullPath, name string) bool {
 	return false
 }
 
-func writeConfigSnapshotArchive(dst io.Writer) (int, error) {
+type backupArchiveResult struct {
+	Files    []string
+	Excluded []string // secret-bearing files withheld from an export
+}
+
+// redactRulesStateURLs strips query/fragment (where subscription tokens
+// live) from url fields so rules-state.json can stay in an export without
+// leaking tokenised rule-subscription URLs.
+func redactRulesStateURLs(data []byte) []byte {
+	var v any
+	if json.Unmarshal(data, &v) != nil {
+		return data
+	}
+	var walk func(x any)
+	walk = func(x any) {
+		switch t := x.(type) {
+		case map[string]any:
+			for k, val := range t {
+				if strings.EqualFold(k, "url") {
+					if s, ok := val.(string); ok {
+						if u, err := url.Parse(s); err == nil && (u.RawQuery != "" || u.Fragment != "") {
+							u.RawQuery = ""
+							u.Fragment = ""
+							u.User = nil
+							t[k] = u.String()
+							continue
+						}
+					}
+				}
+				walk(val)
+			}
+		case []any:
+			for _, e := range t {
+				walk(e)
+			}
+		}
+	}
+	walk(v)
+	out, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return data
+	}
+	return append(out, '\n')
+}
+
+func writeBackupArchiveFromSources(dst io.Writer, sources []string, includeSecrets bool) (backupArchiveResult, error) {
+	var res backupArchiveResult
 	gz := gzip.NewWriter(dst)
 	tw := tar.NewWriter(gz)
-	var files []string
+	seen := map[string]bool{}
+	excludedSeen := map[string]bool{}
 
-	addPath := func(src string) error {
-		info, err := os.Lstat(src)
-		if err != nil {
-			return nil // skip missing optional paths
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil // never follow symlinks into backup archive
-		}
-		if !info.IsDir() {
-			if !info.Mode().IsRegular() || shouldSkipBackupFile(src, info.Name()) {
-				return nil
-			}
-			rel := strings.TrimPrefix(src, "/")
-			if err := addFileToTar(tw, src, rel); err != nil {
-				return err
-			}
-			files = append(files, rel)
+	addOne := func(fullPath string, fi os.FileInfo) error {
+		rel := backupTarRel(fullPath)
+		if seen[rel] {
 			return nil
 		}
-		return filepath.Walk(src, func(p string, fi os.FileInfo, werr error) error {
+		if shouldSkipBackupFileMode(fullPath, fi.Name(), includeSecrets) {
+			if !includeSecrets && isSecretBackupRel(rel) && !excludedSeen[rel] {
+				excludedSeen[rel] = true
+				res.Excluded = append(res.Excluded, rel)
+			}
+			return nil
+		}
+		// Under /etc/wireguard only archive *.conf
+		if strings.HasPrefix(rel, "etc/wireguard/") && !strings.HasSuffix(fi.Name(), ".conf") {
+			return nil
+		}
+		if !includeSecrets && rel == "etc/mihomo/rules-state.json" {
+			data, err := os.ReadFile(fullPath)
+			if err != nil {
+				return err
+			}
+			data = redactRulesStateURLs(data)
+			hdr := &tar.Header{Name: rel, Mode: 0o600, Size: int64(len(data)), ModTime: fi.ModTime()}
+			if err := tw.WriteHeader(hdr); err != nil {
+				return err
+			}
+			if _, err := tw.Write(data); err != nil {
+				return err
+			}
+		} else if err := addFileToTar(tw, fullPath, rel); err != nil {
+			return err
+		}
+		seen[rel] = true
+		res.Files = append(res.Files, rel)
+		return nil
+	}
+
+	for _, src := range sources {
+		info, err := os.Lstat(src)
+		if err != nil {
+			continue // skip missing optional paths
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			continue // never follow symlinks into backup archive
+		}
+		if !info.IsDir() {
+			if info.Mode().IsRegular() {
+				if err := addOne(src, info); err != nil {
+					_ = tw.Close()
+					_ = gz.Close()
+					return res, err
+				}
+			}
+			continue
+		}
+		walkErr := filepath.Walk(src, func(p string, fi os.FileInfo, werr error) error {
 			if werr != nil || fi.IsDir() || !fi.Mode().IsRegular() {
 				return nil
 			}
-			if shouldSkipBackupFile(p, fi.Name()) {
-				return nil
-			}
-			// Under /etc/wireguard only archive *.conf
-			if strings.HasPrefix(p, "/etc/wireguard/") && !strings.HasSuffix(fi.Name(), ".conf") {
-				return nil
-			}
-			rel := strings.TrimPrefix(p, "/")
-			if err := addFileToTar(tw, p, rel); err != nil {
-				return err
-			}
-			files = append(files, rel)
-			return nil
+			return addOne(p, fi)
 		})
-	}
-
-	for _, s := range fullBackupSources() {
-		if err := addPath(s); err != nil {
+		if walkErr != nil {
 			_ = tw.Close()
 			_ = gz.Close()
-			return len(files), err
+			return res, walkErr
 		}
 	}
+	sort.Strings(res.Excluded)
 
-	// Embed a human-readable manifest
+	warning := "This export excludes secret-bearing files (see excluded_files); " +
+		"credentials, subscription URLs, private keys and tokens must be re-entered after restore."
+	if includeSecrets {
+		warning = "LOCAL SNAPSHOT: contains plaintext credentials; keep on this host only, never share."
+	}
 	manifest, _ := json.MarshalIndent(map[string]any{
-		"product":     "m@m Gateway",
-		"version":     panelVersion,
-		"exported_at": time.Now().Format(time.RFC3339),
-		"file_count":  len(files),
-		"files":       files,
+		"product":          "m@m Gateway",
+		"version":          panelVersion,
+		"exported_at":      time.Now().Format(time.RFC3339),
+		"file_count":       len(res.Files),
+		"files":            res.Files,
+		"secrets_excluded": !includeSecrets,
+		"excluded_files":   res.Excluded,
+		"warning":          warning,
 	}, "", "  ")
 	if len(manifest) > 0 {
-		hdr := &tar.Header{
-			Name:    "mam-backup-manifest.json",
-			Mode:    0o600,
-			Size:    int64(len(manifest)),
-			ModTime: time.Now(),
-		}
+		hdr := &tar.Header{Name: "mam-backup-manifest.json", Mode: 0o600, Size: int64(len(manifest)), ModTime: time.Now()}
 		if err := tw.WriteHeader(hdr); err == nil {
 			_, _ = tw.Write(manifest)
 		}
 	}
-
 	if err := tw.Close(); err != nil {
 		_ = gz.Close()
-		return len(files), err
+		return res, err
 	}
 	if err := gz.Close(); err != nil {
-		return len(files), err
+		return res, err
 	}
-	return len(files), nil
+	return res, nil
 }
 
+// writeConfigSnapshotArchive writes the secure export form (secrets excluded).
+func writeConfigSnapshotArchive(dst io.Writer) (int, error) {
+	res, err := writeBackupArchiveFromSources(dst, fullBackupSources(), false)
+	return len(res.Files), err
+}
+
+// filterBackupArchiveSecrets re-packs an existing (possibly full local)
+// snapshot without secret-bearing members, for download off the host.
+func filterBackupArchiveSecrets(src io.Reader, dst io.Writer) ([]string, error) {
+	gzr, err := gzip.NewReader(src)
+	if err != nil {
+		return nil, err
+	}
+	defer gzr.Close()
+	gz := gzip.NewWriter(dst)
+	tw := tar.NewWriter(gz)
+	tr := tar.NewReader(gzr)
+	var files, excluded []string
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return excluded, err
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		clean := filepath.ToSlash(filepath.Clean(hdr.Name))
+		if clean == "mam-backup-manifest.json" {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(tr, 64<<20))
+		if err != nil {
+			return excluded, err
+		}
+		if isSecretBackupRel(clean) {
+			excluded = append(excluded, clean)
+			continue
+		}
+		if clean == "etc/mihomo/rules-state.json" {
+			data = redactRulesStateURLs(data)
+		}
+		out := &tar.Header{Name: clean, Mode: hdr.Mode & 0o777, Size: int64(len(data)), ModTime: hdr.ModTime}
+		if out.Mode == 0 {
+			out.Mode = 0o600
+		}
+		if err := tw.WriteHeader(out); err != nil {
+			return excluded, err
+		}
+		if _, err := tw.Write(data); err != nil {
+			return excluded, err
+		}
+		files = append(files, clean)
+	}
+	sort.Strings(excluded)
+	manifest, _ := json.MarshalIndent(map[string]any{
+		"product":          "m@m Gateway",
+		"version":          panelVersion,
+		"exported_at":      time.Now().Format(time.RFC3339),
+		"file_count":       len(files),
+		"files":            files,
+		"secrets_excluded": true,
+		"excluded_files":   excluded,
+		"warning": "This download excludes secret-bearing files (see excluded_files); " +
+			"credentials, subscription URLs, private keys and tokens must be re-entered after restore.",
+	}, "", "  ")
+	hdr := &tar.Header{Name: "mam-backup-manifest.json", Mode: 0o600, Size: int64(len(manifest)), ModTime: time.Now()}
+	if err := tw.WriteHeader(hdr); err == nil {
+		_, _ = tw.Write(manifest)
+	}
+	if err := tw.Close(); err != nil {
+		_ = gz.Close()
+		return excluded, err
+	}
+	return excluded, gz.Close()
+}
+
+// snapshotFileName includes a random suffix so two snapshots created in
+// the same second (e.g. pre-import + auto) never overwrite each other.
+func snapshotFileName(prefix string) string {
+	if prefix == "" {
+		prefix = "mam-snap"
+	}
+	return fmt.Sprintf("%s-%s-%s.tar.gz", prefix, time.Now().Format("20060102-150405"), randomHex(3))
+}
+
+func syncDirBestEffort(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+}
+
+// createConfigSnapshot writes a full-fidelity LOCAL snapshot (secrets
+// included, 0600 in a 0700 directory) so pre-import/pre-restore rollback
+// can restore the exact prior state. Anything leaving the host goes
+// through the secret-excluding export/download paths instead.
 func createConfigSnapshot(prefix string) (snapshotMeta, error) {
 	if err := os.MkdirAll(ldmSnapshotDir, 0o700); err != nil {
 		return snapshotMeta{}, err
 	}
 	_ = os.Chmod(ldmSnapshotDir, 0o700)
-	if prefix == "" {
-		prefix = "mam-snap"
+	var f *os.File
+	var name, dst string
+	var err error
+	for attempt := 0; attempt < 8; attempt++ {
+		name = snapshotFileName(prefix)
+		dst = filepath.Join(ldmSnapshotDir, name)
+		f, err = os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			break
+		}
+		if !os.IsExist(err) {
+			return snapshotMeta{}, err
+		}
 	}
-	name := fmt.Sprintf("%s-%s.tar.gz", prefix, time.Now().Format("20060102-150405"))
-	dst := filepath.Join(ldmSnapshotDir, name)
-
-	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return snapshotMeta{}, err
 	}
-	_, werr := writeConfigSnapshotArchive(f)
+	_, werr := writeBackupArchiveFromSources(f, fullBackupSources(), true)
+	if werr == nil {
+		werr = f.Sync()
+	}
 	cerr := f.Close()
 	if werr != nil || cerr != nil {
 		_ = os.Remove(dst)
@@ -1432,6 +1683,7 @@ func createConfigSnapshot(prefix string) (snapshotMeta, error) {
 		}
 		return snapshotMeta{}, cerr
 	}
+	syncDirBestEffort(ldmSnapshotDir)
 
 	st, err := os.Stat(dst)
 	if err != nil {
@@ -1474,8 +1726,14 @@ func isValidSnapshotName(name string) bool {
 }
 
 // isAllowedSnapshotRestorePath 严格限定快照导入允许恢复的托管配置文件白名单，
-// 拒绝任意可执行脚本（如 etc/mam/evil.sh）、凭据文件或未知路径。
+// 拒绝任意可执行脚本（如 etc/mam/evil.sh）、未知 etc/mam/*.json、凭据文件
+// （auth/bootstrap/mcp/证书私钥）或未知路径。路径放行后还要过内容校验
+// （validateSnapshotFileContent），白名单本身不构成信任。
 func isAllowedSnapshotRestorePath(clean string) bool {
+	clean = filepath.ToSlash(clean)
+	if clean == "mam-backup-manifest.json" {
+		return true
+	}
 	exactAllowed := map[string]bool{
 		"etc/mihomo/config.yaml":          true,
 		"etc/mihomo/rules-state.json":     true,
@@ -1496,33 +1754,559 @@ func isAllowedSnapshotRestorePath(clean string) bool {
 		"etc/mam/snapshot-auto.json":      true,
 		"etc/mam/client-aliases.json":     true,
 		"etc/mam/netopt-auto.json":        true,
+		"etc/mam/netopt-backup.json":      true,
 		"etc/mam/onboarding.json":         true,
 		"etc/mam/cf-tunnel.json":          true,
 		"etc/mam/router-adapter.json":     true,
+		"etc/mam/manual-nodes.json":       true,
+		"etc/mam/ros.json":                true,
 		"etc/sing-box/config.json":        true,
-		"etc/wireguard/wg0.conf":          true,
 	}
 	if exactAllowed[clean] {
 		return true
 	}
 	ext := strings.ToLower(filepath.Ext(clean))
-	// 允许 /etc/mam/*.json 托管配置（排除 auth.json），拒绝任意 .sh/.env/二进制脚本
-	if strings.HasPrefix(clean, "etc/mam/") && !strings.Contains(strings.TrimPrefix(clean, "etc/mam/"), "/") {
-		return ext == ".json" && clean != "etc/mam/auth.json"
+	base := clean
+	if idx := strings.LastIndex(clean, "/"); idx >= 0 {
+		base = clean[idx+1:]
+	}
+	// WireGuard interfaces wg0.conf, wg1.conf, ... (hooks checked in content)
+	if strings.HasPrefix(clean, "etc/wireguard/") && !strings.Contains(strings.TrimPrefix(clean, "etc/wireguard/"), "/") {
+		name := strings.TrimSuffix(base, ".conf")
+		if ext == ".conf" && len(name) > 2 && strings.HasPrefix(name, "wg") {
+			digits := true
+			for _, c := range name[2:] {
+				if c < '0' || c > '9' {
+					digits = false
+				}
+			}
+			return digits
+		}
+		return false
+	}
+	// Public certificates only; private keys are never imported.
+	for _, dir := range []string{"etc/mam/certs/", "etc/mihomo/certs/"} {
+		if strings.HasPrefix(clean, dir) && !strings.Contains(strings.TrimPrefix(clean, dir), "/") {
+			return ext == ".crt" || ext == ".cer"
+		}
 	}
 	if strings.HasPrefix(clean, "etc/mihomo/rules/") && !strings.Contains(strings.TrimPrefix(clean, "etc/mihomo/rules/"), "/") {
 		return ext == ".yaml" || ext == ".yml" || ext == ".txt" || ext == ".mrs" || ext == ".list"
 	}
-	if strings.HasPrefix(clean, "etc/mosdns/rules/") && !strings.Contains(strings.TrimPrefix(clean, "etc/mosdns/rules/"), "/") {
-		return ext == ".txt"
+	// MosDNS managed files: top-level yaml/json/txt plus rules/*.txt|yaml.
+	if strings.HasPrefix(clean, "etc/mosdns/") {
+		rest := strings.TrimPrefix(clean, "etc/mosdns/")
+		if !strings.Contains(rest, "/") {
+			return ext == ".yaml" || ext == ".yml" || ext == ".json" || ext == ".txt"
+		}
+		if strings.HasPrefix(rest, "rules/") && !strings.Contains(strings.TrimPrefix(rest, "rules/"), "/") {
+			return ext == ".txt" || ext == ".yaml" || ext == ".yml"
+		}
+		return false
 	}
 	return false
 }
 
+func isLoopbackListenHost(host string) bool {
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// isDangerousForwardTarget reports loopback/link-local/unspecified targets
+// that would let an imported forward/reverse rule reach panel-local or
+// cloud-metadata services.
+func isDangerousForwardTarget(host string) bool {
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if host == "" || host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false // hostname: cannot prove danger, allow
+	}
+	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+}
+
+func jsonObjectFields(data []byte) (map[string]any, error) {
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, err
+	}
+	if m == nil {
+		return nil, fmt.Errorf("not a JSON object")
+	}
+	return m, nil
+}
+
+// validateSingBoxImportContent rejects planted unauthenticated proxy
+// inbounds / controller on non-loopback listens.
+func validateSingBoxImportContent(data []byte) error {
+	root, err := jsonObjectFields(data)
+	if err != nil {
+		return err
+	}
+	if exp, ok := root["experimental"].(map[string]any); ok {
+		if api, ok := exp["clash_api"].(map[string]any); ok {
+			ctrl, _ := api["external_controller"].(string)
+			secret, _ := api["secret"].(string)
+			if ctrl != "" {
+				host, _, herr := net.SplitHostPort(ctrl)
+				if herr != nil {
+					host = ctrl
+				}
+				if !isLoopbackListenHost(host) && strings.TrimSpace(secret) == "" {
+					return fmt.Errorf("sing-box clash_api external_controller %q 非回环且无 secret", ctrl)
+				}
+			}
+		}
+	}
+	inbounds, _ := root["inbounds"].([]any)
+	for _, raw := range inbounds {
+		ib, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("sing-box inbound 不是对象")
+		}
+		typ, _ := ib["type"].(string)
+		if typ == "tun" {
+			continue
+		}
+		listen, _ := ib["listen"].(string)
+		if listen != "" && isLoopbackListenHost(listen) {
+			continue
+		}
+		// Empty listen = wildcard in sing-box; non-loopback needs credentials.
+		switch typ {
+		case "direct", "dns":
+			return fmt.Errorf("sing-box %s inbound 监听非回环 %q", typ, listen)
+		case "mixed", "socks", "http", "shadowsocks", "trojan", "vless", "vmess", "hysteria2", "tuic", "shadowtls", "anytls", "naive":
+			if pw, _ := ib["password"].(string); strings.TrimSpace(pw) != "" {
+				continue
+			}
+			users, _ := ib["users"].([]any)
+			authed := false
+			for _, uraw := range users {
+				u, ok := uraw.(map[string]any)
+				if !ok {
+					continue
+				}
+				for _, k := range []string{"password", "uuid"} {
+					if v, _ := u[k].(string); strings.TrimSpace(v) != "" {
+						authed = true
+					}
+				}
+			}
+			if !authed {
+				return fmt.Errorf("sing-box %s inbound 监听 %q 且无认证凭据（开放代理）", typ, listen)
+			}
+		default:
+			return fmt.Errorf("sing-box 未知 inbound 类型 %q", typ)
+		}
+	}
+	return nil
+}
+
+// validateMihomoImportContent rejects allow-lan / wildcard listeners
+// without authentication and a wildcard controller without secret.
+// Text-level scan (no YAML dependency in this package path): top-level
+// scalars plus listeners:/tunnels: item blocks.
+func validateMihomoImportContent(data []byte) error {
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	top := map[string]string{}
+	hasAuth := false
+	section := ""
+	type listener struct {
+		typ, listen string
+		users       bool
+	}
+	var listeners []listener
+	var cur *listener
+	flush := func() {
+		if cur != nil {
+			listeners = append(listeners, *cur)
+			cur = nil
+		}
+	}
+	for i, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(ln) - len(strings.TrimLeft(ln, " \t"))
+		if indent == 0 && !strings.HasPrefix(trimmed, "-") {
+			flush()
+			key, val, found := strings.Cut(trimmed, ":")
+			if !found {
+				section = ""
+				continue
+			}
+			key = strings.Trim(strings.TrimSpace(key), `"'`)
+			val = strings.TrimSpace(val)
+			section = key
+			top[key] = val
+			if key == "authentication" {
+				if strings.HasPrefix(val, "[") && len(strings.Trim(val, "[] \t")) > 0 {
+					hasAuth = true
+				}
+				// Block form: following indented "- user:pass" lines.
+				for _, nxt := range lines[i+1:] {
+					nt := strings.TrimSpace(nxt)
+					if nt == "" || strings.HasPrefix(nt, "#") {
+						continue
+					}
+					nIndent := len(nxt) - len(strings.TrimLeft(nxt, " \t"))
+					if nIndent == 0 {
+						break
+					}
+					if strings.HasPrefix(nt, "-") && len(strings.TrimSpace(strings.TrimPrefix(nt, "-"))) > 0 {
+						hasAuth = true
+					}
+					break
+				}
+			}
+			continue
+		}
+		if section == "listeners" {
+			item := trimmed
+			if strings.HasPrefix(item, "-") {
+				flush()
+				cur = &listener{}
+				item = strings.TrimSpace(strings.TrimPrefix(item, "-"))
+				if item == "" {
+					continue
+				}
+			}
+			if cur == nil {
+				continue
+			}
+			k, v, found := strings.Cut(item, ":")
+			if !found {
+				continue
+			}
+			k = strings.TrimSpace(k)
+			v = strings.Trim(strings.TrimSpace(v), `"'`)
+			switch k {
+			case "type":
+				cur.typ = v
+			case "listen":
+				cur.listen = v
+			case "users":
+				if strings.HasPrefix(v, "[") {
+					if len(strings.Trim(v, "[] \t")) > 0 {
+						cur.users = true
+					}
+				} else if v == "" {
+					// Block users list: any following deeper "- " entry.
+					for _, nxt := range lines[i+1:] {
+						nt := strings.TrimSpace(nxt)
+						if nt == "" {
+							continue
+						}
+						if strings.HasPrefix(nt, "-") {
+							cur.users = true
+						}
+						break
+					}
+				} else {
+					cur.users = true
+				}
+			}
+		}
+		if section == "tunnels" {
+			// tunnels entries: "- tcp,listen,target,proxy" or map form.
+			if strings.Contains(trimmed, "target:") {
+				_, v, _ := strings.Cut(trimmed, "target:")
+				host := strings.Trim(strings.TrimSpace(v), `"'`)
+				if h, _, err := net.SplitHostPort(host); err == nil {
+					host = h
+				}
+				if isDangerousForwardTarget(host) {
+					return fmt.Errorf("mihomo tunnels 目标 %q 为回环/链路本地", host)
+				}
+			}
+		}
+	}
+	flush()
+
+	allowLAN := strings.EqualFold(strings.Trim(top["allow-lan"], `"'`), "true")
+	bindAddr := strings.Trim(top["bind-address"], `"'`)
+	wildcardBind := bindAddr == "*" || bindAddr == "0.0.0.0" || bindAddr == "::" || bindAddr == "[::]"
+	if (allowLAN || wildcardBind) && !hasAuth {
+		// Only a problem if a proxy port is actually open.
+		for _, k := range []string{"mixed-port", "port", "socks-port", "redir-port", "tproxy-port"} {
+			if v := strings.TrimSpace(top[k]); v != "" && v != "0" {
+				return fmt.Errorf("mihomo allow-lan/bind-address 开放 %s 且无 authentication（开放代理）", k)
+			}
+		}
+		if allowLAN && len(listeners) == 0 && top["mixed-port"] == "" {
+			// allow-lan with default ports is still an open-proxy plant.
+			return fmt.Errorf("mihomo allow-lan: true 且无 authentication（开放代理）")
+		}
+	}
+	if ctrl := strings.Trim(top["external-controller"], `"'`); ctrl != "" {
+		host, _, err := net.SplitHostPort(ctrl)
+		if err != nil {
+			host = ctrl
+		}
+		secret := strings.Trim(top["secret"], `"'`)
+		if !isLoopbackListenHost(host) && secret == "" {
+			return fmt.Errorf("mihomo external-controller %q 非回环且无 secret", ctrl)
+		}
+	}
+	for _, l := range listeners {
+		if l.listen == "" || isLoopbackListenHost(l.listen) {
+			continue
+		}
+		switch l.typ {
+		case "mixed", "socks", "http", "shadowsocks", "trojan", "vless", "vmess", "hysteria2", "tuic", "shadowtls", "anytls":
+			if !l.users {
+				return fmt.Errorf("mihomo listener %s 监听 %q 且无 users（开放代理）", l.typ, l.listen)
+			}
+		}
+	}
+	return nil
+}
+
+func validateExternalAccessImportContent(data []byte) error {
+	root, err := jsonObjectFields(data)
+	if err != nil {
+		return err
+	}
+	known := map[string]bool{
+		"ddns": true, "certificates": true, "proxy_listener": true,
+		"reverse_rules": true, "port_forwards": true, "stun_tunnels": true,
+		"stun_auto_sync_router": true, "stun_cf_token": true,
+	}
+	for k := range root {
+		if !known[k] {
+			return fmt.Errorf("external-access 未知字段 %q", k)
+		}
+	}
+	var st ExternalAccessState
+	if err := json.Unmarshal(data, &st); err != nil {
+		return err
+	}
+	for _, f := range st.PortForwards {
+		if !f.Enabled {
+			continue
+		}
+		if f.ListenPort < 1 || f.ListenPort > 65535 || f.TargetPort < 1 || f.TargetPort > 65535 {
+			return fmt.Errorf("external-access port_forward 端口非法")
+		}
+		if isDangerousForwardTarget(f.TargetIP) {
+			return fmt.Errorf("external-access port_forward 目标 %q 为回环/链路本地（任意转发）", f.TargetIP)
+		}
+	}
+	for _, r := range st.ReverseRules {
+		if !r.Enabled {
+			continue
+		}
+		u, err := url.Parse(r.TargetURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			return fmt.Errorf("external-access reverse_rule target_url 非法")
+		}
+		if isDangerousForwardTarget(u.Hostname()) {
+			return fmt.Errorf("external-access reverse_rule 目标 %q 为回环/链路本地", u.Hostname())
+		}
+	}
+	for _, c := range st.Certificates {
+		for _, p := range []string{c.CertFile, c.KeyFile} {
+			if p == "" {
+				continue
+			}
+			clean := filepath.ToSlash(filepath.Clean(p))
+			if !strings.HasPrefix(clean, "/etc/mam/certs/") || strings.Contains(clean, "..") {
+				return fmt.Errorf("external-access certificate 路径 %q 不在托管证书目录", p)
+			}
+		}
+	}
+	for _, d := range st.DDNS {
+		if hasUnsafeLineChars(d.Token) || hasUnsafeLineChars(d.Domain) {
+			return fmt.Errorf("external-access ddns 字段含控制符")
+		}
+	}
+	return nil
+}
+
+func validateInboundsStateImportContent(data []byte) error {
+	var st InboundsState
+	if err := json.Unmarshal(data, &st); err != nil {
+		return err
+	}
+	for _, it := range st.Items {
+		if !it.Enabled {
+			continue
+		}
+		if it.Listen != "" && isLoopbackListenHost(it.Listen) {
+			continue
+		}
+		if strings.TrimSpace(it.Secret) == "" {
+			return fmt.Errorf("inbounds-state 入站 %q 监听 %q 且无 secret（开放代理）", it.Name, it.Listen)
+		}
+	}
+	return nil
+}
+
+// validateSnapshotFileContent checks content, not just path. Returning an
+// error means the entry is skipped (reported), never written.
+func validateSnapshotFileContent(clean string, data []byte) error {
+	clean = filepath.ToSlash(clean)
+	switch clean {
+	case "etc/sing-box/config.json":
+		return validateSingBoxImportContent(data)
+	case "etc/mihomo/config.yaml":
+		return validateMihomoImportContent(data)
+	case "etc/mam/external-access.json":
+		return validateExternalAccessImportContent(data)
+	case "etc/mihomo/inbounds-state.json":
+		return validateInboundsStateImportContent(data)
+	case "etc/mihomo/wireguard-state.json":
+		var wgCheck WGState
+		if json.Unmarshal(data, &wgCheck) != nil ||
+			hasUnsafeLineChars(wgCheck.PrivateKey) ||
+			hasUnsafeLineChars(wgCheck.PublicKey) ||
+			hasUnsafeLineChars(wgCheck.Subnet) ||
+			hasUnsafeLineChars(wgCheck.Interface) {
+			return fmt.Errorf("wireguard-state 内容非法")
+		}
+		if wgCheck.Interface != "" {
+			name := wgCheck.Interface
+			ok := len(name) > 2 && strings.HasPrefix(name, "wg")
+			if ok {
+				for _, c := range name[2:] {
+					if c < '0' || c > '9' {
+						ok = false
+					}
+				}
+			}
+			if !ok {
+				return fmt.Errorf("wireguard-state interface %q 非法", name)
+			}
+		}
+		if wgCheck.Subnet != "" {
+			if _, _, err := net.ParseCIDR(wgCheck.Subnet); err != nil {
+				return fmt.Errorf("wireguard-state subnet 非法")
+			}
+		}
+		for _, p := range wgCheck.Peers {
+			if hasUnsafeLineChars(p.PrivateKey) || hasUnsafeLineChars(p.PublicKey) ||
+				hasUnsafeLineChars(p.PresharedKey) || hasUnsafeLineChars(p.Address) {
+				return fmt.Errorf("wireguard-state peer 含控制符")
+			}
+		}
+		return nil
+	case "etc/mam/router-adapter.json":
+		m, err := jsonObjectFields(data)
+		if err != nil {
+			return err
+		}
+		if rawURL, ok := m["base_url"].(string); ok && rawURL != "" {
+			u, err := url.Parse(rawURL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+				return fmt.Errorf("router-adapter base_url 非法")
+			}
+		}
+		for _, v := range m {
+			if s, ok := v.(string); ok && hasUnsafeLineChars(s) {
+				return fmt.Errorf("router-adapter 字段含控制符")
+			}
+		}
+		return nil
+	case "etc/mam/cf-tunnel.json":
+		m, err := jsonObjectFields(data)
+		if err != nil {
+			return err
+		}
+		for _, k := range []string{"token", "api_token"} {
+			if s, ok := m[k].(string); ok && hasUnsafeLineChars(s) {
+				return fmt.Errorf("cf-tunnel %s 含控制符", k)
+			}
+		}
+		return nil
+	}
+	if strings.HasPrefix(clean, "etc/wireguard/") && strings.HasSuffix(clean, ".conf") {
+		lower := strings.ToLower(string(data))
+		if strings.Contains(lower, "postup") || strings.Contains(lower, "postdown") ||
+			strings.Contains(lower, "preup") || strings.Contains(lower, "predown") {
+			return fmt.Errorf("wireguard conf 含 shell hook")
+		}
+		if !strings.Contains(lower, "[interface]") {
+			return fmt.Errorf("wireguard conf 缺 [Interface]")
+		}
+		return nil
+	}
+	if (strings.HasPrefix(clean, "etc/mam/certs/") || strings.HasPrefix(clean, "etc/mihomo/certs/")) &&
+		(strings.HasSuffix(clean, ".crt") || strings.HasSuffix(clean, ".cer")) {
+		s := string(data)
+		if strings.Contains(s, "PRIVATE KEY") || !strings.Contains(s, "BEGIN CERTIFICATE") {
+			return fmt.Errorf("证书文件不是公开证书 PEM")
+		}
+		return nil
+	}
+	if strings.HasSuffix(clean, ".json") {
+		// Every other managed JSON must at least parse as an object/array.
+		var v any
+		if err := json.Unmarshal(data, &v); err != nil {
+			return fmt.Errorf("JSON 内容非法: %w", err)
+		}
+		switch v.(type) {
+		case map[string]any, []any:
+			return nil
+		default:
+			return fmt.Errorf("JSON 顶层必须是对象或数组")
+		}
+	}
+	return nil
+}
+
 type snapshotExtractResult struct {
-	Restored int
-	Created  []string
-	Skipped  []string
+	Restored     int
+	Created      []string
+	Skipped      []string // capped at maxSkippedListed
+	SkippedTotal int
+	Duplicates   int
+	Recognized   []string // e.g. manifest: accepted, not written to disk
+}
+
+const maxSkippedListed = 100
+
+func (r *snapshotExtractResult) addSkipped(clean string) {
+	r.SkippedTotal++
+	if len(r.Skipped) < maxSkippedListed {
+		r.Skipped = append(r.Skipped, clean)
+	}
+}
+
+// checkNoSymlinkParents verifies no existing component of dst's parent
+// chain (below root) is a symlink, and dst itself is not a symlink.
+func checkNoSymlinkParents(root, dst string) error {
+	rel, err := filepath.Rel(root, dst)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return fmt.Errorf("目标路径越界: %s", dst)
+	}
+	cur := root
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i, part := range parts {
+		cur = filepath.Join(cur, part)
+		fi, lerr := os.Lstat(cur)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				return nil // remaining components do not exist yet
+			}
+			return lerr
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if i == len(parts)-1 {
+				return fmt.Errorf("拒绝覆盖符号链接路径: %s", rel)
+			}
+			return fmt.Errorf("拒绝经符号链接父目录写入: %s", rel)
+		}
+	}
+	return nil
 }
 
 func extractConfigSnapshotDetailed(r io.Reader, root string) (snapshotExtractResult, error) {
@@ -1535,9 +2319,11 @@ func extractConfigSnapshotDetailed(r io.Reader, root string) (snapshotExtractRes
 		clean string
 		dst   string
 		data  []byte
+		mode  os.FileMode
 	}
 	var res snapshotExtractResult
 	var staged []stagedFile
+	stagedIdx := map[string]int{}
 	tr := tar.NewReader(r)
 	var totalBytes int64
 	for {
@@ -1551,13 +2337,10 @@ func extractConfigSnapshotDetailed(r io.Reader, root string) (snapshotExtractRes
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		clean := filepath.Clean(hdr.Name)
+		clean := filepath.ToSlash(filepath.Clean(hdr.Name))
 		if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) || !isAllowedSnapshotRestorePath(clean) {
-			res.Skipped = append(res.Skipped, clean)
+			res.addSkipped(clean)
 			continue
-		}
-		if len(staged) >= maxFiles {
-			return res, fmt.Errorf("快照文件数量超过安全上限 (%d)", maxFiles)
 		}
 		data, copyErr := io.ReadAll(io.LimitReader(tr, maxSingleSize+1))
 		if copyErr != nil {
@@ -1570,60 +2353,72 @@ func extractConfigSnapshotDetailed(r io.Reader, root string) (snapshotExtractRes
 		if totalBytes > maxTotalSize {
 			return res, fmt.Errorf("快照解压总大小超过 64MB 安全上限")
 		}
-		// Reject WireGuard config files containing arbitrary shell hook commands
-		if strings.HasPrefix(clean, "etc/wireguard/") && strings.HasSuffix(strings.ToLower(clean), ".conf") {
-			lower := strings.ToLower(string(data))
-			if strings.Contains(lower, "postup") || strings.Contains(lower, "postdown") ||
-				strings.Contains(lower, "preup") || strings.Contains(lower, "predown") {
-				res.Skipped = append(res.Skipped, clean)
-				continue
+		if clean == "mam-backup-manifest.json" {
+			if err := validateSnapshotFileContent(clean, data); err != nil {
+				res.addSkipped(clean)
+			} else {
+				res.Recognized = append(res.Recognized, clean)
+			}
+			continue
+		}
+		if err := validateSnapshotFileContent(clean, data); err != nil {
+			res.addSkipped(clean)
+			continue
+		}
+		// Preserve mode (incl. +x), strip setuid/setgid/sticky; secret-
+		// bearing files are capped at 0600 regardless of archive mode.
+		mode := os.FileMode(hdr.Mode).Perm()
+		if mode == 0 {
+			mode = 0o600
+		}
+		if isSecretBackupRel(clean) {
+			mode &= 0o600
+			if mode == 0 {
+				mode = 0o600
 			}
 		}
-		// Reject malicious wireguard-state.json carrying newline/hook injection in keys or subnet
-		if clean == "etc/mihomo/wireguard-state.json" {
-			var wgCheck WGState
-			if json.Unmarshal(data, &wgCheck) != nil ||
-				hasUnsafeLineChars(wgCheck.PrivateKey) ||
-				hasUnsafeLineChars(wgCheck.PublicKey) ||
-				hasUnsafeLineChars(wgCheck.Subnet) ||
-				hasUnsafeLineChars(wgCheck.Interface) {
-				res.Skipped = append(res.Skipped, clean)
-				continue
-			}
-			badPeer := false
-			for _, p := range wgCheck.Peers {
-				if hasUnsafeLineChars(p.PrivateKey) || hasUnsafeLineChars(p.PublicKey) ||
-					hasUnsafeLineChars(p.PresharedKey) || hasUnsafeLineChars(p.Address) {
-					badPeer = true
-					break
-				}
-			}
-			if badPeer {
-				res.Skipped = append(res.Skipped, clean)
-				continue
-			}
+		dst := filepath.Join(root, filepath.FromSlash(clean))
+		if err := checkNoSymlinkParents(root, dst); err != nil {
+			return res, err
 		}
-		dst := filepath.Join(root, clean)
-		// Reject symlink traversal along target path before writing anything
-		if fi, lerr := os.Lstat(dst); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return res, fmt.Errorf("拒绝覆盖符号链接路径: %s", clean)
+		if idx, dup := stagedIdx[clean]; dup {
+			// Duplicate member: last wins, counted once.
+			staged[idx].data = data
+			staged[idx].mode = mode
+			res.Duplicates++
+			continue
 		}
-		staged = append(staged, stagedFile{clean: clean, dst: dst, data: data})
+		if len(staged) >= maxFiles {
+			return res, fmt.Errorf("快照文件数量超过安全上限 (%d)", maxFiles)
+		}
+		stagedIdx[clean] = len(staged)
+		staged = append(staged, stagedFile{clean: clean, dst: dst, data: data, mode: mode})
 	}
-	// Phase 2: All entries validated; write atomically and track newly created files for clean rollback
+	// Phase 2: All entries validated; write atomically and track newly
+	// created files for clean rollback. Re-check symlink parents right
+	// before writing (TOCTOU narrowing).
 	for _, sf := range staged {
+		if err := checkNoSymlinkParents(root, sf.dst); err != nil {
+			return res, err
+		}
 		_, statErr := os.Lstat(sf.dst)
 		isNew := os.IsNotExist(statErr)
 		if err := os.MkdirAll(filepath.Dir(sf.dst), 0o755); err != nil {
 			return res, err
 		}
-		if err := atomicWriteFile(sf.dst, sf.data, 0o600); err != nil {
+		if err := checkNoSymlinkParents(root, sf.dst); err != nil {
+			return res, err
+		}
+		if err := atomicWriteFile(sf.dst, sf.data, sf.mode); err != nil {
 			return res, err
 		}
 		if isNew {
 			res.Created = append(res.Created, sf.dst)
 		}
 		res.Restored++
+	}
+	if res.Skipped == nil {
+		res.Skipped = []string{}
 	}
 	return res, nil
 }
@@ -1635,22 +2430,28 @@ func extractConfigSnapshot(r io.Reader, root string) (int, error) {
 	return res.Restored, err
 }
 
-func restoreSnapshotArchive(name string) (int, error) {
+func restoreSnapshotArchiveDetailed(name string) (snapshotExtractResult, error) {
+	var res snapshotExtractResult
 	if !isValidSnapshotName(name) {
-		return 0, fmt.Errorf("无效快照名")
+		return res, fmt.Errorf("无效快照名")
 	}
 	fp := filepath.Join(ldmSnapshotDir, name)
 	f, err := os.Open(fp)
 	if err != nil {
-		return 0, err
+		return res, err
 	}
 	defer f.Close()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return 0, fmt.Errorf("解压失败: %w", err)
+		return res, fmt.Errorf("解压失败: %w", err)
 	}
 	defer gz.Close()
-	return extractConfigSnapshot(gz, "/")
+	return extractConfigSnapshotDetailed(gz, "/")
+}
+
+func restoreSnapshotArchive(name string) (int, error) {
+	res, err := restoreSnapshotArchiveDetailed(name)
+	return res.Restored, err
 }
 
 func restartCoreServices() error {
@@ -1768,15 +2569,25 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 		keep := loadSnapshotAutoConfig().KeepCount
 		pruned := pruneOldSnapshots(keep)
 		snapshotAutoMu.Unlock()
-		writeJSON(w, 200, map[string]any{"ok": true, "snapshot": meta, "pruned": pruned})
+		writeJSON(w, 200, map[string]any{"ok": true, "snapshot": meta, "pruned": pruned,
+			"warning": "本机快照含明文凭据（仅存本机 0600 供回滚）；下载/导出时会自动排除含密文件"})
 
 	case sub == "/export":
-		// Stream a fresh full-configuration archive directly to the browser without leaving a disk file
+		// Secure export: secret-bearing files are excluded by default;
+		// the manifest inside the archive lists exactly what was withheld.
+		var buf bytes.Buffer
+		res, err := writeBackupArchiveFromSources(&buf, fullBackupSources(), false)
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "导出失败: " + err.Error()})
+			return
+		}
 		fname := fmt.Sprintf("mam-full-backup-%s.tar.gz", time.Now().Format("20060102-150405"))
 		w.Header().Set("Content-Type", "application/gzip")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = writeConfigSnapshotArchive(w)
+		w.Header().Set("X-Mam-Backup-Warning", "secrets-excluded; see mam-backup-manifest.json excluded_files; re-enter credentials after restore")
+		w.Header().Set("X-Mam-Backup-Excluded-Count", strconv.Itoa(len(res.Excluded)))
+		_, _ = w.Write(buf.Bytes())
 
 	case sub == "/import":
 		if r.Method != http.MethodPost {
@@ -1839,7 +2650,7 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 					msg += fmt.Sprintf("；自动回滚失败（%v / %v）", rbErr, rbRestartErr)
 				}
 			}
-			writeJSON(w, 400, map[string]any{"ok": false, "error": msg, "pre_restore": pre.Name, "skipped": exRes.Skipped})
+			writeJSON(w, 400, map[string]any{"ok": false, "error": msg, "pre_restore": pre.Name, "skipped": exRes.Skipped, "skipped_total": exRes.SkippedTotal, "duplicates": exRes.Duplicates})
 			return
 		}
 		if rerr := restartCoreServices(); rerr != nil {
@@ -1852,16 +2663,23 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			} else {
 				msg += fmt.Sprintf("；自动回滚失败（%v / %v）", rbErr, rbRestartErr)
 			}
-			writeJSON(w, 500, map[string]any{"ok": false, "error": msg, "pre_restore": pre.Name, "skipped": exRes.Skipped})
+			writeJSON(w, 500, map[string]any{"ok": false, "error": msg, "pre_restore": pre.Name, "skipped": exRes.Skipped, "skipped_total": exRes.SkippedTotal, "duplicates": exRes.Duplicates})
 			return
 		}
 		invalidateBackendCache()
+		msg := fmt.Sprintf("已从备份包成功导入 %d 个配置文件并重启核心服务（导入前已自动留底 %s）", restored, pre.Name)
+		if exRes.SkippedTotal > 0 {
+			msg += fmt.Sprintf("；跳过 %d 个文件（白名单/内容校验未通过，名单见 skipped）", exRes.SkippedTotal)
+		}
 		writeJSON(w, 200, map[string]any{
-			"ok":          true,
-			"restored":    restored,
-			"skipped":     exRes.Skipped,
-			"pre_restore": pre.Name,
-			"message":     fmt.Sprintf("已从备份包成功导入 %d 个配置文件并重启核心服务（导入前已自动留底 %s）", restored, pre.Name),
+			"ok":            true,
+			"restored":      restored,
+			"skipped":       exRes.Skipped,
+			"skipped_total": exRes.SkippedTotal,
+			"duplicates":    exRes.Duplicates,
+			"recognized":    exRes.Recognized,
+			"pre_restore":   pre.Name,
+			"message":       msg,
 		})
 
 	case sub == "/delete":
@@ -1892,13 +2710,26 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fp := filepath.Join(ldmSnapshotDir, name)
-		if _, err := os.Stat(fp); err != nil {
+		f, err := os.Open(fp)
+		if err != nil {
 			writeJSON(w, 404, map[string]any{"ok": false, "error": "快照不存在"})
+			return
+		}
+		defer f.Close()
+		// Local snapshots are full-fidelity; a download leaves the host,
+		// so re-pack without secret-bearing members. Never serve raw.
+		var buf bytes.Buffer
+		excluded, err := filterBackupArchiveSecrets(f, &buf)
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "打包下载失败（已拒绝直出含密原包）: " + err.Error()})
 			return
 		}
 		w.Header().Set("Content-Type", "application/gzip")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
-		http.ServeFile(w, r, fp)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Mam-Backup-Warning", "secrets-excluded; see mam-backup-manifest.json excluded_files; re-enter credentials after restore")
+		w.Header().Set("X-Mam-Backup-Excluded-Count", strconv.Itoa(len(excluded)))
+		_, _ = w.Write(buf.Bytes())
 
 	case sub == "/restore":
 		if r.Method != http.MethodPost {
@@ -1924,7 +2755,8 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": "创建还原前快照失败，已中止还原: " + err.Error()})
 			return
 		}
-		restored, err := restoreSnapshotArchive(req.Name)
+		exRes, err := restoreSnapshotArchiveDetailed(req.Name)
+		restored := exRes.Restored
 		if err != nil {
 			msg := err.Error()
 			if restored > 0 {
@@ -1963,11 +2795,19 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		msg := fmt.Sprintf("已还原 %d 个配置文件并重启 MosDNS/代理内核（还原前已自动备份 %s）", restored, pre.Name)
+		if exRes.SkippedTotal > 0 {
+			msg += fmt.Sprintf("；跳过 %d 个文件（名单见 skipped）", exRes.SkippedTotal)
+		}
 		writeJSON(w, 200, map[string]any{
-			"ok":          true,
-			"restored":    restored,
-			"pre_restore": pre.Name,
-			"message":     fmt.Sprintf("已还原 %d 个配置文件并重启 MosDNS/代理内核（还原前已自动备份 %s）", restored, pre.Name),
+			"ok":            true,
+			"restored":      restored,
+			"skipped":       exRes.Skipped,
+			"skipped_total": exRes.SkippedTotal,
+			"duplicates":    exRes.Duplicates,
+			"recognized":    exRes.Recognized,
+			"pre_restore":   pre.Name,
+			"message":       msg,
 		})
 
 	default:

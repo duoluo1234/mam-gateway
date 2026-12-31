@@ -250,7 +250,8 @@ func TestExtractConfigSnapshotBlocksBackdoors(t *testing.T) {
 	addFile("etc/mihomo/mcp-state.json", `{"token":"mam_deadbeef","read_only":false}`)
 	addFile("etc/mam/cf-tunnel.env", "TUNNEL_TOKEN=$(id)\n")
 	addFile("etc/wireguard/wg0.conf", "[Interface]\nPrivateKey = xxx\nPostUp = /bin/sh -c id\n")
-	addFile("etc/mam/safe.json", `{"ok":true}`)
+	addFile("etc/mam/anything.json", `{"ok":true}`)
+	addFile("etc/mam/quic-block.json", `{"enabled":true}`)
 	if err := tw.Close(); err != nil {
 		t.Fatalf("Close tar: %v", err)
 	}
@@ -272,8 +273,11 @@ func TestExtractConfigSnapshotBlocksBackdoors(t *testing.T) {
 			t.Fatalf("blocked file %s should not be extracted", blocked)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "etc/mam/safe.json")); err != nil {
-		t.Fatalf("safe file should be extracted: %v", err)
+	if _, err := os.Stat(filepath.Join(root, "etc/mam/quic-block.json")); err != nil {
+		t.Fatalf("known managed file should be extracted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/mam/anything.json")); !os.IsNotExist(err) {
+		t.Fatal("unknown etc/mam/anything.json must be rejected by whitelist")
 	}
 }
 

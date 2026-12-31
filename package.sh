@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
 ARCH="${ARCH:-amd64}"
-VER="${VER:-v1.8.2}"
+VER="${VER:-v1.8.10}"
 OUT_DIR="$ROOT/dist"
 PKG_NAME="mam-gateway-${VER}-linux-${ARCH}"
 STAGE="$OUT_DIR/${PKG_NAME}"
@@ -32,14 +32,20 @@ for bin in mosdns mihomo sing-box; do
 done
 chmod +x "$STAGE/bin/"*
 cp -p rules/*.txt "$STAGE/rules/"
-if [[ -s rules/geoip.metadb ]]; then
-  cp -p rules/geoip.metadb "$STAGE/rules/geoip.metadb"
-else
-  curl -fsSL --retry 2 "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb" -o "$STAGE/rules/geoip.metadb" || true
+# geoip.metadb must be the pinned digest from cores.lock; never fetch rolling latest.
+source "$ROOT/cores.lock"
+if [[ ! -s rules/geoip.metadb ]]; then
+  echo "ERROR: 缺少 rules/geoip.metadb（须按 cores.lock 钉版摘要预置，拒绝 latest 兜底下载）" >&2
+  exit 1
 fi
+echo "${GEOIP_SHA256}  rules/geoip.metadb" | sha256sum -c - >/dev/null || {
+  echo "ERROR: rules/geoip.metadb 摘要与 cores.lock 不符，请按 bump 流程更新 cores.lock" >&2
+  exit 1
+}
+cp -p rules/geoip.metadb "$STAGE/rules/geoip.metadb"
 cp -p docker/mihomo-default.yaml "$STAGE/docker/mihomo-default.yaml"
 cp -p docker/Dockerfile docker/docker-compose.yml docker/entrypoint.sh docker/systemctl docker/journalctl "$STAGE/docker/"
-cp -p LICENSE README.md "$STAGE/" 2>/dev/null || true
+cp -p LICENSE README.md THIRD_PARTY_NOTICES.md cores.lock "$STAGE/"
 
 echo ">>> [4/5] 生成全平台通用 install.sh (支持 LXC / VM / 物理机 / systemd)..."
 cat > "$STAGE/install.sh" <<'EOF'

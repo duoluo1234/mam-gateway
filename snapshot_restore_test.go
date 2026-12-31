@@ -61,8 +61,14 @@ func TestExtractConfigSnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("missing restored file %s: %v", rel, err)
 		}
-		if fi.Mode().Perm() != 0o600 {
-			t.Fatalf("%s mode = %o, want 600", rel, fi.Mode().Perm())
+		// Mode is preserved from the archive (0644 here), except
+		// secret-bearing files which are capped at 0600.
+		want := os.FileMode(0o644)
+		if isSecretBackupRel(rel) {
+			want = 0o600
+		}
+		if fi.Mode().Perm() != want {
+			t.Fatalf("%s mode = %o, want %o", rel, fi.Mode().Perm(), want)
 		}
 	}
 	for _, rel := range []string{"evil", "etc/passwd", "etc/mam/auth.json"} {
@@ -79,7 +85,7 @@ func TestShouldSkipBackupFile(t *testing.T) {
 	if !shouldSkipBackupFile("/etc/mam/.bootstrap-token", ".bootstrap-token") {
 		t.Fatal(".bootstrap-token should be excluded from backup")
 	}
-	if shouldSkipBackupFile("/etc/mam/router-adapter.json", "router-adapter.json") {
-		t.Fatal("router-adapter.json should be included")
+	if !shouldSkipBackupFile("/etc/mam/router-adapter.json", "router-adapter.json") {
+		t.Fatal("router-adapter.json carries the router password and must be excluded from export")
 	}
 }

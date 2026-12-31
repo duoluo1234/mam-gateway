@@ -1015,7 +1015,7 @@ func buildNodeProbeSandboxConfig(tmpDir string, port int, mode, nodeName, rawInp
 		}
 		testedLabel = extractShareInputLabel(cleaned)
 		if physIface != "" && !strings.Contains(cleaned, "127.0.0.1") && !strings.Contains(cleaned, "localhost") {
-			fmt.Fprintf(&sb, "interface-name: %s\n", physIface)
+			fmt.Fprintf(&sb, "interface-name: %q\n", physIface)
 		}
 		sb.WriteString("dns:\n  enable: false\ntun:\n  enable: false\n")
 
@@ -1061,7 +1061,7 @@ func buildNodeProbeSandboxConfig(tmpDir string, port int, mode, nodeName, rawInp
 
 		isLocalhostProxy := inTopProxies && (strings.Contains(strings.ToUpper(resolvedLeaf), "ECMP") || strings.Contains(topProxies, "127.0.0.1"))
 		if physIface != "" && !isLocalhostProxy {
-			fmt.Fprintf(&sb, "interface-name: %s\n", physIface)
+			fmt.Fprintf(&sb, "interface-name: %q\n", physIface)
 		}
 		sb.WriteString("dns:\n  enable: false\ntun:\n  enable: false\n")
 

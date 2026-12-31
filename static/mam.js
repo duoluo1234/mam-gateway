@@ -6934,7 +6934,7 @@
             '<button type="button" class="wis-btn sm" id="snap-new">+ 新建本机快照</button>' +
           '</div>' +
         '</div>' +
-        '<div class="wis-muted" style="margin-bottom:12px;font-size:12px">完整打包 MosDNS、Mihomo / sing-box、托管与自定义规则、自建节点、设备组与策略、主路由对接、外网反代与 TLS 证书、ECMP、WireGuard 与 MCP 配置（自动排除登录密码与引导码防跨机锁死）；还原或导入前自动留底保护快照。</div>' +
+        '<div class="wis-muted" style="margin-bottom:12px;font-size:12px">导出/下载自动排除含密文件（订阅、节点/入站/WireGuard 密钥、CF/路由/外网凭据、证书私钥、MCP 令牌，清单见包内 mam-backup-manifest.json），恢复后需重新填入凭据；本机快照含明文凭据仅存本机供回滚。还原或导入前自动留底保护快照，跳过的文件会在结果中列明。</div>' +
         '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,.42);border:1px solid rgba(148,163,184,.18);margin-bottom:14px">' +
           '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
             '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;cursor:pointer"><input type="checkbox" id="snap-auto-en" checked> ⏰ 定时自动备份</label>' +
@@ -6999,7 +6999,7 @@
             if (!confirm('确认还原快照 ' + name + '？（还原前会自动备份当前配置，并重启 MosDNS 和代理内核）')) return;
             try {
               var rr = await api('/snapshots/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name }) });
-              toast(rr.message || '还原成功');
+              toast((rr.message || '还原成功') + skippedSuffix(rr), !!(rr.skipped_total > 0));
               render();
             } catch (e) { toast('还原失败：' + e.message, true); }
           };
@@ -7047,6 +7047,13 @@
       } catch (e) { toast('保存策略失败：' + e.message, true); }
     };
 
+    function skippedSuffix(j) {
+      var n = (j && (j.skipped_total != null ? j.skipped_total : (j.skipped || []).length)) || 0;
+      if (!n) return '';
+      var names = ((j && j.skipped) || []).slice(0, 5).join(', ');
+      return '；跳过 ' + n + ' 个文件' + (names ? '：' + names + (n > 5 ? ' 等' : '') : '');
+    }
+
     var impEl = document.getElementById('snap-import-file');
     if (impEl) {
       impEl.onchange = async function () {
@@ -7061,8 +7068,8 @@
           fd.append('file', f);
           var resp = await fetch('/api/mam/snapshots/import', { method: 'POST', body: fd });
           var j = await resp.json();
-          if (!resp.ok || !j.ok) throw new Error(j.error || '导入失败');
-          toast(j.message || '配置导入成功');
+          if (!resp.ok || !j.ok) throw new Error((j.error || '导入失败') + skippedSuffix(j));
+          toast((j.message || '配置导入成功') + skippedSuffix(j), !!(j.skipped_total > 0));
           render();
         } catch (e) {
           toast('导入失败：' + e.message, true);

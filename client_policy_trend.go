@@ -115,7 +115,7 @@ func saveClientPolicies(m map[string]string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(clientPoliciesFile, append(b, '\n'), 0o600)
+	return atomicWriteFile(clientPoliciesFile, append(b, '\n'), 0o600)
 }
 
 func isSafeYAMLRuleValue(s string) bool {
