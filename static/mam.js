@@ -522,7 +522,8 @@
     applyPrefs();
 
     var navHtml = NAV_ITEMS.map(function (n) {
-      return '<button type="button" class="wis-nav-btn" data-wis-nav="' + n.id + '">' +
+      var hideStyle = n.id === 'router' ? ' style="display:none"' : '';
+      return '<button type="button" class="wis-nav-btn" data-wis-nav="' + n.id + '"' + hideStyle + '>' +
         '<span class="wis-nav-ico">' + n.icon + '</span>' +
         '<span class="wis-nav-label">' + esc(n.label) + '</span>' +
       '</button>';
@@ -8291,6 +8292,13 @@
     }
     fetch('/api/mam/auth/status').then(function (r) { return r.json(); }).then(function (st) {
       if (!st || !st.ok) return;
+      window.__MAM_IS_OPENWRT__ = !!st.openwrt;
+      document.querySelectorAll('[data-wis-nav="router"]').forEach(function (b) {
+        b.style.display = st.openwrt ? '' : 'none';
+      });
+      if (!st.openwrt && curSection === 'router') {
+        navigate('overview', 'summary');
+      }
       if (st.setup_required) {
         window.__LDM_SETUP_REQUIRED__ = true;
         showAuthModal('setup', st.username || 'admin', { required: true, openwrt: !!st.openwrt });
