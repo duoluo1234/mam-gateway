@@ -95,10 +95,11 @@ func validateMihomoConfigFile(cfgPath string) error {
 	return nil
 }
 
-// syncCNDomainRuleToConfig 导入旧规则后把迁移补入的国内直连真正写进
-// Mihomo 配置：loadRulesState 只改 state 文件，config.yaml 里没有 mrs-cn
-// 时 baidu 仍走代理。仅在 state 已启用 cn-domain 而 config 缺失时重建
-// 规则段，其余情况不触碰用户配置。
+// syncCNDomainRuleToConfig 把国内直连真正写进 Mihomo 配置：state 已启用
+// cn-domain 而 config 缺 mrs-cn/GEOSITE,cn 时 baidu 仍落漏网之鱼走代理
+// （VM206 实测）。只插入一条 GEOSITE,cn,DIRECT（GeoSite.dat 由
+// ensureMihomoGeoData 自愈保证），不重建整个规则段，避免导入配置的
+// 自定义规则被 state 覆盖。插入点：GEOIP,CN 之前，其次 MATCH 之前。
 func syncCNDomainRuleToConfig(cfgPath string) error {
 	st := loadRulesState()
 	want := false
@@ -115,19 +116,30 @@ func syncCNDomainRuleToConfig(cfgPath string) error {
 	if err != nil {
 		return nil
 	}
+	text := string(raw)
 	// 注意 mrs-cn-ip 含 mrs-cn 子串，必须精确匹配域名规则本身
-	if strings.Contains(string(raw), "RULE-SET,mrs-cn,") || strings.Contains(string(raw), "\n  mrs-cn:\n") {
+	if strings.Contains(text, "RULE-SET,mrs-cn,") || strings.Contains(text, "GEOSITE,cn,") {
 		return nil
 	}
-	normalizeRulesStateOrder(&st)
-	next, err := replaceRulesSectionInConfig(string(raw), st)
-	if err != nil {
-		return err
+	lines := strings.Split(text, "\n")
+	insertAt := -1
+	for i, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if strings.HasPrefix(t, "- GEOIP,CN,") {
+			insertAt = i
+			break
+		}
+		if strings.HasPrefix(t, "- MATCH,") && insertAt < 0 {
+			insertAt = i
+		}
 	}
-	if next != string(raw) {
-		return atomicWriteFile(cfgPath, []byte(next), 0o600)
+	if insertAt < 0 {
+		return nil // 无 rules 段/MATCH，不动用户配置
 	}
-	return nil
+	indent := lines[insertAt][:len(lines[insertAt])-len(strings.TrimLeft(lines[insertAt], " \t"))]
+	newLine := indent + "- GEOSITE,cn,DIRECT"
+	lines = append(lines[:insertAt], append([]string{newLine}, lines[insertAt:]...)...)
+	return atomicWriteFile(cfgPath, []byte(strings.Join(lines, "\n")), 0o600)
 }
 
 // procPIDsByCmdline 按 cmdline 子串找进程 PID（Linux /proc）。

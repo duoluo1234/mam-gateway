@@ -48,6 +48,11 @@ tun:
   auto-route: true
   auto-redirect: false
   auto-detect-interface: true
+  route-exclude-address:
+    - 127.0.0.0/8
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
 
 proxy-providers: {}
 
@@ -74,5 +79,6 @@ rules:
   - IP-CIDR,223.6.6.6/32,DIRECT,no-resolve
   - IP-CIDR,1.12.12.12/32,DIRECT,no-resolve
   - IP-CIDR,119.29.29.29/32,DIRECT,no-resolve
+  - GEOSITE,cn,DIRECT
   - GEOIP,CN,DIRECT,no-resolve
   - MATCH,🐟 漏网之鱼

@@ -88,11 +88,11 @@ MIHOMO_ARM64_SHA256=8ded8c0519e8c10cecdc0e41f1317e798c47947f7337c91a562600ab3ce6
 SINGBOX_VERSION=v1.14.12
 SINGBOX_AMD64_SHA256=46c37c49897680f296d2af2b142ddc02fce6f9db139ffbf51b61389f6c22be2a
 SINGBOX_ARM64_SHA256=7dcf7445d816d8a0069255625a70836bb1ff5750c7422d8a13ce74c0a3a19ff6
-GEOIP_SHA256=9aa0e18c79bb9789f7d1fb5ec59d36112e422fe22be5b2de3db07052470b4c31
+GEOIP_SHA256=e0b5ad18171d1f2d3199f5fa3ed61f63dd3c3c3c3e58e92227a6f9846c53ea72
 # Anti-downgrade floor: a replayed old signed tarball below this is refused
 # unless MAM_ALLOW_DOWNGRADE=1 is set explicitly.
-INSTALL_SH_VERSION="v1.9.0"
-MAM_VERSION_FLOOR="v1.9.0"
+INSTALL_SH_VERSION="v1.9.5"
+MAM_VERSION_FLOOR="v1.9.5"
 
 ver_lt() { # ver_lt A B -> true if A < B (vX.Y.Z)
   local a="${1#v}" b="${2#v}" i x y
@@ -416,12 +416,28 @@ configure_ports_and_dnsmasq() {
     fi
   fi
 
-  # 2. 检测 :80 是否被占用（如 OpenWrt uhttpd/LuCI）
+  # 2. 检测 :80 是否被占用（如 OpenWrt uhttpd/LuCI）；被占自动让 8080，
+  # 8080 也被占则继续往后找空闲口（与 docker entrypoint 同口径）
   local web_hint=""
   if [[ "${MAM_PORT_EXPLICIT:-0}" != "1" ]] && port_in_use 80; then
-    MAM_PORT="8080"
-    web_hint="（检测到 :80 已被占用，自动推荐 8080）"
+    local cand
+    MAM_PORT=""
+    for cand in 8080 8081 8082 8083 8084 8085 8086 8087 8088 8089 18080 18081 18082; do
+      if ! port_in_use "$cand"; then MAM_PORT="$cand"; break; fi
+    done
+    [[ -z "$MAM_PORT" ]] && MAM_PORT="18083"
+    web_hint="（检测到 :80 已被占用，自动推荐 ${MAM_PORT}）"
+  elif [[ "${MAM_PORT_EXPLICIT:-0}" == "1" ]] && port_in_use "$MAM_PORT"; then
+    echo "⚠️ 面板端口 ${MAM_PORT}（显式指定）已被占用。方向：释放该端口，或改 MAM_PORT 为空闲口（如 8080）；不设 MAM_PORT 则自动选口"
   fi
+  # 2b. 内部口冲突检测（被面板/核心多处引用，不自动改口，报错指方向）
+  local spec iport iname
+  for spec in "${MOSDNS_API_PORT}:MosDNS API" "${MIHOMO_API_PORT}:Mihomo API" "${MIHOMO_MIXED_PORT}:Mihomo Mixed 代理口" "7874:Fake-IP DNS 入口"; do
+    iport="${spec%%:*}"; iname="${spec#*:}"
+    if port_in_use "$iport"; then
+      echo "⚠️ 内部端口 ${iport}（${iname}）已被占用，相关核心将 bind 失败。方向：释放该端口后重试（内部口不自动改口）"
+    fi
+  done
 
   # 3. 交互式确认关键端口（回车全部采用默认值）
   if [[ "$has_tty" == "1" ]]; then
@@ -498,25 +514,25 @@ if [[ "$MODE" == "docker" ]]; then
   fi
 
   echo "[Docker 3/4] 构建本地镜像 mam-gateway:latest..."
-  if ! docker image inspect alpine:3.21 >/dev/null 2>&1; then
-    echo "  -> 拉取基础镜像 alpine:3.21..."
-    if ! docker pull alpine:3.21 >/dev/null 2>&1; then
-      echo "  ⚠️ Docker Hub 直连受限，自动尝试国内镜像源拉取 alpine:3.21..."
+  if ! docker image inspect alpine:3.22 >/dev/null 2>&1; then
+    echo "  -> 拉取基础镜像 alpine:3.22..."
+    if ! docker pull alpine:3.22 >/dev/null 2>&1; then
+      echo "  ⚠️ Docker Hub 直连受限，自动尝试国内镜像源拉取 alpine:3.22..."
       ALPINE_OK=0
       for mirror in \
-        "docker.m.daocloud.io/library/alpine:3.21" \
-        "docker.1ms.run/library/alpine:3.21" \
-        "swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/alpine:3.21"; do
+        "docker.m.daocloud.io/library/alpine:3.22" \
+        "docker.1ms.run/library/alpine:3.22" \
+        "swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/alpine:3.22"; do
         if docker pull "$mirror" >/dev/null 2>&1; then
-          docker tag "$mirror" alpine:3.21
+          docker tag "$mirror" alpine:3.22
           docker rmi "$mirror" >/dev/null 2>&1 || true
-          echo "  ✅ 已通过镜像源 (${mirror%%/*}) 拉取 alpine:3.21"
+          echo "  ✅ 已通过镜像源 (${mirror%%/*}) 拉取 alpine:3.22"
           ALPINE_OK=1
           break
         fi
       done
       if [[ "$ALPINE_OK" != "1" ]]; then
-        echo "❌ 拉取 alpine:3.21 失败，请为 Docker 配置镜像加速器或代理后重试。" >&2
+        echo "❌ 拉取 alpine:3.22 失败，请为 Docker 配置镜像加速器或代理后重试。" >&2
         exit 1
       fi
     fi
@@ -528,11 +544,11 @@ if [[ "$MODE" == "docker" ]]; then
   apply_openwrt_host_tuning
   COMPOSE_FILE="${DOCKER_DIR}/docker-compose.yml"
   cp -f "${DOCKER_DIR}/docker/docker-compose.yml" "$COMPOSE_FILE"
-  sed -i "s/MAM_PORT=80/MAM_PORT=${MAM_PORT}/g" "$COMPOSE_FILE"
-  sed -i "s/MOSDNS_PORT=53/MOSDNS_PORT=${MOSDNS_PORT}/g" "$COMPOSE_FILE"
-  sed -i "s/MOSDNS_API_PORT=9099/MOSDNS_API_PORT=${MOSDNS_API_PORT}/g" "$COMPOSE_FILE"
-  sed -i "s/MIHOMO_API_PORT=9090/MIHOMO_API_PORT=${MIHOMO_API_PORT}/g" "$COMPOSE_FILE"
-  sed -i "s/MIHOMO_MIXED_PORT=7890/MIHOMO_MIXED_PORT=${MIHOMO_MIXED_PORT}/g" "$COMPOSE_FILE"
+  sed -i "s|MAM_PORT=\${MAM_PORT:-}|MAM_PORT=${MAM_PORT}|g" "$COMPOSE_FILE"
+  sed -i "s|MOSDNS_PORT=\${MOSDNS_PORT:-53}|MOSDNS_PORT=${MOSDNS_PORT}|g" "$COMPOSE_FILE"
+  sed -i "s|MOSDNS_API_PORT=\${MOSDNS_API_PORT:-9099}|MOSDNS_API_PORT=${MOSDNS_API_PORT}|g" "$COMPOSE_FILE"
+  sed -i "s|MIHOMO_API_PORT=\${MIHOMO_API_PORT:-9090}|MIHOMO_API_PORT=${MIHOMO_API_PORT}|g" "$COMPOSE_FILE"
+  sed -i "s|MIHOMO_MIXED_PORT=\${MIHOMO_MIXED_PORT:-7890}|MIHOMO_MIXED_PORT=${MIHOMO_MIXED_PORT}|g" "$COMPOSE_FILE"
   if docker compose version >/dev/null 2>&1; then
     (cd "${DOCKER_DIR}" && docker compose up -d)
   elif command -v docker-compose >/dev/null 2>&1; then

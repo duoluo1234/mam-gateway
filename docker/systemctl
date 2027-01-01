@@ -11,6 +11,19 @@ LOG_DIR="/var/log/mam"
 mkdir -p "$PID_DIR" "$LOG_DIR"
 
 pidfile() { echo "${PID_DIR}/${1}.pid"; }
+
+# Panel binary: persistent override written by in-panel upgrades
+# (/etc/mam is a bind volume) wins over the image binary, so recreating
+# the container does not revert an in-panel upgrade. A broken override
+# falls back to the image binary instead of bricking the panel.
+panel_bin() {
+  if [[ -x /etc/mam/bin/mam-panel ]] && /etc/mam/bin/mam-panel -version >/dev/null 2>&1; then
+    echo /etc/mam/bin/mam-panel
+  else
+    [[ -e /etc/mam/bin/mam-panel ]] && echo "[systemctl] 持久面板二进制不可用，回退镜像版" >>"${LOG_DIR}/mam-panel.log" 2>/dev/null || true
+    echo /usr/local/bin/mam-panel
+  fi
+}
 logfile() { echo "${LOG_DIR}/${1}.log"; }
 
 is_running() {
@@ -60,7 +73,7 @@ start_svc() {
       local port="${MAM_PORT:-80}"
       local mos_api="${MOSDNS_API_PORT:-9099}"
       local mih_api="${MIHOMO_API_PORT:-9090}"
-      GOGC=60 GOMEMLIMIT=192MiB nohup /usr/local/bin/mam-panel \
+      GOGC=60 GOMEMLIMIT=192MiB nohup "$(panel_bin)" \
         -listen ":${port}" \
         -mosdns-api "http://127.0.0.1:${mos_api}" \
         -mihomo-api "http://127.0.0.1:${mih_api}" \
@@ -68,7 +81,7 @@ start_svc() {
       echo $! >"$pf"
       ;;
     mam-ecmp)
-      GOGC=60 GOMEMLIMIT=128MiB nohup /usr/local/bin/mam-panel -ecmp-daemon >>"$lf" 2>&1 </dev/null &
+      GOGC=60 GOMEMLIMIT=128MiB nohup "$(panel_bin)" -ecmp-daemon >>"$lf" 2>&1 </dev/null &
       echo $! >"$pf"
       ;;
     mam-cloudflared)

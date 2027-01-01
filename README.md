@@ -174,7 +174,7 @@ curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install
 预构建多架构镜像（`linux/amd64` + `linux/arm64`）发布在 GitHub Container Registry：
 
 ```bash
-docker pull ghcr.io/duoluo1234/mam-gateway:v1.9.0
+docker pull ghcr.io/duoluo1234/mam-gateway:v1.9.5
 # 或: docker pull ghcr.io/duoluo1234/mam-gateway:latest
 ```
 
@@ -186,26 +186,35 @@ cd mam-gateway/docker
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-指定版本：`MAM_IMAGE=ghcr.io/duoluo1234/mam-gateway:v1.9.0 docker compose -f docker-compose.ghcr.yml up -d`。
+指定版本：`MAM_IMAGE=ghcr.io/duoluo1234/mam-gateway:v1.9.5 docker compose -f docker-compose.ghcr.yml up -d`。
 
-无法访问 Registry 时，可下载 Release 中的 `mam-gateway-v1.9.0-docker-amd64.tar.gz` 或 `mam-gateway-v1.9.0-docker-arm64.tar.gz` 后执行：
+无法访问 Registry 时，可下载 Release 中的 `mam-gateway-v1.9.5-docker-amd64.tar.gz` 或 `mam-gateway-v1.9.5-docker-arm64.tar.gz` 后执行：
 
 ```bash
-docker load < mam-gateway-v1.9.0-docker-amd64.tar.gz   # arm64 使用 -arm64 归档
+docker load < mam-gateway-v1.9.5-docker-amd64.tar.gz   # arm64 使用 -arm64 归档
 ```
 
-导入后的本地镜像标签为 `mam-gateway:v1.9.0-amd64` / `mam-gateway:v1.9.0-arm64`，可用导入的本地镜像启动：
+导入后的本地镜像标签为 `mam-gateway:v1.9.5-amd64` / `mam-gateway:v1.9.5-arm64`，可用导入的本地镜像启动：
 
 ```bash
-MAM_IMAGE=mam-gateway:v1.9.0-amd64 docker compose -f docker-compose.ghcr.yml up -d
-# arm64 使用 MAM_IMAGE=mam-gateway:v1.9.0-arm64
+MAM_IMAGE=mam-gateway:v1.9.5-amd64 docker compose -f docker-compose.ghcr.yml up -d
+# arm64 使用 MAM_IMAGE=mam-gateway:v1.9.5-arm64
 ```
 
 `install.sh --docker` 的本地构建模式仍保留，可用 `docker compose up -d` 使用本地构建的 `mam-gateway:latest`。
 
-容器采用 `network_mode: host` 并需要 `NET_ADMIN` 权限与 `/dev/net/tun` 设备映射；配置、流量统计（`/var/lib/mam`）与快照备份（`/var/lib/ldm/snapshots`）均持久化挂载在 `./data/` 下。
+容器采用 `network_mode: host` + `pid: host` 并需要 `NET_ADMIN`/`NET_RAW`/`SYS_ADMIN`/`SYS_PTRACE` 权限与 `/dev/net/tun` 设备映射（`pid: host`+`SYS_ADMIN`/`SYS_PTRACE` 用于 OpenWrt 宿主 dnsmasq 占 53 时自动迁移，见下）；配置、流量统计（`/var/lib/mam`）与快照备份（`/var/lib/ldm/snapshots`）均持久化挂载在 `./data/` 下。
 
-首次启动后获取 `0600` 引导码并访问 `http://<网关IP>/` 初始化管理员密码：
+
+**自适应旁路由（三种形态自动识别，无需手动配路由/防火墙）**：容器启动自动识别宿主形态并补齐 LAN 转发捕获（`ip rule from LAN 网段 lookup 2022`）与 OpenWrt fw4 对 utun 的放行（fw4 reload 后自动补回）：
+
+1. **主路由 OpenWrt 同机 docker**：客户端网关/DNS 指本机 LAN IP 即可。53 端口自动让出：容器启动检测到宿主 dnsmasq 占 53 时自动迁移其到 5353（与 `install.sh` 同口径，DHCP 保留、DHCP option 6 下发本机 MosDNS、宿主 resolv.conf 追加 223.5.5.5 兜底），无需手动 uci；前提是 compose 的 `pid: host` + `SYS_ADMIN`/`SYS_PTRACE`（官方 compose 已含），设 `MAM_AUTO_DNSMASQ_MIGRATE=0` 可关自动迁移。迁移失败容器日志会明确指出方向。
+2. **独立旁路由机 OpenWrt+docker**：WAN 口上联主路由，LAN 口接客户端（或在主路由 DHCP 里把网关/DNS 指到旁路由 LAN IP）；旁路由机关闭自己的 DHCP 避免双发，其余同上自动处理。
+3. **普通旁路由（单网口 Linux/LXC/虚拟机）**：客户端网关/DNS 指本机 IP，自动捕获该网段转发流量。
+
+**端口自适应**：面板端口未显式指定时自动选口——80 空闲用 80，被 OpenWrt uhttpd/LuCI 占用自动让 8080（8080 也被占继续 8081…），与 `install.sh` 同口径，LuCI 不受影响；显式设 `MAM_PORT` 则固定该口、冲突时容器日志报错指方向。53 由 dnsmasq 自动迁移让出（见上）。内部口（MosDNS API 9099 / Mihomo API 9090 / Mixed 7890 / Fake-IP DNS 7874）被面板与核心多处引用不自动改口，启动前检测到被宿主占用会日志明确报错指方向。反向代理监听（默认 8080/8443）启用时校验与面板/核心口冲突并报错指方向。
+
+首次启动后获取 `0600` 引导码并访问 `http://<网关IP>/`（80 被占时为 `http://<网关IP>:8080/`，以容器日志「生效端口」为准）初始化管理员密码：
 
 ```bash
 docker exec mam-gateway cat /etc/mam/.bootstrap-token
@@ -225,7 +234,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o mam
 构建完整离线发行包（需先将官方 `mosdns`、`mihomo`、`sing-box` 置于 `cores/linux-amd64/` 或 `cores/linux-arm64/`）：
 
 ```bash
-ARCH=amd64 VER=v1.9.0 bash package.sh
+ARCH=amd64 VER=v1.9.5 bash package.sh
 ```
 
 ---

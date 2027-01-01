@@ -4,19 +4,25 @@ services:
     container_name: mam-gateway
     restart: unless-stopped
     network_mode: host
+    # pid: host + SYS_ADMIN/SYS_PTRACE：OpenWrt 宿主 dnsmasq 占 53 时容器自动迁移其到 5353（与 install.sh 同口径）；MAM_AUTO_DNSMASQ_MIGRATE=0 可关
+    pid: host
     cap_add:
       - NET_ADMIN
       - NET_RAW
+      - SYS_ADMIN
+      - SYS_PTRACE
     devices:
       - /dev/net/tun:/dev/net/tun
     environment:
       - TZ=Asia/Shanghai
-      - MAM_PORT=80
+      # MAM_PORT 未设=自动选口（80 被 uhttpd 占自动让 8080 起）；显式设值则固定该口
+      - MAM_PORT=${MAM_PORT:-}
     volumes:
       - ./data/mosdns:/etc/mosdns
       - ./data/mihomo:/etc/mihomo
       - ./data/sing-box:/etc/sing-box
       - ./data/wireguard:/etc/wireguard
+      # /etc/mam 持久卷含面板内升级二进制 bin/mam-panel，勿删；删之即恢复镜像版面板
       - ./data/mam:/etc/mam
       - ./data/var-mam:/var/lib/mam
       - ./data/snapshots:/var/lib/ldm/snapshots

@@ -5252,6 +5252,7 @@
             '<div class="wis-tile"><div class="wis-muted">GitHub 最新正式版</div><div class="wis-mono" style="font-weight:800;margin-top:4px;color:' + (hasGhUp ? 'var(--w-ok)' : 'inherit') + '">' + esc(pk.latest || '检测中…') + (pk.release_url ? ' <a href="' + esc(pk.release_url) + '" target="_blank" style="font-size:11px;font-weight:600;margin-left:6px">查看发布说明 ↗</a>' : '') + '</div></div>' +
             '<div class="wis-tile"><div class="wis-muted">已备份旧版 / 保护机制</div><div class="wis-mono" style="font-weight:700;margin-top:4px;color:var(--w-ok)">' + esc(pk.has_backup ? (pk.backup_version || '可回滚') : 'ELF 预检 + 12 秒看门狗') + '</div></div>' +
           '</div>' +
+          (pk.upgrade_hint ? '<div class="wis-muted" style="margin-bottom:10px;color:var(--w-warn,#d97706)">' + esc(pk.upgrade_hint) + '</div>' : '') +
           '<div class="wis-muted" style="margin-bottom:10px">支持一键从 GitHub Releases 自动下载并热升级，或上传本地 <code>mam-panel</code> 二进制 / <code>mam-gateway-*.tar.gz</code> 发布包。更新期间全程不断网（不重启 MosDNS / 代理内核 / ECMP）。</div>' +
           '<div class="wis-row"><input class="wis-inp" id="pnl-url" style="flex:1" placeholder="粘贴 mam-panel 或 mam-gateway-*.tar.gz 下载直链 URL" value="' + esc(pk.download_url || '') + '" /><button type="button" class="wis-btn sm" id="pnl-up-url">下载并安全更新</button></div>' +
           '<div class="wis-row" style="margin-top:10px"><input class="wis-inp" id="pnl-sha" style="flex:1" placeholder="非官方 GitHub Release 下载必填：64 位 SHA-256（官方 Release 自动校验 Ed25519 签名清单）" /></div>' +
@@ -5264,7 +5265,7 @@
             : '<div class="wis-muted">暂无历史更新记录</div>') +
         '</div>';
 
-      function waitPanelReconnect(expectMsg) {
+      function waitPanelReconnect(expectMsg, expectVersion) {
         toast(expectMsg || '正在重启面板并探活，请稍候…');
         var tries = 0;
         var timer = setInterval(async function () {
@@ -5272,19 +5273,26 @@
           try {
             var st = await api('/panel/status');
             if (st && st.ok) {
-              clearInterval(timer);
               if (st.last_log && st.last_log.indexOf('ROLLBACK_DONE') !== -1) {
+                clearInterval(timer);
                 toast('新版本启动异常，看门狗已自动回退至旧版！', true);
-              } else {
-                toast('面板探活通过，当前版本：' + (st.version || 'ok'));
+                setTimeout(function () { window.location.reload(); }, 600);
+                return;
               }
-              setTimeout(function () { window.location.reload(); }, 600);
+              // Old process answers until the watchdog restarts it; only
+              // the expected new version counts as success.
+              var want = (expectVersion || '').replace(/^.*?(v\d+\.\d+\.\d+).*$/, '$1');
+              if (!want || (st.version || '').indexOf(want) !== -1) {
+                clearInterval(timer);
+                toast('面板探活通过，当前版本：' + (st.version || 'ok'));
+                setTimeout(function () { window.location.reload(); }, 600);
+                return;
+              }
             }
-          } catch (e) {
-            if (tries >= 24) {
-              clearInterval(timer);
-              toast('探活等待超时，请手动刷新页面查看状态', true);
-            }
+          } catch (e) { /* restarting */ }
+          if (tries >= 40) {
+            clearInterval(timer);
+            toast('升级未生效：版本未变化，请查看升级日志（last_log）排查', true);
           }
         }, 700);
       }
@@ -5296,7 +5304,7 @@
         bPnlGh.disabled = true; bPnlGh.textContent = '下载预检中…';
         try {
           var r = await api('/panel/upgrade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: pk.download_url }) });
-          waitPanelReconnect(r.msg);
+          waitPanelReconnect(r.msg, r.new_version || r.version);
         } catch (e) { toast('升级失败: ' + e.message, true); bPnlGh.disabled = false; bPnlGh.textContent = '⚡ 一键升级至 ' + pk.latest; }
       };
       var bPnlUrl = document.getElementById('pnl-up-url');
@@ -5308,7 +5316,7 @@
         bPnlUrl.disabled = true; bPnlUrl.textContent = '下载预检中…';
         try {
           var r = await api('/panel/upgrade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: u, sha256: sha }) });
-          waitPanelReconnect(r.msg);
+          waitPanelReconnect(r.msg, r.new_version || r.version);
         } catch (e) { toast('更新已中止: ' + e.message, true); bPnlUrl.disabled = false; bPnlUrl.textContent = '下载并安全更新'; }
       };
       var bPnlFile = document.getElementById('pnl-up-file');
@@ -5322,7 +5330,7 @@
           var resp = await fetch('/api/mam/panel/upgrade', { method: 'POST', body: fd });
           var j = await resp.json();
           if (!resp.ok || !j.ok) throw new Error(j.error || '更新失败');
-          waitPanelReconnect(j.msg);
+          waitPanelReconnect(j.msg, j.new_version);
         } catch (e) { toast('更新已中止: ' + e.message, true); bPnlFile.disabled = false; bPnlFile.textContent = '上传本地包并安全更新'; }
       };
       var bPnlRb = document.getElementById('pnl-rollback');
@@ -5331,7 +5339,7 @@
         bPnlRb.disabled = true;
         try {
           var r = await api('/panel/rollback', { method: 'POST' });
-          waitPanelReconnect(r.msg);
+          waitPanelReconnect(r.msg, r.new_version || r.version);
         } catch (e) { toast('回滚失败: ' + e.message, true); bPnlRb.disabled = false; }
       };
     } catch (e) {

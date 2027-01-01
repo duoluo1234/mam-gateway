@@ -259,6 +259,7 @@
       <a href="#s11">11. 备份与恢复（脱敏 / 加密全量）</a>
       <a href="#s12">12. STUN 穿透联动通知（BT 自动改端口）</a>
       <a href="#s13">13. v1.8.10 安全修复要点</a>
+      <a href="#s14">14. v1.9.5 自适应旁路由与面板升级</a>
       <div class="toc-foot">
         <button class="btn" id="theme-btn" style="flex:1;justify-content:center">切换明暗主题</button>
         <a class="btn pri" href="https://github.com/duoluo1234/mam-gateway" target="_blank" style="flex:1;justify-content:center">GitHub 仓库</a>
@@ -559,6 +560,18 @@ docker compose up -d</pre>
           <li>其他：组名回退不再生成悬空引用、配置转义、损坏状态不复活默认配置、快照权限与防符号链接、原子写、登录限速返回 Retry-After、版本号不再显示 <code>+dirty</code>。</li>
         </ul>
       </section>
+      <section class="card" id="s14">
+        <h2>14. v1.9.5 自适应旁路由与面板升级</h2>
+        <ul>
+          <li><b>自适应旁路由</b>：Docker 部署自动识别形态（主路由 OpenWrt 同机 docker / 独立旁路由机 OpenWrt+docker / 普通旁路由），自动捕获 LAN 转发流量进代理、自动补 OpenWrt fw4 对 utun 的放行，无需手动配路由/防火墙。客户端网关/DNS 指本机 LAN IP 即可；独立旁路由机请关闭自己的 DHCP 避免双发。</li>
+          <li><b>53 自动让出</b>：检测到宿主 dnsmasq 占 53 时自动迁移到 5353（DHCP 保留、DHCP option 6 下发本机 MosDNS），与一键安装同口径；设 <code>MAM_AUTO_DNSMASQ_MIGRATE=0</code> 可关。</li>
+          <li><b>面板端口自动让位</b>：80 被 LuCI 占用自动让 8080（再被占继续 8081…），LuCI 不受影响；显式设 <code>MAM_PORT</code> 则固定该口。</li>
+          <li><b>面板内升级真生效</b>：Docker 部署升级写入持久卷，容器重建不回退旧版；升级失败报错带「方向：…」指明修法，失败日志在面板状态可见。</li>
+          <li><b>数据面与 DNS</b>：TUN/TPROXY 双数据面切换（默认 TUN）、DNS 白盒路由学习器、AF_PACKET 实时 DNS 查询日志（可暂停，真关抓包）。</li>
+          <li><b>移除</b>：「接口与路由」板块已删除，主路由对接（RouterOS 同步）保留。</li>
+        </ul>
+      </section>
+
     </main>
   </div>
 

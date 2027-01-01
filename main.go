@@ -1520,6 +1520,9 @@ func main() {
 		return
 	}
 	_ = ensureMihomoGeoData(*mihomoCfgPath)
+	if err := syncCNDomainRuleToConfig(*mihomoCfgPath); err != nil {
+		log.Printf("[rules] 同步国内直连规则失败: %v", err)
+	}
 	if secret, changed, err := ensureMihomoControllerSecret(*mihomoCfgPath); err != nil {
 		log.Printf("[security] 读取/生成 Mihomo 控制 API secret 失败: %v", err)
 	} else if secret != "" {
@@ -1656,7 +1659,7 @@ func main() {
 	mux.HandleFunc("/api/mam/snapshots", handleSnapshots)
 	mux.HandleFunc("/api/mam/snapshots/", handleSnapshots)
 	mux.HandleFunc("/api/mam/healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"ok": true})
+		writeJSON(w, 200, map[string]any{"ok": true, "version": panelVersion})
 	})
 	mux.HandleFunc("/api/mam/ecmp", handleECMP)
 	mux.HandleFunc("/api/mam/ecmp/", handleECMP)

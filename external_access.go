@@ -14,6 +14,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -790,6 +791,37 @@ func serveDynamicReverseProxy(w http.ResponseWriter, r *http.Request) {
 	rp.ServeHTTP(w, r)
 }
 
+// validateReverseProxyPorts rejects listener ports colliding with the panel
+// (which auto-yields 80->8080 on OpenWrt, exactly this default) or core ports,
+// so enabling the reverse proxy never silently fails to bind.
+func validateReverseProxyPorts(cfg ReverseProxyListenerCfg) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	reserved := map[int]string{22: "SSH", 53: "MosDNS", 7874: "内部 DNS", 7890: "Mixed 代理口", 7893: "TPROXY", 9090: "Clash API", 9099: "MosDNS API"}
+	if p := parseListenPortFromFlag(); p > 0 {
+		reserved[p] = "m@m Web 面板"
+	}
+	for _, item := range []struct {
+		name string
+		port int
+	}{{"HTTP", cfg.HTTPPort}, {"HTTPS", cfg.HTTPSPort}} {
+		if item.port == 0 {
+			continue
+		}
+		if item.port < 1 || item.port > 65535 {
+			return fmt.Errorf("反向代理 %s 端口必须在 1-65535 之间（0 关闭）", item.name)
+		}
+		if name, clash := reserved[item.port]; clash {
+			return fmt.Errorf("反向代理 %s 端口 %d 与 %s 端口冲突。方向：换一个空闲高位端口（如 18080/18443）", item.name, item.port, name)
+		}
+	}
+	if cfg.HTTPPort > 0 && cfg.HTTPPort == cfg.HTTPSPort {
+		return fmt.Errorf("反向代理 HTTP 与 HTTPS 端口不能相同（%d）。方向：分别设两个不同端口", cfg.HTTPPort)
+	}
+	return nil
+}
+
 func reconcileReverseProxyServers() {
 	revProxySrvMu.Lock()
 	defer revProxySrvMu.Unlock()
@@ -869,7 +901,11 @@ func reconcileReverseProxyServers() {
 			})),
 		}
 		revHTTPServer = srv
-		go func() { _ = srv.ListenAndServe() }()
+		go func() {
+			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("[reverse-proxy] HTTP :%d 监听失败: %v。方向：该端口已被占用，换一个空闲高位端口（如 18080）后重新保存", httpPort, err)
+			}
+		}()
 	}
 
 	if st.ProxyListener.HTTPSPort > 0 {
@@ -888,6 +924,7 @@ func reconcileReverseProxyServers() {
 		go func() {
 			ln, err := net.Listen("tcp", srv.Addr)
 			if err != nil {
+				log.Printf("[reverse-proxy] HTTPS %s 监听失败: %v。方向：该端口已被占用，换一个空闲高位端口（如 18443）后重新保存", srv.Addr, err)
 				return
 			}
 			tlsLn := tls.NewListener(ln, srv.TLSConfig)
@@ -1361,6 +1398,11 @@ func handleExternalAccessAPI(w http.ResponseWriter, r *http.Request) {
 					staleRedirects = append(staleRedirects, or)
 				}
 			}
+		}
+		if err := validateReverseProxyPorts(incoming.ProxyListener); err != nil {
+			externalAccessMu.Unlock()
+			writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
 		}
 		cfTokenUpdated := incoming.STUNCFToken != "" && incoming.STUNCFToken != prev.STUNCFToken
 		err := saveExternalAccessState(incoming)

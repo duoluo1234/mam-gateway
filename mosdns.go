@@ -1870,7 +1870,7 @@ func handleMosDNSTest(w http.ResponseWriter, r *http.Request) {
 			isFakeIP = true
 		}
 	}
-	verdict := "国内直连真实 IP"
+	verdict := "真实 IP（直连或代理由 Mihomo 规则决定）"
 	if err != nil {
 		verdict = "解析失败或无记录"
 	} else if isFakeIP {

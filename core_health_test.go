@@ -123,3 +123,34 @@ func TestVerifyProxyStableDetectsCrashLoop(t *testing.T) {
 		t.Fatal("no API must error")
 	}
 }
+
+// syncCNDomainRuleToConfig 只插入 GEOSITE,cn，不覆盖导入的自定义规则。
+func TestSyncCNDomainInsertOnly(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "rules-state.json")
+	old := *rulesStatePath
+	*rulesStatePath = statePath
+	defer func() { *rulesStatePath = old }()
+	_ = os.WriteFile(statePath, []byte(`{"items":[{"id":"cn-domain","name":"x","kind":"mrs_domain","key":"mrs-cn","url":"https://example.com/cn.mrs","target":"DIRECT","enabled":true}]}`), 0o600)
+	cfg := filepath.Join(dir, "config.yaml")
+	_ = os.WriteFile(cfg, []byte("rules:\n  - DOMAIN-SUFFIX,example.com,DIRECT\n  - RULE-SET,mrs-cn-ip,DIRECT,no-resolve\n  - GEOIP,CN,DIRECT,no-resolve\n  - MATCH,🐟 漏网之鱼\n"), 0o600)
+	if err := syncCNDomainRuleToConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(cfg)
+	s := string(raw)
+	if !strings.Contains(s, "- GEOSITE,cn,DIRECT\n  - GEOIP,CN,DIRECT") {
+		t.Fatalf("GEOSITE cn must insert before GEOIP CN:\n%s", s)
+	}
+	if !strings.Contains(s, "DOMAIN-SUFFIX,example.com,DIRECT") {
+		t.Fatal("custom rule must be preserved")
+	}
+	// 幂等：再跑不重复插入
+	if err := syncCNDomainRuleToConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(cfg)
+	if strings.Count(string(raw), "GEOSITE,cn,DIRECT") != 1 {
+		t.Fatal("must be idempotent")
+	}
+}
