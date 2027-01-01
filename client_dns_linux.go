@@ -9,6 +9,7 @@ import (
 	"net"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -110,6 +111,7 @@ func startClientDNSSniffer() {
 
 func runDualStackDNSSniffer() {
 	buf := make([]byte, 4096)
+	var lastEnobufsLog time.Time
 	for {
 		if !isDNSQueryLogEnabled() {
 			setDNSQueryLogSnifferStatus("paused", "")
@@ -122,30 +124,41 @@ func runDualStackDNSSniffer() {
 			msg := fmt.Sprintf("AF_PACKET 初始化失败（请检查 CAP_NET_RAW 权限）: %v", err)
 			log.Printf("[dns-sniffer] %s", msg)
 			setDNSQueryLogSnifferStatus("failed", msg)
-			return
+			<-dnsSnifferWakeCh
+			continue
 		}
 		if err := attachPort53DualStackBPF(fd); err != nil {
 			_ = syscall.Close(fd)
 			msg := fmt.Sprintf("cBPF 过滤器挂载失败: %v", err)
 			log.Printf("[dns-sniffer] %s", msg)
 			setDNSQueryLogSnifferStatus("failed", msg)
-			return
+			<-dnsSnifferWakeCh
+			continue
 		}
 		// 1s read timeout so toggling capture off closes the AF_PACKET socket cleanly without racing Close(fd)
 		_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 1})
 		setDNSQueryLogSnifferStatus("running", "")
 
+		failed := false
 		for isDNSQueryLogEnabled() {
 			n, from, err := syscall.Recvfrom(fd, buf, 0)
 			if err != nil {
 				if err == syscall.EINTR || err == syscall.EAGAIN || err == syscall.EWOULDBLOCK {
 					continue
 				}
-				_ = syscall.Close(fd)
+				if err == syscall.ENOBUFS {
+					// Transient kernel ring overflow under burst traffic: log rate-limited and keep sniffing
+					if time.Since(lastEnobufsLog) > 30*time.Second {
+						log.Printf("[dns-sniffer] AF_PACKET 接收缓冲短暂溢出 (ENOBUFS)，已继续抓包")
+						lastEnobufsLog = time.Now()
+					}
+					continue
+				}
 				msg := fmt.Sprintf("AF_PACKET 读取异常中断: %v", err)
 				log.Printf("[dns-sniffer] %s", msg)
 				setDNSQueryLogSnifferStatus("failed", msg)
-				return
+				failed = true
+				break
 			}
 			ll, ok := from.(*syscall.SockaddrLinklayer)
 			if !ok || n < 28 {
@@ -223,5 +236,9 @@ func runDualStackDNSSniffer() {
 			}
 		}
 		_ = syscall.Close(fd)
+		if failed {
+			// Wait for toggle signal so user can revive sniffer without restarting mam-panel
+			<-dnsSnifferWakeCh
+		}
 	}
 }

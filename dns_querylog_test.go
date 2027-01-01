@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -171,5 +172,17 @@ func TestDNSQueryLogBridgeDedupAndToggle(t *testing.T) {
 	hub2.setSnifferStatus("failed", "CAP_NET_RAW missing")
 	if hub2.snifferState != "failed" || hub2.snifferError != "CAP_NET_RAW missing" {
 		t.Fatalf("unexpected sniffer status: %q %q", hub2.snifferState, hub2.snifferError)
+	}
+
+	// Verify corrupted config file fails closed (enabled=false)
+	corruptPath := filepath.Join(tmp, "corrupt-querylog.json")
+	if err := os.WriteFile(corruptPath, []byte("{bad json"), 0600); err != nil {
+		t.Fatalf("write corrupt cfg: %v", err)
+	}
+	dnsQueryLogCfgPath = corruptPath
+	hubCorrupt := newDNSQueryLogHub()
+	hubCorrupt.ensureConfigLoaded()
+	if hubCorrupt.enabled.Load() {
+		t.Fatal("corrupted dns-querylog.json must fail-closed (enabled=false)")
 	}
 }

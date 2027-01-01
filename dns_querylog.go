@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -94,43 +95,55 @@ func newDNSQueryLogHub() *dnsQueryLogHub {
 
 func (h *dnsQueryLogHub) ensureConfigLoaded() {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.cfgLoaded {
-		h.mu.Unlock()
 		return
 	}
 	h.cfgLoaded = true
-	path := dnsQueryLogCfgPath
-	h.mu.Unlock()
-
-	if data, err := os.ReadFile(path); err == nil {
-		var cfg dnsQueryLogConfig
-		if json.Unmarshal(data, &cfg) == nil {
-			h.enabled.Store(cfg.Enabled)
+	data, err := os.ReadFile(dnsQueryLogCfgPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Printf("[dns-querylog] 读取配置失败，按 fail-closed 暂停抓包: %v", err)
+			h.enabled.Store(false)
 		}
+		return
 	}
+	var cfg dnsQueryLogConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		log.Printf("[dns-querylog] 配置文件损坏，按 fail-closed 暂停抓包: %v", err)
+		h.enabled.Store(false)
+		return
+	}
+	h.enabled.Store(cfg.Enabled)
 }
 
 func (h *dnsQueryLogHub) setEnabled(en bool) error {
+	raw, err := json.MarshalIndent(dnsQueryLogConfig{Enabled: en}, "", "  ")
+	if err != nil {
+		return err
+	}
+
 	h.mu.Lock()
+	path := dnsQueryLogCfgPath
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		h.mu.Unlock()
+		return err
+	}
+	// Persist to disk FIRST; only update in-memory state if disk write succeeds
+	if err := atomicWriteFile(path, raw, 0600); err != nil {
+		h.mu.Unlock()
+		return err
+	}
 	h.cfgLoaded = true
 	h.enabled.Store(en)
 	if !en {
 		h.pending = make(map[dnsPendingKey]dnsPendingVal, 64)
 		h.recentResp = make(map[dnsRespDedupKey]time.Time, 64)
 	}
-	path := dnsQueryLogCfgPath
 	h.mu.Unlock()
 
 	notifyDNSSnifferPowerState()
-
-	raw, err := json.MarshalIndent(dnsQueryLogConfig{Enabled: en}, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
-	return atomicWriteFile(path, raw, 0600)
+	return nil
 }
 
 func isDNSQueryLogEnabled() bool {
