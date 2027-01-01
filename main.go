@@ -1533,9 +1533,6 @@ func main() {
 			}
 		}
 	}
-	if err := ensureRouterFirewallTUN(); err != nil {
-		log.Printf("[router] utun 固化进 lan zone 失败: %v", err)
-	}
 	if err := hardenProviderCachePermissions(filepath.Join(filepath.Dir(*mihomoCfgPath), "providers")); err != nil {
 		log.Printf("[security] 收紧 provider 缓存权限失败: %v", err)
 	}
@@ -1680,12 +1677,6 @@ func main() {
 	mux.HandleFunc("/api/mam/analytics/", handleAnalyticsAPI)
 	mux.HandleFunc("/api/mam/onboarding/status", handleOnboardingStatus)
 	mux.HandleFunc("/api/mam/onboarding/complete", handleOnboardingComplete)
-	// 接口与路由（单面板：WAN/LAN/多线/防火墙/DHCP，LuCI 退役；鉴权由 authMiddleware 覆盖）
-	mux.HandleFunc("/api/mam/router/status", handleRouterStatus)
-	mux.HandleFunc("/api/mam/router/wan", handleRouterWANSave)
-	mux.HandleFunc("/api/mam/router/lan", handleRouterLANSave)
-	mux.HandleFunc("/api/mam/router/forward", handleRouterForwardSave)
-	mux.HandleFunc("/api/mam/router/forward/delete", handleRouterForwardDelete)
 
 	startTrafficBarSampler()
 	startClientDNSSniffer()

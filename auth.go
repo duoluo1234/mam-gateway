@@ -701,25 +701,21 @@ func handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	authMu.Unlock()
 	if missing {
 		writeJSON(w, 200, map[string]any{
-			"ok":                true,
-			"enabled":           false,
-			"logged_in":         false,
-			"setup_required":    true,
-			"username":          "admin",
-			"openwrt":           routerIsOpenWrt(),
-			"root_password_set": rootPasswordSet(),
+			"ok":             true,
+			"enabled":        false,
+			"logged_in":      false,
+			"setup_required": true,
+			"username":       "admin",
 		})
 		return
 	}
 	loggedIn := isRequestAuthenticated(r, cfg)
 	writeJSON(w, 200, map[string]any{
-		"ok":                true,
-		"enabled":           cfg.Enabled,
-		"logged_in":         loggedIn,
-		"setup_required":    false,
-		"username":          cfg.Username,
-		"openwrt":           routerIsOpenWrt(),
-		"root_password_set": rootPasswordSet(),
+		"ok":             true,
+		"enabled":        cfg.Enabled,
+		"logged_in":      loggedIn,
+		"setup_required": false,
+		"username":       cfg.Username,
 	})
 }
 
@@ -849,7 +845,6 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		Username       string `json:"username"`
 		OldPassword    string `json:"old_password"`
 		Password       string `json:"password"`
-		RootPassword   string `json:"root_password"`
 		BootstrapToken string `json:"bootstrap_token"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
@@ -945,22 +940,6 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		KDF:           kdf,
 		KDFIterations: iterations,
 	}
-	// 首启引导：OpenWrt 主路由上同步设置 root（SSH）密码，杜绝空口令
-	// SSH。root_password 留空时首次设置默认与面板密码相同；改密时留空
-	// 表示不改 root。设置失败则整体中止（面板密码也不落盘），可重试。
-	rootApplied := false
-	rootPW := body.RootPassword
-	if rootPW == "" && missing {
-		rootPW = body.Password
-	}
-	if rootPW != "" {
-		applied, rerr := setRouterRootPassword(rootPW)
-		if rerr != nil {
-			writeJSON(w, 400, map[string]any{"ok": false, "error": rerr.Error()})
-			return
-		}
-		rootApplied = applied
-	}
 	if err := saveAuthConfigLocked(cfg); err != nil {
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -972,8 +951,7 @@ func handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	exp := time.Now().Add(authSessionTTL).Unix()
 	tok := signSessionToken(cfg.Username, cfg.SessionSecret, exp)
 	setSessionCookie(w, r, tok, int(authSessionTTL.Seconds()))
-	writeJSON(w, 200, map[string]any{"ok": true, "enabled": true, "username": cfg.Username,
-		"root_password_applied": rootApplied, "root_password_set": rootPasswordSet()})
+	writeJSON(w, 200, map[string]any{"ok": true, "enabled": true, "username": cfg.Username})
 }
 
 func handleAuthDisable(w http.ResponseWriter, r *http.Request) {

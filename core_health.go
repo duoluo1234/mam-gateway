@@ -1,6 +1,6 @@
 package main
 
-// 核心健康校验（mm 路由真机实测补强）：
+// 核心健康校验：
 // 1. GeoData 自愈：导入的 .251 配置带 nameserver-policy "geosite:cn"，
 //    /etc/mihomo/GeoSite.dat 缺失时 Mihomo 直接 fatal crash-loop，而旧导入
 //    流程却报成功。镜像已烘焙 geosite.dat/Country.mmdb，这里在重启前把
@@ -21,8 +21,8 @@ import (
 )
 
 var (
-	geoSiteCandidates = []string{"/etc/gw/proxy/geosite.dat", "/etc/mihomo/geosite.dat", "/usr/share/mihomo/GeoSite.dat"}
-	geoIPCandidates   = []string{"/etc/gw/proxy/Country.mmdb", "/etc/mihomo/Country.mmdb", "/usr/share/mihomo/geoip.metadb"}
+	geoSiteCandidates   = []string{"/etc/gw/proxy/geosite.dat", "/etc/mihomo/geosite.dat", "/usr/share/mihomo/GeoSite.dat"}
+	geoIPCandidates     = []string{"/etc/gw/proxy/Country.mmdb", "/etc/mihomo/Country.mmdb", "/usr/share/mihomo/geoip.metadb"}
 	mihomoBinCandidates = []string{"/usr/local/bin/mihomo", "/usr/bin/mihomo"}
 	// 测试可注入
 	coreProcPIDs = procPIDsByCmdline
@@ -99,30 +99,8 @@ func validateMihomoConfigFile(cfgPath string) error {
 // Mihomo 配置：loadRulesState 只改 state 文件，config.yaml 里没有 mrs-cn
 // 时 baidu 仍走代理。仅在 state 已启用 cn-domain 而 config 缺失时重建
 // 规则段，其余情况不触碰用户配置。
-var cnDirectMarkerPath = "/etc/mam/.cn-direct-router-migrated"
-
 func syncCNDomainRuleToConfig(cfgPath string) error {
 	st := loadRulesState()
-	// 主路由模式一次性迁移：旁路由上 cn-domain 常被显式关闭（ROS 分流
-	// 掩盖），搬到 mm 路由 TUN 全接管后国内直连必需。OpenWrt 上首次
-	// 同步时启用并落标记；之后用户在面板关闭不再被强行复活。
-	if routerIsOpenWrt() {
-		marker, _ := os.ReadFile(cnDirectMarkerPath)
-		if strings.TrimSpace(string(marker)) != "user-off" {
-			changed := false
-			for i := range st.Items {
-				if (st.Items[i].ID == "cn-domain" || sanitizeKey(st.Items[i].Key) == "mrs-cn") && !st.Items[i].Enabled {
-					st.Items[i].Enabled = true
-					changed = true
-				}
-			}
-			if changed {
-				_ = saveRulesStateFile(st)
-			}
-			_ = os.MkdirAll(filepath.Dir(cnDirectMarkerPath), 0o755)
-			_ = atomicWriteFile(cnDirectMarkerPath, []byte("1\n"), 0o600)
-		}
-	}
 	want := false
 	for _, it := range st.Items {
 		if it.Enabled && (it.ID == "cn-domain" || sanitizeKey(it.Key) == "mrs-cn") {
