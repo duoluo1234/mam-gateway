@@ -114,11 +114,22 @@ func parseListenPortFromFlag() int {
 	return 80
 }
 
+// tproxyIPv6Port returns the dedicated IPv6 TPROXY listener port (TProxyPort + 1).
+// Splitting IPv4 (0.0.0.0:TProxyPort) and IPv6 (:::TProxyPort+1) guarantees a real
+// AF_INET socket in /proc/net/tcp so Linux nft_tproxy/xt_TPROXY always delivers IPv4
+// packets instead of silently dropping them against a dual-stack AF_INET6 socket.
+func tproxyIPv6Port(cfg DataPlaneConfig) int {
+	if cfg.TProxyPort >= 65535 {
+		return cfg.TProxyPort - 1
+	}
+	return cfg.TProxyPort + 1
+}
+
 // validateTProxyPort rejects ports that collide with management/core/inbound listeners
 // so the nftables input drop rule can never lock out the panel, SSH, DNS, or proxy APIs.
 func validateTProxyPort(port, panelPort int) error {
-	if port < 1024 || port > 65535 {
-		return fmt.Errorf("TPROXY 端口必须在 1024~65535 之间")
+	if port < 1024 || port > 65534 {
+		return fmt.Errorf("TPROXY 端口必须在 1024~65534 之间（端口+1 将预留给 IPv6 TPROXY）")
 	}
 	reserved := map[int]string{
 		22:   "SSH",
@@ -131,25 +142,32 @@ func validateTProxyPort(port, panelPort int) error {
 	if panelPort > 0 {
 		reserved[panelPort] = "m@m Web 面板"
 	}
-	if name, clash := reserved[port]; clash {
-		return fmt.Errorf("TPROXY 端口 %d 与 %s 端口冲突，请更换其他端口", port, name)
-	}
-	for _, it := range loadInboundsState().Items {
-		if it.Enabled && it.Port == port {
-			return fmt.Errorf("TPROXY 端口 %d 与已启用的自定义入站 (%s) 冲突，请更换其他端口", port, it.Name)
+	checkPorts := []int{port, port + 1}
+	inbounds := loadInboundsState().Items
+	wg := loadWGState()
+	stuns := loadExternalAccessState().STUNTunnels
+	ecmps := loadECMPState().Items
+	for _, p := range checkPorts {
+		if name, clash := reserved[p]; clash {
+			return fmt.Errorf("TPROXY 端口 %d 与 %s 端口冲突，请更换其他端口", p, name)
 		}
-	}
-	if wg := loadWGState(); wg.Enabled && wg.Port == port {
-		return fmt.Errorf("TPROXY 端口 %d 与 WireGuard 监听端口冲突，请更换其他端口", port)
-	}
-	for _, st := range loadExternalAccessState().STUNTunnels {
-		if st.Enabled && st.ListenPort == port {
-			return fmt.Errorf("TPROXY 端口 %d 与已启用的 STUN 穿透端口 (%s) 冲突，请更换其他端口", port, st.Name)
+		for _, it := range inbounds {
+			if it.Enabled && it.Port == p {
+				return fmt.Errorf("TPROXY 端口 %d 与已启用的自定义入站 (%s) 冲突，请更换其他端口", p, it.Name)
+			}
 		}
-	}
-	for _, ec := range loadECMPState().Items {
-		if ec.Enabled && ec.LocalPort == port {
-			return fmt.Errorf("TPROXY 端口 %d 与已启用的 ECMP 本地监听端口 (%s) 冲突，请更换其他端口", port, ec.Name)
+		if wg.Enabled && wg.Port == p {
+			return fmt.Errorf("TPROXY 端口 %d 与 WireGuard 监听端口冲突，请更换其他端口", p)
+		}
+		for _, st := range stuns {
+			if st.Enabled && st.ListenPort == p {
+				return fmt.Errorf("TPROXY 端口 %d 与已启用的 STUN 穿透端口 (%s) 冲突，请更换其他端口", p, st.Name)
+			}
+		}
+		for _, ec := range ecmps {
+			if ec.Enabled && ec.LocalPort == p {
+				return fmt.Errorf("TPROXY 端口 %d 与已启用的 ECMP 本地监听端口 (%s) 冲突，请更换其他端口", p, ec.Name)
+			}
 		}
 	}
 	return nil
@@ -361,7 +379,7 @@ func renderTProxyNftRules(cfg DataPlaneConfig, panelPort int) string {
 	}
 	fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } tproxy ip to :%d meta mark set 0x%x accept\n", cfg.TProxyPort, cfg.TProxyMark)
 	if cfg.EnableIPv6 {
-		fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } tproxy ip6 to :%d meta mark set 0x%x accept\n", cfg.TProxyPort, cfg.TProxyMark)
+		fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } tproxy ip6 to :%d meta mark set 0x%x accept\n", tproxyIPv6Port(cfg), cfg.TProxyMark)
 	}
 	sb.WriteString("  }\n")
 	// Input chain: drop direct connections to gateway_ip:tproxy_port that were NOT
@@ -369,7 +387,11 @@ func renderTProxyNftRules(cfg DataPlaneConfig, panelPort int) string {
 	sb.WriteString("\n  chain input {\n")
 	sb.WriteString("    type filter hook input priority filter; policy accept;\n")
 	fmt.Fprintf(&sb, "    meta mark 0x%x accept\n", cfg.TProxyMark)
-	fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } th dport %d drop\n", cfg.TProxyPort)
+	if cfg.EnableIPv6 {
+		fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } th dport { %d, %d } drop\n", cfg.TProxyPort, tproxyIPv6Port(cfg))
+	} else {
+		fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } th dport %d drop\n", cfg.TProxyPort)
+	}
 	sb.WriteString("  }\n")
 	sb.WriteString("}\n")
 	return sb.String()
@@ -466,7 +488,11 @@ func renderIptablesTProxyCmds(cfg DataPlaneConfig, panelPort int, v6 bool) [][]s
 	}
 	mark := fmt.Sprintf("0x%x", cfg.TProxyMark)
 	rmark := fmt.Sprintf("0x%x", cfg.RoutingMark)
-	port := strconv.Itoa(cfg.TProxyPort)
+	portNum := cfg.TProxyPort
+	if v6 {
+		portNum = tproxyIPv6Port(cfg)
+	}
+	port := strconv.Itoa(portNum)
 	var cmds [][]string
 	add := func(args ...string) { cmds = append(cmds, args) }
 	// divert chain: established transparent sockets get mark + accept
@@ -512,19 +538,26 @@ func renderIptablesTProxyCmds(cfg DataPlaneConfig, panelPort int, v6 bool) [][]s
 
 func clearIptablesTProxy(cfg DataPlaneConfig) {
 	cfg = normalizeDataPlaneConfig(cfg)
-	port := strconv.Itoa(cfg.TProxyPort)
+	portV4 := strconv.Itoa(cfg.TProxyPort)
+	portV6 := strconv.Itoa(tproxyIPv6Port(cfg))
 	mark := fmt.Sprintf("0x%x", cfg.TProxyMark)
 	for _, bin := range []string{"iptables", "ip6tables"} {
 		path, err := exec.LookPath(bin)
 		if err != nil {
 			continue
 		}
+		ports := []string{portV4}
+		if bin == "ip6tables" {
+			ports = []string{portV6, portV4}
+		}
 		run := func(args ...string) { _ = exec.Command(path, args...).Run() }
 		for i := 0; i < 4; i++ {
 			for _, proto := range []string{"tcp", "udp"} {
 				run("-t", "mangle", "-D", "PREROUTING", "-p", proto, "-m", "socket", "--transparent", "-j", iptDivertChain)
 				run("-t", "mangle", "-D", "PREROUTING", "-p", proto, "-j", iptTProxyChain)
-				run("-D", "INPUT", "-p", proto, "--dport", port, "-m", "mark", "!", "--mark", mark, "-j", "DROP")
+				for _, p := range ports {
+					run("-D", "INPUT", "-p", proto, "--dport", p, "-m", "mark", "!", "--mark", mark, "-j", "DROP")
+				}
 			}
 		}
 		for _, chain := range []string{iptTProxyChain, iptDivertChain} {
@@ -721,10 +754,12 @@ func reconcileDataPlaneOnStartup() {
 	if cfg.Mode != "tproxy" {
 		return
 	}
+	// Ensure listeners section matches current split IPv4/IPv6 TPROXY layout (no-op if already synced).
+	syncMosDNSSocksListenersToProxy()
 	if err := applyTProxyNetRules(cfg); err != nil {
 		log.Printf("[dataplane] 启动恢复 TPROXY 规则失败: %v", err)
 	} else {
-		log.Printf("[dataplane] 启动已自动恢复 TPROXY nftables 规则与策略路由 (port=%d, mark=0x%x)", cfg.TProxyPort, cfg.RoutingMark)
+		log.Printf("[dataplane] 启动已自动恢复 TPROXY nftables 规则与策略路由 (v4=:%d, v6=:%d, mark=0x%x)", cfg.TProxyPort, tproxyIPv6Port(cfg), cfg.RoutingMark)
 	}
 }
 

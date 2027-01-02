@@ -285,15 +285,18 @@ func buildMihomoListenersYAML(st InboundsState) string {
 	var b strings.Builder
 	b.WriteString("listeners:\n")
 	if needTProxy {
-		tpListen := "::"
-		if !dpCfg.EnableIPv6 {
-			tpListen = "0.0.0.0"
-		}
 		b.WriteString("  - name: \"mam-tproxy-in\"\n")
 		b.WriteString("    type: tproxy\n")
 		b.WriteString(fmt.Sprintf("    port: %d\n", dpCfg.TProxyPort))
-		b.WriteString(fmt.Sprintf("    listen: %q\n", tpListen))
+		b.WriteString("    listen: \"0.0.0.0\"\n")
 		b.WriteString("    udp: true\n")
+		if dpCfg.EnableIPv6 {
+			b.WriteString("  - name: \"mam-tproxy-in6\"\n")
+			b.WriteString("    type: tproxy\n")
+			b.WriteString(fmt.Sprintf("    port: %d\n", tproxyIPv6Port(dpCfg)))
+			b.WriteString("    listen: \"::\"\n")
+			b.WriteString("    udp: true\n")
+		}
 	}
 	for _, db := range dnsBindings {
 		b.WriteString(fmt.Sprintf("  - name: %q\n", db.Tag))
