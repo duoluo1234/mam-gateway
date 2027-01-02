@@ -227,7 +227,7 @@ func allMCPTools() []mcpToolDef {
 		{
 			Name:        "mam_network_doctor",
 			Category:    "诊断查询",
-			Description: "执行一键全链路网络医生体检（8 项核心引擎/DNS/路由/分流/节点/证书检查），返回综合健康分与修复建议",
+			Description: "执行一键全链路网络医生体检（11 项核心引擎/DNS 分流与泄漏/路由/节点/证书/安全基线检查），返回综合健康分与修复建议",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{

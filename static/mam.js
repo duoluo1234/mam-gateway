@@ -7493,15 +7493,15 @@
         '</div>' +
         '<div class="wis-card" style="border-color:rgba(52,211,153,.3)">' +
           '<div class="wis-card-hd" style="margin-bottom:4px;flex-wrap:wrap;gap:8px">' +
-            '<div><div class="wis-card-t">🩺 网络医生 · 10 项全链路体检与自愈</div><div class="wis-muted" style="font-size:11.5px">并发检查核心进程、出口 NAT、MosDNS 国内外分流、Fake-IP/IPv6、内核调优、默认出口节点、主路由、TLS 证书、磁盘内存与安全备份基线</div></div>' +
+            '<div><div class="wis-card-t">🩺 网络医生 · 11 项全链路体检与自愈</div><div class="wis-muted" style="font-size:11.5px">并发检查核心进程、出口 NAT、MosDNS 国内外分流、DNS 泄漏检测、Fake-IP/IPv6、内核调优、默认出口节点、主路由、TLS 证书、磁盘内存与安全备份基线</div></div>' +
             '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
               '<span class="wis-pill wis-mono" id="rd-doc-badge" style="font-size:11.5px">待体检</span>' +
               '<button type="button" class="wis-btn sm" id="rd-doc-copy" style="display:none">📋 复制报告</button>' +
               '<button type="button" class="wis-btn sm" id="rd-doc-fix-all" style="display:none;border-color:rgba(251,191,36,.5);color:#fbbf24">🛠️ 一键安全修复</button>' +
-              '<button type="button" class="wis-btn sm pri" id="rd-doc-run">🩺 运行 10 项体检</button>' +
+              '<button type="button" class="wis-btn sm pri" id="rd-doc-run">🩺 运行 11 项体检</button>' +
             '</div>' +
           '</div>' +
-          '<div id="rd-doc-out"><div class="wis-muted" style="font-size:12px">正在自动执行全屋网关 10 项深度诊断…</div></div>' +
+          '<div id="rd-doc-out"><div class="wis-muted" style="font-size:12px">正在自动执行全屋网关 11 项深度诊断…</div></div>' +
         '</div>' +
         '<div class="wis-card" style="border-color:rgba(56,189,248,.3)">' +
           '<div class="wis-card-hd" style="margin-bottom:4px;flex-wrap:wrap;gap:8px">' +
@@ -8270,7 +8270,7 @@
       if (!docBtn || !docOut) return;
       docBtn.disabled = true;
       docBtn.textContent = '⏳ 体检中…';
-      docOut.innerHTML = '<div class="wis-muted" style="font-size:12px">正在并发执行 10 项全链路深度检查…</div>';
+      docOut.innerHTML = '<div class="wis-muted" style="font-size:12px">正在并发执行 11 项全链路深度检查…</div>';
       try {
         var r = await api('/doctor/run');
         renderDoctorReport(r);
@@ -8278,7 +8278,7 @@
         docOut.innerHTML = '<div style="font-size:12px;color:#fca5a5">❌ 体检失败：' + esc(e.message) + '</div>';
       } finally {
         docBtn.disabled = false;
-        docBtn.textContent = '🩺 运行 10 项体检';
+        docBtn.textContent = '🩺 运行 11 项体检';
       }
     }
     async function runDoctorFix(action) {
