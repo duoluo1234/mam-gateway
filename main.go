@@ -618,8 +618,8 @@ func handleProxyDelay(w http.ResponseWriter, r *http.Request) {
 				if g, ok := proxies[body.Group]; ok {
 					snap := policyMgr.snapshot()
 					for _, child := range g.All {
-						if gp, exists := snap.Groups[child]; exists && gp.Mode == "smart" {
-							_, _ = policyMgr.evaluateGroupStrict(child, false, false, true)
+						if gp, exists := snap.Groups[child]; exists && isAutoMode(gp.Mode) {
+							_, _ = policyMgr.evaluateGroupStrict(child, false, false, gp.Mode == "smart")
 						}
 					}
 				}

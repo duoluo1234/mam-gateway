@@ -3552,13 +3552,13 @@
           (defGrp ? '<div class="wis-row"><b>🚀 默认代理</b><select class="wis-sel" data-qsel="🚀 默认代理">' + renderCoreSelOpts(defGrp) + '</select></div>' : '') +
           (finGrp ? '<div class="wis-row"><b>🐟 漏网之鱼</b><select class="wis-sel" data-qsel="🐟 漏网之鱼">' + renderCoreSelOpts(finGrp) + '</select></div>' : '') +
         '</div>' +
-        '<span class="wis-muted">展开分组可调 P1 首选 / P2 常规 / P3 兜底与单节点启停</span>' +
+        '<span class="wis-muted">支持手选 / 故障转移 (60s 巡检) / 竞速，展开分组可调 P1 首选 / P2 常规 / P3 兜底与单节点启停</span>' +
       '</div></div>';
 
       var cardsHtml = '<div style="display:flex;flex-direction:column;gap:12px">' + groups.map(function (gName) {
         var g = proxies[gName], all = g.all || [], now = g.now || '', dly = getEffectiveDelay(proxies, gName, 0);
         var gp = policy[gName] || { mode: 'manual', disabled: {}, priority: {} };
-        var isSmart = gp.mode === 'smart', dis = gp.disabled || {};
+        var gMode = (gp.mode === 'smart' || gp.mode === 'fallback') ? gp.mode : 'manual', dis = gp.disabled || {};
         var enCnt = all.filter(function (n) { return !dis[n]; }).length;
         var isOpen = !!inlineDrawer[gName];
         var br = rulesByTarget[gName] || [];
@@ -3574,8 +3574,9 @@
             '</div>' +
             '<div class="wis-row" onclick="event.stopPropagation()">' +
               '<div class="wis-tabs" style="padding:2px">' +
-                '<button type="button" class="wis-tab ' + (!isSmart ? 'on' : '') + '" style="padding:4px 10px;font-size:12px" data-mg="' + esc(gName) + '" data-mv="manual">手选</button>' +
-                '<button type="button" class="wis-tab ' + (isSmart ? 'on' : '') + '" style="padding:4px 10px;font-size:12px" data-mg="' + esc(gName) + '" data-mv="smart">竞速</button>' +
+                '<button type="button" class="wis-tab ' + (gMode === 'manual' ? 'on' : '') + '" style="padding:4px 10px;font-size:12px" data-mg="' + esc(gName) + '" data-mv="manual" title="手动锁定节点，不自动切换">手选</button>' +
+                '<button type="button" class="wis-tab ' + (gMode === 'fallback' ? 'on' : '') + '" style="padding:4px 10px;font-size:12px" data-mg="' + esc(gName) + '" data-mv="fallback" title="按 P1→P2→P3 顺位稳定坚守当前在线节点，挂了 60s 自动切备选，高优恢复自动回切">故障转移</button>' +
+                '<button type="button" class="wis-tab ' + (gMode === 'smart' ? 'on' : '') + '" style="padding:4px 10px;font-size:12px" data-mg="' + esc(gName) + '" data-mv="smart" title="按 P1→P2→P3 及最低延迟每 3 分钟自动竞速优选">竞速</button>' +
               '</div>' +
               '<button type="button" class="wis-btn sm" data-test-g="' + esc(gName) + '">测速</button>' +
               '<button type="button" class="wis-btn sm" style="color:var(--bad)" data-del-g="' + esc(gName) + '">删除</button>' +
@@ -3616,7 +3617,9 @@
       });
       root.querySelectorAll('[data-mg]').forEach(function (mb) {
         mb.onclick = async function () {
-          try { await api('/policy/group', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group: mb.dataset.mg, mode: mb.dataset.mv }) }); toast(mb.dataset.mg + (mb.dataset.mv === 'smart' ? ' 已开启竞速' : ' 已设为手选')); loadGroups(); } catch (e) { toast(e.message, true); }
+          var mv = mb.dataset.mv;
+          var label = mv === 'smart' ? '已开启智能竞速' : (mv === 'fallback' ? '已开启故障转移（60s 自动巡检）' : '已设为手动锁定');
+          try { await api('/policy/group', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group: mb.dataset.mg, mode: mv }) }); toast(mb.dataset.mg + ' ' + label); loadGroups(); } catch (e) { toast(e.message, true); }
         };
       });
       root.querySelectorAll('[data-pg]').forEach(function (pb) {

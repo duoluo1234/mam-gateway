@@ -16,10 +16,14 @@ import (
 var policyFilePath = flag.String("policy", "/etc/mihomo/node-policy.json", "node policy file path")
 
 type GroupPolicy struct {
-	Mode        string          `json:"mode"`         // "manual" | "smart"
-	ToleranceMS int             `json:"tolerance_ms"` // default 50
+	Mode        string          `json:"mode"`         // "manual" | "fallback" | "smart"
+	ToleranceMS int             `json:"tolerance_ms"` // default 15
 	Disabled    map[string]bool `json:"disabled"`     // node -> disabled
 	Priority    map[string]int  `json:"priority"`     // node -> 1(P1首选) / 2(P2常规) / 3(P3兜底)
+}
+
+func isAutoMode(mode string) bool {
+	return mode == "smart" || mode == "fallback"
 }
 
 type PolicyConfig struct {
@@ -88,7 +92,7 @@ func newPolicyManager(path string) *PolicyManager {
 }
 
 func normalizeGroupPolicy(gp *GroupPolicy) {
-	if gp.Mode != "smart" && gp.Mode != "manual" {
+	if gp.Mode != "smart" && gp.Mode != "fallback" && gp.Mode != "manual" {
 		gp.Mode = "manual"
 	}
 	if gp.ToleranceMS <= 0 || gp.ToleranceMS == 50 {
@@ -218,6 +222,57 @@ func pickBestNode(nodes []string, current string, delays map[string]int, gp *Gro
 	return "", "无可用启用节点"
 }
 
+// pickFallbackNode selects an enabled node strictly by priority tier (P1 > P2 > P3)
+// without latency-driven flapping: within the highest live tier, it sticks to `current`
+// as long as `current` is alive (delay > 0), and fails over to the first alive peer only
+// when `current` becomes unreachable/disabled or a higher priority tier recovers.
+func pickFallbackNode(nodes []string, current string, delays map[string]int, gp *GroupPolicy) (string, string) {
+	// Pass 1: highest priority tier with at least one alive node (delay > 0)
+	for tier := 1; tier <= 3; tier++ {
+		firstAlive := ""
+		firstDelay := 0
+		for _, n := range nodes {
+			if isNodeDisabled(gp, n) || nodePriority(gp, n) != tier {
+				continue
+			}
+			d := delays[n]
+			if d <= 0 {
+				continue
+			}
+			if n == current {
+				return current, fmt.Sprintf("P%d 故障转移保持 (%dms)", tier, d)
+			}
+			if firstAlive == "" {
+				firstAlive = n
+				firstDelay = d
+			}
+		}
+		if firstAlive != "" {
+			return firstAlive, fmt.Sprintf("P%d 故障转移接管 (%dms)", tier, firstDelay)
+		}
+	}
+
+	// Pass 2: no live delay info available yet -> stick to current if in highest enabled tier, else first enabled
+	for tier := 1; tier <= 3; tier++ {
+		first := ""
+		for _, n := range nodes {
+			if isNodeDisabled(gp, n) || nodePriority(gp, n) != tier {
+				continue
+			}
+			if n == current {
+				return current, fmt.Sprintf("P%d 保持当前 (待测速)", tier)
+			}
+			if first == "" {
+				first = n
+			}
+		}
+		if first != "" {
+			return first, fmt.Sprintf("P%d 顺位兜底 (待测速)", tier)
+		}
+	}
+	return "", "无可用启用节点"
+}
+
 type mihomoProxyInfo struct {
 	Name    string   `json:"name"`
 	Type    string   `json:"type"`
@@ -307,7 +362,7 @@ func (pm *PolicyManager) evaluateGroupStrict(group string, runDelayTest bool, fo
 	normalizeGroupPolicy(gpCopy)
 	pm.mu.RUnlock()
 
-	if gpCopy.Mode != "smart" && !forceSwitch {
+	if !isAutoMode(gpCopy.Mode) && !forceSwitch {
 		return &EvalResult{Group: group, Selected: g.Now, Previous: g.Now, Reason: "手动锁定模式"}, nil
 	}
 	if strictMin {
@@ -330,7 +385,21 @@ func (pm *PolicyManager) evaluateGroupStrict(group string, runDelayTest bool, fo
 	}
 
 	delays := delayMapFromProxies(proxies, fresh)
-	best, reason := pickBestNode(g.All, g.Now, delays, gpCopy)
+	// When a live delay test succeeded for at least one node in the group,
+	// any member missing from `fresh` timed out in this probe and must not reuse stale history.
+	if runDelayTest && len(fresh) > 0 {
+		for _, n := range g.All {
+			if _, ok := fresh[n]; !ok {
+				delays[n] = 0
+			}
+		}
+	}
+	var best, reason string
+	if gpCopy.Mode == "fallback" {
+		best, reason = pickFallbackNode(g.All, g.Now, delays, gpCopy)
+	} else {
+		best, reason = pickBestNode(g.All, g.Now, delays, gpCopy)
+	}
 	res := &EvalResult{
 		Group:    group,
 		Selected: best,
@@ -350,25 +419,38 @@ func (pm *PolicyManager) evaluateGroupStrict(group string, runDelayTest bool, fo
 func (pm *PolicyManager) startAutoLoop() {
 	go func() {
 		time.Sleep(8 * time.Second)
-		pm.evalAllSmart(true)
-		tk := time.NewTicker(3 * time.Minute)
+		pm.evalAutoGroups(true, true, true)
+		tk := time.NewTicker(1 * time.Minute)
 		defer tk.Stop()
+		tickCount := 0
 		for range tk.C {
-			pm.evalAllSmart(true)
+			tickCount++
+			// Fallback groups probe every 60s for rapid failover; smart groups probe every 3m to avoid flapping.
+			pm.evalAutoGroups(true, true, tickCount%3 == 0)
 		}
 	}()
 }
 
 func (pm *PolicyManager) evalAllSmart(runDelayTest bool) []EvalResult {
+	return pm.evalAutoGroups(runDelayTest, true, true)
+}
+
+func (pm *PolicyManager) evalAutoGroups(runDelayTest, includeFallback, includeSmart bool) []EvalResult {
 	snap := pm.snapshot()
 	var out []EvalResult
 	for group, gp := range snap.Groups {
-		if gp.Mode != "smart" {
+		if gp.Mode == "fallback" && !includeFallback {
+			continue
+		}
+		if gp.Mode == "smart" && !includeSmart {
+			continue
+		}
+		if !isAutoMode(gp.Mode) {
 			continue
 		}
 		if r, err := pm.evaluateGroup(group, runDelayTest, false); err == nil && r != nil {
 			if r.Changed {
-				log.Printf("[policy] %s: %s -> %s (%s)", r.Group, r.Previous, r.Selected, r.Reason)
+				log.Printf("[policy] %s (%s): %s -> %s (%s)", r.Group, gp.Mode, r.Previous, r.Selected, r.Reason)
 			}
 			out = append(out, *r)
 		}
@@ -396,7 +478,7 @@ func handlePolicyGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	policyMgr.mu.Lock()
 	gp := policyMgr.getOrCreateLocked(body.Group)
-	if body.Mode == "smart" || body.Mode == "manual" {
+	if body.Mode == "smart" || body.Mode == "fallback" || body.Mode == "manual" {
 		gp.Mode = body.Mode
 	}
 	if body.ToleranceMS > 0 {
@@ -410,8 +492,8 @@ func handlePolicyGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var eval *EvalResult
-	if mode == "smart" {
-		eval, _ = policyMgr.evaluateGroupStrict(body.Group, false, false, true)
+	if isAutoMode(mode) {
+		eval, _ = policyMgr.evaluateGroupStrict(body.Group, false, false, mode == "smart")
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "policy": policyMgr.snapshot(), "eval": eval})
 }
@@ -460,8 +542,8 @@ func handlePolicyNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var eval *EvalResult
-	if mode == "smart" {
-		eval, _ = policyMgr.evaluateGroupStrict(body.Group, false, false, true)
+	if isAutoMode(mode) {
+		eval, _ = policyMgr.evaluateGroupStrict(body.Group, false, false, mode == "smart")
 	} else if body.Disabled != nil && *body.Disabled {
 		// In manual mode, if the currently active node was disabled, fail over to best remaining enabled node.
 		if proxies, err := fetchMihomoProxies(); err == nil {
@@ -495,10 +577,10 @@ func handlePolicyEval(w http.ResponseWriter, r *http.Request) {
 	snap := policyMgr.snapshot()
 	var results []EvalResult
 	for group, gp := range snap.Groups {
-		if gp.Mode != "smart" {
+		if !isAutoMode(gp.Mode) {
 			continue
 		}
-		if res, err := policyMgr.evaluateGroupStrict(group, body.Test, false, true); err == nil && res != nil {
+		if res, err := policyMgr.evaluateGroupStrict(group, body.Test, false, gp.Mode == "smart"); err == nil && res != nil {
 			results = append(results, *res)
 		}
 	}
