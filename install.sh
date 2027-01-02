@@ -10,6 +10,9 @@
 #    OpenWrt 原生（procd，无需预装 bash/curl，脚本自动补齐；以 root 运行，无 sudo）:
 #      wget -qO- https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sh
 #      wget -qO- https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sh -s -- --docker
+#    卸载（自动清理网络规则并还原 OpenWrt 安装前配置与 dnsmasq :53；加 --purge 彻底清空配置与核心）:
+#      curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo bash -s -- --uninstall
+#      curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo bash -s -- --uninstall --purge
 #  可选环境变量:
 #    MAM_PORT=80           面板监听端口（默认 80，被占自动让 8080…）
 #    MAM_VERSION=latest    指定版本号（如 v1.5.6，默认 latest）
@@ -61,10 +64,13 @@ SKIP_SINGBOX="${SKIP_SINGBOX:-0}"
 NONINTERACTIVE="${MAM_NONINTERACTIVE:-0}"
 MODE="native"
 UNINSTALL=0
+PURGE=0
+OPENWRT_PREINSTALL_BACKUP="/etc/mam-openwrt-preinstall.tar.gz"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --uninstall) UNINSTALL=1 ;;
+    --purge) UNINSTALL=1; PURGE=1 ;;
     --docker) MODE="docker" ;;
     -y|--yes) NONINTERACTIVE=1 ;;
     --port=*) MAM_PORT="${1#*=}"; MAM_PORT_EXPLICIT=1 ;;
@@ -407,8 +413,105 @@ platform_label() {
   esac
 }
 
+backup_openwrt_preinstall() {
+  # 仅在 OpenWrt 首次安装前备份原始网络配置（dhcp/firewall/network/resolv.conf），
+  # 已有基线时不覆盖，保证卸载时能精准还原且不冲掉用户后续改的 Wi-Fi/系统密码。
+  [[ -f /etc/openwrt_release ]] || return 0
+  if [[ -f "$OPENWRT_PREINSTALL_BACKUP" ]]; then
+    echo "   ℹ️ 已存在安装前 OpenWrt 配置备份: ${OPENWRT_PREINSTALL_BACKUP}（保留原始基线不覆盖）"
+    return 0
+  fi
+  local targets=()
+  for f in etc/config/dhcp etc/config/firewall etc/config/network etc/resolv.conf; do
+    [[ -e "/$f" ]] && targets+=("$f")
+  done
+  if [[ ${#targets[@]} -gt 0 ]]; then
+    if tar -czf "${OPENWRT_PREINSTALL_BACKUP}.tmp" -C / "${targets[@]}" 2>/dev/null; then
+      chmod 0600 "${OPENWRT_PREINSTALL_BACKUP}.tmp"
+      mv -f "${OPENWRT_PREINSTALL_BACKUP}.tmp" "$OPENWRT_PREINSTALL_BACKUP"
+      echo "   ✅ 已备份安装前 OpenWrt 配置 -> ${OPENWRT_PREINSTALL_BACKUP}（卸载时自动还原）"
+    else
+      rm -f "${OPENWRT_PREINSTALL_BACKUP}.tmp"
+    fi
+  fi
+}
+
+restore_openwrt_preinstall() {
+  [[ -f /etc/openwrt_release ]] || return 0
+  if [[ -f "$OPENWRT_PREINSTALL_BACKUP" ]]; then
+    if tar -xzf "$OPENWRT_PREINSTALL_BACKUP" -C / 2>/dev/null; then
+      /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+      /etc/init.d/firewall reload >/dev/null 2>&1 || true
+      echo "   ✅ 已从 ${OPENWRT_PREINSTALL_BACKUP} 还原安装前 OpenWrt 配置（dnsmasq / firewall / network）"
+      [[ "$PURGE" -eq 1 ]] && rm -f "$OPENWRT_PREINSTALL_BACKUP"
+      return 0
+    fi
+  fi
+  # 兜底：无备份文件时，若 dnsmasq 曾被迁至 5353 则自动恢复回默认 :53 防全屋断 DNS
+  if command -v uci >/dev/null 2>&1; then
+    local dm_port
+    dm_port="$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null || true)"
+    if [[ "$dm_port" == "5353" ]]; then
+      uci -q delete dhcp.@dnsmasq[0].port || true
+      uci commit dhcp >/dev/null 2>&1 || true
+      /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+      echo "   ✅ 已自动将 dnsmasq 还原回默认 :53 端口"
+    fi
+  fi
+}
+
+cleanup_mam_network_state() {
+  if command -v ip >/dev/null 2>&1; then
+    local _i=0
+    while [[ "$_i" -lt 16 ]]; do
+      ip rule del priority 8999 lookup 2022 >/dev/null 2>&1 || break
+      _i=$((_i + 1))
+    done
+    ip -4 rule del fwmark 0x1 lookup 100 >/dev/null 2>&1 || true
+    ip -6 rule del fwmark 0x1 lookup 100 >/dev/null 2>&1 || true
+    ip -4 route flush table 100 >/dev/null 2>&1 || true
+    ip -6 route flush table 100 >/dev/null 2>&1 || true
+  fi
+  if command -v nft >/dev/null 2>&1; then
+    nft delete table inet mam_tproxy >/dev/null 2>&1 || true
+    for ch in input forward; do
+      nft -a list chain inet fw4 "$ch" 2>/dev/null | awk '/mam-utun-/{print $NF}' | while read -r h; do
+        [[ -n "$h" ]] && nft delete rule inet fw4 "$ch" handle "$h" >/dev/null 2>&1 || true
+      done
+    done
+  fi
+  for ipt in iptables ip6tables; do
+    command -v "$ipt" >/dev/null 2>&1 || continue
+    for proto in tcp udp; do
+      "$ipt" -t mangle -D PREROUTING -p "$proto" -m socket --transparent -j MAM_DIVERT >/dev/null 2>&1 || true
+      "$ipt" -t mangle -D PREROUTING -p "$proto" -j MAM_TPROXY >/dev/null 2>&1 || true
+      "$ipt" -D INPUT -p "$proto" --dport 7893 -m mark ! --mark 0x1 -j DROP >/dev/null 2>&1 || true
+    done
+    "$ipt" -t mangle -F MAM_TPROXY >/dev/null 2>&1 || true
+    "$ipt" -t mangle -X MAM_TPROXY >/dev/null 2>&1 || true
+    "$ipt" -t mangle -F MAM_DIVERT >/dev/null 2>&1 || true
+    "$ipt" -t mangle -X MAM_DIVERT >/dev/null 2>&1 || true
+  done
+  if [[ -f /etc/mam/bridge-nf-call.prev ]]; then
+    for k in bridge-nf-call-iptables bridge-nf-call-ip6tables; do
+      local v
+      v="$(grep -oE "\"/proc/sys/net/bridge/${k}\":\"[01]\"" /etc/mam/bridge-nf-call.prev 2>/dev/null | grep -oE '[01]"$' | tr -d '"' || true)"
+      [[ -n "$v" && -w "/proc/sys/net/bridge/${k}" ]] && printf '%s\n' "$v" > "/proc/sys/net/bridge/${k}" 2>/dev/null || true
+    done
+    rm -f /etc/mam/bridge-nf-call.prev
+  fi
+}
+
 if [[ "$UNINSTALL" -eq 1 ]]; then
-  echo "正在停止并移除 m@m Gateway 系统服务（保留 /etc/mam /etc/mosdns /etc/mihomo 配置以便重装）..."
+  if [[ "$PURGE" -eq 1 ]]; then
+    echo "正在彻底卸载 m@m Gateway（含服务、二进制、网络规则、配置与日志）..."
+  else
+    echo "正在停止并卸载 m@m Gateway 服务与网络规则（保留 /etc/mam /etc/mosdns /etc/mihomo 配置以便重装；加 --purge 可彻底清空）..."
+  fi
+  if command -v docker >/dev/null 2>&1 && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx 'mam-gateway'; then
+    echo "   -> 停止并移除 Docker 容器 mam-gateway..."
+    docker rm -f mam-gateway >/dev/null 2>&1 || true
+  fi
   if [[ "$INIT_SYSTEM" == "procd" ]]; then
     for svc in mam-cloudflared mam-panel mam-ecmp mihomo sing-box mosdns mam-netopt mam-forward-policy; do
       if [[ -x "/etc/init.d/${svc}" ]]; then
@@ -418,22 +521,32 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
       fi
       rm -f "/etc/systemd/system/${svc}.service"
     done
-    # 只删我们装的兼容层（带标记），不碰系统自带命令
+    killall mam-adaptive-guard >/dev/null 2>&1 || true
     grep -q 'mam-systemctl-shim' /usr/bin/systemctl 2>/dev/null && rm -f /usr/bin/systemctl
     grep -q 'mam-journalctl-shim' /usr/bin/journalctl 2>/dev/null && rm -f /usr/bin/journalctl
     rm -f /usr/local/bin/mam-adaptive-guard
-    echo "   ℹ️ 若此前 dnsmasq 已迁至 5353，如需还原: uci delete dhcp.@dnsmasq[0].port && uci commit dhcp && /etc/init.d/dnsmasq restart"
   else
-    for svc in mam-cloudflared mam-panel mam-ecmp mihomo sing-box mosdns; do
+    for svc in mam-cloudflared mam-panel mam-ecmp mihomo sing-box mosdns mam-netopt mam-forward-policy; do
       systemctl disable --now "${svc}.service" 2>/dev/null || true
       rm -f "/etc/systemd/system/${svc}.service"
     done
     systemctl daemon-reload 2>/dev/null || true
   fi
+  cleanup_mam_network_state
+  restore_openwrt_preinstall
   rm -f /usr/local/bin/mam-panel /etc/sysctl.d/99-mam-gateway.conf
-  echo "✅ 已卸载服务。如需彻底清空配置请手动执行: rm -rf /etc/mam /etc/mosdns /etc/mihomo /etc/sing-box"
+  if [[ "$PURGE" -eq 1 ]]; then
+    rm -f /usr/local/bin/mosdns /usr/local/bin/mihomo /usr/local/bin/sing-box /usr/local/bin/sing-box-official /usr/local/bin/sing-box-ref1nd /usr/local/bin/mam-panel.bak*
+    rm -rf /etc/mam /etc/mosdns /etc/mihomo /etc/sing-box /var/log/mam /var/lib/mam /var/lib/ldm "${MAM_DOCKER_DIR:-/opt/mam-gateway-docker}"
+    echo "✅ 已彻底卸载 m@m Gateway（服务、核心、网络规则、配置与日志均已清除）。"
+  else
+    echo "✅ 已卸载服务与网络规则（已保留配置）。如需彻底清空请加参数: --uninstall --purge"
+  fi
   exit 0
 fi
+
+# OpenWrt 安装前自动快照原始配置（dhcp/firewall/network/resolv.conf）
+backup_openwrt_preinstall
 
 ARCH="$(detect_arch)"
 PLATFORM="$(detect_platform)"
