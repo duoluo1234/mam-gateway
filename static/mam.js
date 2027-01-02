@@ -3624,10 +3624,18 @@
                 '<button type="button" class="wis-tab ' + (gMode === 'smart' ? 'on' : '') + '" style="padding:4px 10px;font-size:12px" data-mg="' + esc(gName) + '" data-mv="smart" title="按 P1→P2→P3 及最低延迟每 3 分钟自动竞速优选">竞速</button>' +
               '</div>' +
               '<button type="button" class="wis-btn sm" data-test-g="' + esc(gName) + '">测速</button>' +
-              (isCoreGrp ? '' : '<button type="button" class="wis-btn sm" style="color:var(--bad)" data-del-g="' + esc(gName) + '">删除</button>') +
+              (isCoreGrp
+                ? '<button type="button" class="wis-btn sm" style="visibility:hidden;pointer-events:none" tabindex="-1" aria-hidden="true">删除</button>'
+                : '<button type="button" class="wis-btn sm" style="color:var(--bad)" data-del-g="' + esc(gName) + '">删除</button>') +
             '</div>' +
           '</div>' +
-          (br.length ? '<div class="wis-row" style="margin-top:8px;flex-wrap:wrap;gap:6px"><span class="wis-muted" style="font-size:11.5px">承接规则 (' + br.length + ')：</span>' + br.map(function (rn) { return '<span class="wis-pill acc" style="cursor:pointer" data-go-rules="1">' + esc(rn) + '</span>'; }).join('') + '</div>' : '') +
+          '<div class="wis-row" style="margin-top:8px;min-height:24px;flex-wrap:wrap;gap:6px">' +
+            (br.length
+              ? '<span class="wis-muted" style="font-size:11.5px">承接规则 (' + br.length + ')：</span>' + br.map(function (rn) { return '<span class="wis-pill acc" style="cursor:pointer" data-go-rules="1">' + esc(rn) + '</span>'; }).join('')
+              : (gName === '🐟 漏网之鱼'
+                ? '<span class="wis-muted" style="font-size:11.5px">承接规则：</span><span class="wis-pill acc" style="cursor:pointer" data-go-rules="1">🌐 全局兜底 (MATCH)</span>'
+                : '<span class="wis-muted" style="font-size:11.5px">承接规则：暂未绑定分流规则</span>')) +
+          '</div>' +
           (isOpen ? renderLeafList(gName, proxies, policy) : '') +
         '</div>';
       }).join('') + '</div>';
