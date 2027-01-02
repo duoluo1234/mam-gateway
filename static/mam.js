@@ -2340,7 +2340,7 @@
           var showGrps = ['🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点']
             .filter(function (g) { return proxies[g]; });
           Object.keys(proxies).forEach(function (k) {
-            if (isGroupType(proxies[k] && proxies[k].type) && k !== 'GLOBAL' && k !== '🐟 漏网之鱼' && showGrps.indexOf(k) === -1) {
+            if (isGroupType(proxies[k] && proxies[k].type) && !isHiddenInternalGroup(k, proxies[k]) && k !== 'GLOBAL' && k !== '🐟 漏网之鱼' && showGrps.indexOf(k) === -1) {
               showGrps.push(k);
             }
           });
@@ -3430,6 +3430,7 @@
    * 10. Outbound -> Groups & Nodes/Subscriptions (Preserving LDM P1/P2/P3)
    * ========================================================================== */
   function isGroupType(t) { return t === 'Selector' || t === 'URLTest' || t === 'Fallback' || t === 'LoadBalance'; }
+  function isHiddenInternalGroup(name, p) { return !!(p && p.hidden) || (typeof name === 'string' && name.indexOf('🎯 ') === 0); }
   function getDelay(proxies, name) { var h = (proxies[name] && proxies[name].history) || []; return h.length ? h[h.length - 1].delay : 0; }
   function getEffectiveDelay(proxies, name, depth) {
     if ((depth || 0) > 4) return 0;
@@ -3540,7 +3541,7 @@
       var regionOrder = ['🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点'];
       var defaultGroups = regionOrder.filter(function (k) { return proxies[k]; });
       Object.keys(proxies).forEach(function (k) {
-        if (isGroupType(proxies[k].type) && k !== 'GLOBAL' && k !== '🚀 默认代理' && k !== '🐟 漏网之鱼' && defaultGroups.indexOf(k) === -1) {
+        if (isGroupType(proxies[k].type) && !isHiddenInternalGroup(k, proxies[k]) && k !== 'GLOBAL' && k !== '🚀 默认代理' && k !== '🐟 漏网之鱼' && defaultGroups.indexOf(k) === -1) {
           defaultGroups.push(k);
         }
       });
@@ -4453,7 +4454,7 @@
       var d = res[1] || {}, liveProxies = (res[2] && res[2].proxies) || {};
       var dynGroups = [];
       ['🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点'].forEach(function (k) { if (liveProxies[k]) dynGroups.push(k); });
-      Object.keys(liveProxies).forEach(function (k) { if (isGroupType(liveProxies[k].type) && k !== 'GLOBAL' && k !== '🐟 漏网之鱼' && dynGroups.indexOf(k) === -1) dynGroups.push(k); });
+      Object.keys(liveProxies).forEach(function (k) { if (isGroupType(liveProxies[k].type) && !isHiddenInternalGroup(k, liveProxies[k]) && k !== 'GLOBAL' && k !== '🐟 漏网之鱼' && dynGroups.indexOf(k) === -1) dynGroups.push(k); });
       var builtInSet = { DIRECT: true, REJECT: true, 'REJECT-DROP': true, COMPATIBLE: true, PASS: true, GLOBAL: true };
       var dynNodes = Object.keys(liveProxies).filter(function (k) {
         var p = liveProxies[k];
@@ -7987,7 +7988,7 @@
 
         var dynGroups = [];
         ['🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点'].forEach(function (k) { if (liveProxies[k]) dynGroups.push(k); });
-        Object.keys(liveProxies).forEach(function (k) { if (isGroupType(liveProxies[k].type) && k !== 'GLOBAL' && k !== '🐟 漏网之鱼' && dynGroups.indexOf(k) === -1) dynGroups.push(k); });
+        Object.keys(liveProxies).forEach(function (k) { if (isGroupType(liveProxies[k].type) && !isHiddenInternalGroup(k, liveProxies[k]) && k !== 'GLOBAL' && k !== '🐟 漏网之鱼' && dynGroups.indexOf(k) === -1) dynGroups.push(k); });
         var builtInSet = { DIRECT: true, REJECT: true, 'REJECT-DROP': true, COMPATIBLE: true, PASS: true, GLOBAL: true };
         var dynNodes = Object.keys(liveProxies).filter(function (k) { var p = liveProxies[k]; return p && !isGroupType(p.type) && !builtInSet[k]; }).sort();
 
@@ -8126,7 +8127,7 @@
         var groups = [];
         ['🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点'].forEach(function (k) { if (liveProxies[k]) groups.push(k); });
         Object.keys(liveProxies).forEach(function (k) {
-          if (isGroupType(liveProxies[k].type) && k !== 'GLOBAL' && k !== '🐟 漏网之鱼' && groups.indexOf(k) === -1) groups.push(k);
+          if (isGroupType(liveProxies[k].type) && !isHiddenInternalGroup(k, liveProxies[k]) && k !== 'GLOBAL' && k !== '🐟 漏网之鱼' && groups.indexOf(k) === -1) groups.push(k);
         });
         var html = '';
         if (leafNodes.length) {
@@ -10050,7 +10051,7 @@
 
       var targets = ['', 'DIRECT', 'REJECT', '🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点'];
       Object.keys(liveProxies).forEach(function (k) {
-        if (isGroupType(liveProxies[k].type) && k !== 'GLOBAL' && targets.indexOf(k) === -1) targets.push(k);
+        if (isGroupType(liveProxies[k].type) && !isHiddenInternalGroup(k, liveProxies[k]) && k !== 'GLOBAL' && targets.indexOf(k) === -1) targets.push(k);
       });
       var tgtLabel = function (t) {
         if (!t) return '跟随网关全局分流规则';
