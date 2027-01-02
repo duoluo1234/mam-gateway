@@ -136,7 +136,7 @@ func TestRenderIptablesTProxyCmds(t *testing.T) {
 	for _, c := range renderIptablesTProxyCmds(cfg, 8080, false) {
 		joined += strings.Join(c, " ") + "\n"
 	}
-	for _, want := range []string{"MAM_TPROXY", "MAM_DIVERT", "-m socket --transparent", "-j TPROXY --on-port 7893", "192.168.0.0/16", "--dport 53", "--dport 8080", "INPUT"} {
+	for _, want := range []string{"MAM_TPROXY", "MAM_DIVERT", "-m addrtype --dst-type LOCAL -j RETURN", "-m socket --transparent", "-j TPROXY --on-port 7893", "192.168.0.0/16", "--dport 53", "--dport 8080", "-I INPUT 1 -p tcp --dport 7893", "-I INPUT 1 -p udp --dport 7893"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("iptables cmds missing %q:\n%s", want, joined)
 		}

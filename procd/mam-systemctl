@@ -32,6 +32,20 @@ for arg in "$@"; do
 done
 [ -z "$verb" ] && verb="status"
 
+valid_svc() {
+	case "$1" in
+	""|*/*|*..*|*[!A-Za-z0-9_.@-]*) return 1 ;;
+	esac
+	return 0
+}
+
+valid_iface() {
+	case "$1" in
+	""|*/*|*..*|*[!A-Za-z0-9_.-]*) return 1 ;;
+	esac
+	return 0
+}
+
 svc_name() { echo "${1%.service}"; }
 init_path() { echo "/etc/init.d/$(svc_name "$1")"; }
 pidfile() { echo "/var/run/mam-$(svc_name "$1").pid"; }
@@ -76,6 +90,9 @@ gen_from_unit() {
 	# Strip systemd command prefixes (-, +, @, !)
 	exec_line="$(echo "$exec_line" | sed 's/^[-+@!]*//')"
 	env_file="$(sed -n 's/^EnvironmentFile=//p' "$unit" | head -n 1 | sed 's/^-//')"
+	case "$env_file" in
+	""|*[!A-Za-z0-9_./-]*) env_file="" ;;
+	esac
 	unit_type="$(sed -n 's/^Type=//p' "$unit" | head -n 1)"
 	env_exports=""
 	while IFS= read -r line; do
@@ -117,6 +134,7 @@ gen_from_unit() {
 # wg-quick@<iface>: panel expects enable=autostart, disable --now=stop.
 gen_wg_quick() {
 	iface="${1#wg-quick@}"
+	valid_iface "$iface" || return 1
 	ip="/etc/init.d/wg-quick@${iface}"
 	{
 		echo '#!/bin/sh /etc/rc.common'
@@ -137,8 +155,9 @@ gen_wg_quick() {
 
 ensure_init() {
 	svc="$(svc_name "$1")"
+	valid_svc "$svc" || return 1
 	case "$svc" in
-	wg-quick@*) gen_wg_quick "$svc"; return 0 ;;
+	wg-quick@*) gen_wg_quick "$svc"; return $? ;;
 	esac
 	gen_from_unit "$svc" && return 0
 	[ -x "$(init_path "$svc")" ]
@@ -189,7 +208,13 @@ status)
 	;;
 cat)
 	for u in $units; do
-		cat "/etc/systemd/system/$(svc_name "$u").service" 2>/dev/null || cat "$(init_path "$u")" 2>/dev/null || rc=1
+		svc="$(svc_name "$u")"
+		if ! valid_svc "$svc"; then
+			echo "Invalid unit name: ${u}" >&2
+			rc=1
+			continue
+		fi
+		cat "/etc/systemd/system/${svc}.service" 2>/dev/null || cat "$(init_path "$svc")" 2>/dev/null || rc=1
 	done
 	exit $rc
 	;;

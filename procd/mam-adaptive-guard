@@ -12,7 +12,37 @@ export PATH
 
 log() { echo "[mam-guard] $*"; }
 
+# Keep /var/log/mam/*.log bounded on OpenWrt tmpfs (/var is RAM).
+# In-place overwrite (`cat tmp > f`) preserves inode so O_APPEND daemons
+# keep writing without leaking deleted unlinked files or needing restarts.
+trim_logs() {
+	for lf in /var/log/mam/*.log; do
+		[ -f "$lf" ] || continue
+		sz="$(wc -c <"$lf" 2>/dev/null || echo 0)"
+		case "$sz" in
+		''|*[!0-9]*) continue ;;
+		esac
+		if [ "$sz" -gt 5242880 ]; then
+			tmp="${lf}.trim.$$"
+			if tail -n 2000 "$lf" >"$tmp" 2>/dev/null; then
+				cat "$tmp" >"$lf" 2>/dev/null || true
+			fi
+			rm -f "$tmp"
+		fi
+	done
+}
+
+clear_lan_capture_rules() {
+	# Remove all priority 8999 LAN->table 2022 rules (e.g. when switched to TPROXY or mihomo stopped)
+	i=0
+	while [ "$i" -lt 16 ]; do
+		ip rule del priority 8999 lookup 2022 >/dev/null 2>&1 || break
+		i=$((i + 1))
+	done
+}
+
 ensure_once() {
+	trim_logs
 	# fw4 allow utun (skip when no fw4)
 	if command -v nft >/dev/null 2>&1 && nft list table inet fw4 >/dev/null 2>&1; then
 		# Capture-then-match, never `| grep -q`: early-exit grep triggers
@@ -33,10 +63,13 @@ ensure_once() {
 		*) nft insert rule inet fw4 forward oifname "utun" accept comment '"mam-utun-fwd-out"' >/dev/null 2>&1 ;;
 		esac
 	fi
-	# LAN forwarding capture: only once utun + table 2022 exist,
-	# otherwise the rule would black-hole LAN traffic.
-	ip link show utun >/dev/null 2>&1 || return 0
-	[ -n "$(ip route show table 2022 2>/dev/null | head -n 1)" ] || return 0
+	# LAN forwarding capture: only once utun + table 2022 exist;
+	# if utun/table 2022 is gone (e.g. switched to TPROXY or proxy stopped),
+	# clean up stale priority 8999 rules so traffic is never black-holed.
+	if ! ip link show utun >/dev/null 2>&1 || [ -z "$(ip route show table 2022 2>/dev/null | head -n 1)" ]; then
+		clear_lan_capture_rules
+		return 0
+	fi
 	wan_if="$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev" && $(i+1)!="utun") {print $(i+1); exit}}')"
 	candidates=""
 	while read -r _ ifname _ cidr _rest; do
@@ -59,6 +92,16 @@ EOF
 $candidates
 EOF
 	[ -n "$nonwan" ] && candidates="$nonwan"
+
+	# Prune stale priority 8999 rules whose subnet is no longer in candidates
+	existing="$(ip rule show priority 8999 2>/dev/null)"
+	for old_sub in $(printf '%s\n' "$existing" | awk '/lookup 2022/{for(i=1;i<=NF;i++) if($i=="from") print $(i+1)}'); do
+		case "$candidates" in
+		*" ${old_sub}"*) ;;
+		*) ip rule del priority 8999 from "$old_sub" lookup 2022 >/dev/null 2>&1 ;;
+		esac
+	done
+
 	while read -r ifname subnet; do
 		[ -z "${ifname:-}" ] || [ -z "${subnet:-}" ] && continue
 		existing="$(ip rule show priority 8999 2>/dev/null)"

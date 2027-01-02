@@ -13,6 +13,15 @@ while [ $# -gt 0 ]; do
 	*) shift ;;
 	esac
 done
+case "$UNIT" in
+""|*/*|*..*|*[!A-Za-z0-9_.@-]*)
+	echo "invalid unit name" >&2
+	exit 1
+	;;
+esac
+case "$LINES" in
+''|*[!0-9]*) LINES=120 ;;
+esac
 LF="/var/log/mam/${UNIT}.log"
 if [ ! -f "$LF" ]; then
 	echo "(暂无 ${UNIT} 日志输出)"

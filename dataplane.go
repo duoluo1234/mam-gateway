@@ -395,7 +395,7 @@ func writeSysctl(path, val string) error {
 		return nil
 	}
 	if nsenter, err := exec.LookPath("nsenter"); err == nil {
-		cmd := exec.Command(nsenter, "-t", "1", "-m", "sh", "-c", "printf '%s\n' '"+val+"' > "+path)
+		cmd := exec.Command(nsenter, "-t", "1", "-m", "sh", "-c", `printf '%s\n' "$1" > "$2"`, "_", val, path)
 		if out, err := cmd.CombinedOutput(); err == nil {
 			return nil
 		} else {
@@ -406,6 +406,8 @@ func writeSysctl(path, val string) error {
 }
 
 func disableBridgeNFCallForTProxy() {
+	prevPath := bridgeNFCallPrevPath()
+	_, prevExists := os.Stat(prevPath)
 	prev := map[string]string{}
 	for _, path := range bridgeNFCallPaths {
 		b, err := os.ReadFile(path)
@@ -419,9 +421,10 @@ func disableBridgeNFCallForTProxy() {
 			}
 		}
 	}
-	if len(prev) > 0 {
+	// Preserve original snapshot if already saved so re-entrant calls don't overwrite "1" with "0"
+	if len(prev) > 0 && os.IsNotExist(prevExists) {
 		if b, err := json.Marshal(prev); err == nil {
-			_ = os.WriteFile(bridgeNFCallPrevPath(), b, 0o600)
+			_ = atomicWriteFile(prevPath, b, 0o600)
 		}
 	}
 }
@@ -469,6 +472,9 @@ func renderIptablesTProxyCmds(cfg DataPlaneConfig, panelPort int, v6 bool) [][]s
 	add("-t", "mangle", "-N", iptTProxyChain)
 	// bypasses
 	add("-t", "mangle", "-A", iptTProxyChain, "-m", "mark", "--mark", rmark, "-j", "RETURN")
+	// Bypass traffic destined to local host addresses (equivalent to nft `fib daddr type local return`),
+	// protecting public IPv4/IPv6 WAN/inbound ports (WG/VLESS/reverse-proxy) from TPROXY hijack.
+	add("-t", "mangle", "-A", iptTProxyChain, "-m", "addrtype", "--dst-type", "LOCAL", "-j", "RETURN")
 	for _, proto := range []string{"tcp", "udp"} {
 		add("-t", "mangle", "-A", iptTProxyChain, "-p", proto, "--dport", "53", "-j", "RETURN")
 	}
@@ -490,9 +496,9 @@ func renderIptablesTProxyCmds(cfg DataPlaneConfig, panelPort int, v6 bool) [][]s
 		add("-t", "mangle", "-A", "PREROUTING", "-p", proto, "-m", "socket", "--transparent", "-j", iptDivertChain)
 		add("-t", "mangle", "-A", "PREROUTING", "-p", proto, "-j", iptTProxyChain)
 	}
-	// input guard: direct hits on tproxy port without mark are dropped
+	// input guard: insert at top of INPUT (-I INPUT 1) so it precedes OpenWrt fw3 zone_lan_input ACCEPT
 	for _, proto := range []string{"tcp", "udp"} {
-		add("-A", "INPUT", "-p", proto, "--dport", port, "-m", "mark", "!", "--mark", mark, "-j", "DROP")
+		add("-I", "INPUT", "1", "-p", proto, "--dport", port, "-m", "mark", "!", "--mark", mark, "-j", "DROP")
 	}
 	return cmds
 }
