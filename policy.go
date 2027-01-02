@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -27,7 +28,8 @@ func isAutoMode(mode string) bool {
 }
 
 type PolicyConfig struct {
-	Groups map[string]*GroupPolicy `json:"groups"`
+	Groups     map[string]*GroupPolicy `json:"groups"`
+	GroupOrder []string                `json:"group_order,omitempty"`
 }
 
 type PolicyManager struct {
@@ -622,4 +624,37 @@ func handlePolicyEval(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "results": results})
+}
+
+func handlePolicyOrder(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]any{"ok": false, "error": "POST only"})
+		return
+	}
+	var body struct {
+		Order []string `json:"order"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid json"})
+		return
+	}
+	seen := map[string]bool{}
+	cleaned := make([]string, 0, len(body.Order))
+	for _, g := range body.Order {
+		g = strings.TrimSpace(g)
+		if g == "" || seen[g] {
+			continue
+		}
+		seen[g] = true
+		cleaned = append(cleaned, g)
+	}
+	policyMgr.mu.Lock()
+	policyMgr.cfg.GroupOrder = cleaned
+	err := policyMgr.saveLocked()
+	policyMgr.mu.Unlock()
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "policy": policyMgr.snapshot()})
 }

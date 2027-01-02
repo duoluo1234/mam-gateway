@@ -1593,6 +1593,7 @@ func main() {
 	mux.HandleFunc("/api/mam/policy/group", handlePolicyGroup)
 	mux.HandleFunc("/api/mam/policy/node", handlePolicyNode)
 	mux.HandleFunc("/api/mam/policy/eval", handlePolicyEval)
+	mux.HandleFunc("/api/mam/policy/order", handlePolicyOrder)
 	mux.HandleFunc("/api/mam/providers", handleProviders)
 	mux.HandleFunc("/api/mam/providers/refresh", handleProviderRefresh)
 	mux.HandleFunc("/api/mam/providers/url", handleProviderURL)

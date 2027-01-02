@@ -203,6 +203,7 @@
   var connPrevSample = null;
   var ovPrevSample = null;
   var inlineDrawer = {};
+  var groupMemberFilter = {}; // groupName -> 'all' | 'groups' | 'nodes'
   var managedRulesDraft = null;
   var managedRulesRevision = '';
   var managedRulesSaveChain = Promise.resolve();
@@ -3463,14 +3464,38 @@
     var all = g.all || [], now = g.now || '';
     var gp = policy[gName] || { mode: 'manual', tolerance_ms: 50, disabled: {}, priority: {} };
     var disabledMap = gp.disabled || {}, prioMap = gp.priority || {};
-    var sorted = all.slice().sort(function (a, b) {
+    var isSubGroup = function (n) { return !!(proxies[n] && isGroupType(proxies[n].type)); };
+    var isDirectAction = function (n) { return n === 'DIRECT' || n === 'REJECT'; };
+    var subGrpCnt = 0, leafNodeCnt = 0;
+    all.forEach(function (n) {
+      if (isSubGroup(n)) subGrpCnt++;
+      else if (!isDirectAction(n)) leafNodeCnt++;
+    });
+    var hasMix = subGrpCnt > 0 && leafNodeCnt > 0;
+    var curFilter = hasMix ? (groupMemberFilter[gName] || 'all') : 'all';
+    var filtered = all.filter(function (n) {
+      if (curFilter === 'groups') return isSubGroup(n) || isDirectAction(n);
+      if (curFilter === 'nodes') return !isSubGroup(n) && !isDirectAction(n);
+      return true;
+    });
+    var sorted = filtered.slice().sort(function (a, b) {
       var da = disabledMap[a] ? 1 : 0, db = disabledMap[b] ? 1 : 0;
       if (da !== db) return da - db;
       var pa = prioMap[a] || 2, pb = prioMap[b] || 2;
       if (pa !== pb) return pa - pb;
       return all.indexOf(a) - all.indexOf(b);
     });
-    return '<div style="display:flex;flex-direction:column;gap:7px;margin-top:12px">' + sorted.map(function (n) {
+    var filterBar = hasMix ? (
+      '<div class="wis-row" style="justify-content:space-between;margin-top:10px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid var(--w-border)">' +
+        '<span class="wis-muted" style="font-size:11.5px">成员筛选：</span>' +
+        '<div class="wis-tabs" style="padding:2px">' +
+          '<button type="button" class="wis-tab ' + (curFilter === 'all' ? 'on' : '') + '" style="padding:3px 10px;font-size:11.5px" data-mf-g="' + esc(gName) + '" data-mf-v="all">全部 (' + all.length + ')</button>' +
+          '<button type="button" class="wis-tab ' + (curFilter === 'groups' ? 'on' : '') + '" style="padding:3px 10px;font-size:11.5px" data-mf-g="' + esc(gName) + '" data-mf-v="groups">地区 / 策略组 (' + subGrpCnt + ')</button>' +
+          '<button type="button" class="wis-tab ' + (curFilter === 'nodes' ? 'on' : '') + '" style="padding:3px 10px;font-size:11.5px" data-mf-g="' + esc(gName) + '" data-mf-v="nodes">直接代理节点 (' + leafNodeCnt + ')</button>' +
+        '</div>' +
+      '</div>'
+    ) : '';
+    return filterBar + '<div style="display:flex;flex-direction:column;gap:7px;margin-top:' + (hasMix ? '8px' : '12px') + '">' + sorted.map(function (n) {
       var p = proxies[n] || {}, d = getEffectiveDelay(proxies, n, 0), off = !!disabledMap[n], pr = prioMap[n] || 2, isSel = (n === now);
       var dCls = d <= 0 ? '' : (d < 120 ? 'ok' : (d < 250 ? 'warn' : 'bad'));
       return '<div class="wis-tile" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;' + (isSel ? 'border-color:var(--w-accent);background:var(--w-accent-soft);' : '') + (off ? 'opacity:.52;border-style:dashed;' : '') + '">' +
@@ -3503,6 +3528,7 @@
       if (!isViewLoadCurrent(loadToken)) return;
       var proxies = res[0].proxies || {};
       var policy = (res[1].policy && res[1].policy.groups) || {};
+      var savedOrder = (res[1].policy && Array.isArray(res[1].policy.group_order)) ? res[1].policy.group_order : [];
       var managedRules = (res[2] && res[2].items) || [];
       var rulesByTarget = {};
       managedRules.forEach(function (r) {
@@ -3512,16 +3538,25 @@
       });
 
       var regionOrder = ['🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点'];
-      var groups = regionOrder.filter(function (k) { return proxies[k]; });
+      var defaultGroups = regionOrder.filter(function (k) { return proxies[k]; });
       Object.keys(proxies).forEach(function (k) {
-        if (isGroupType(proxies[k].type) && k !== 'GLOBAL' && k !== '🚀 默认代理' && k !== '🐟 漏网之鱼' && groups.indexOf(k) === -1) {
-          groups.push(k);
+        if (isGroupType(proxies[k].type) && k !== 'GLOBAL' && k !== '🚀 默认代理' && k !== '🐟 漏网之鱼' && defaultGroups.indexOf(k) === -1) {
+          defaultGroups.push(k);
         }
       });
       ['🚀 默认代理', '🐟 漏网之鱼'].forEach(function (k) {
-        if (proxies[k] && isGroupType(proxies[k].type) && groups.indexOf(k) === -1) {
-          groups.push(k);
+        if (proxies[k] && isGroupType(proxies[k].type) && defaultGroups.indexOf(k) === -1) {
+          defaultGroups.push(k);
         }
+      });
+      var groups = [];
+      if (savedOrder.length) {
+        savedOrder.forEach(function (k) {
+          if (defaultGroups.indexOf(k) !== -1 && groups.indexOf(k) === -1) groups.push(k);
+        });
+      }
+      defaultGroups.forEach(function (k) {
+        if (groups.indexOf(k) === -1) groups.push(k);
       });
       window.__LDM_REGION_LIST__ = groups;
 
@@ -3560,7 +3595,7 @@
         '<span class="wis-muted">支持手选 / 故障转移 (60s 巡检) / 竞速，展开分组可调 P1 首选 / P2 常规 / P3 兜底与单节点启停</span>' +
       '</div></div>';
 
-      var cardsHtml = '<div style="display:flex;flex-direction:column;gap:12px">' + groups.map(function (gName) {
+      var cardsHtml = '<div id="wis-grp-list" style="display:flex;flex-direction:column;gap:12px">' + groups.map(function (gName, idx) {
         var g = proxies[gName], all = g.all || [], now = g.now || '', dly = getEffectiveDelay(proxies, gName, 0);
         var isCoreGrp = (gName === '🚀 默认代理' || gName === '🐟 漏网之鱼');
         var gp = policy[gName] || { mode: 'manual', disabled: {}, priority: {} };
@@ -3570,9 +3605,10 @@
         var br = rulesByTarget[gName] || [];
         var dCls = dly <= 0 ? '' : (dly < 120 ? 'ok' : (dly < 250 ? 'warn' : 'bad'));
 
-        return '<div class="wis-card">' +
+        return '<div class="wis-card" draggable="true" data-grp-card="' + esc(gName) + '">' +
           '<div class="wis-card-hd" style="margin-bottom:0;cursor:pointer" data-tog-grp="' + esc(gName) + '">' +
             '<div class="wis-card-t">' +
+              '<span class="wis-muted" style="cursor:grab;font-size:14px;letter-spacing:-1px;user-select:none" title="拖动调整分组顺序">⋮⋮</span>' +
               '<span class="wis-pill">' + (isOpen ? '▾' : '▸') + '</span>' +
               '<span>' + esc(gName) + '</span>' +
               (isCoreGrp ? '<span class="wis-pill acc">核心组</span>' : '') +
@@ -3580,6 +3616,8 @@
               '<span class="wis-pill">启用 ' + enCnt + '/' + all.length + '</span>' +
             '</div>' +
             '<div class="wis-row" onclick="event.stopPropagation()">' +
+              '<button type="button" class="wis-btn sm" style="padding:4px 7px" data-mv-g="' + esc(gName) + '" data-mv-dir="-1" title="上移分组" ' + (idx === 0 ? 'disabled' : '') + '>↑</button>' +
+              '<button type="button" class="wis-btn sm" style="padding:4px 7px" data-mv-g="' + esc(gName) + '" data-mv-dir="1" title="下移分组" ' + (idx === groups.length - 1 ? 'disabled' : '') + '>↓</button>' +
               '<div class="wis-tabs" style="padding:2px">' +
                 '<button type="button" class="wis-tab ' + (gMode === 'manual' ? 'on' : '') + '" style="padding:4px 10px;font-size:12px" data-mg="' + esc(gName) + '" data-mv="manual" title="手动锁定节点，不自动切换">手选</button>' +
                 '<button type="button" class="wis-tab ' + (gMode === 'fallback' ? 'on' : '') + '" style="padding:4px 10px;font-size:12px" data-mg="' + esc(gName) + '" data-mv="fallback" title="按 P1→P2→P3 顺位稳定坚守当前在线节点，挂了 60s 自动切备选，高优恢复自动回切">故障转移</button>' +
@@ -3644,6 +3682,61 @@
           tb.disabled = true; tb.textContent = '测速中…';
           try { await api('/proxies/delay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group: tb.dataset.testG }) }); toast(tb.dataset.testG + ' 测速完成'); loadGroups(); }
           catch (e) { toast(e.message, true); tb.disabled = false; tb.textContent = '测速'; }
+        };
+      });
+      root.querySelectorAll('[data-mf-g]').forEach(function (fb) {
+        fb.onclick = function () {
+          groupMemberFilter[fb.dataset.mfG] = fb.dataset.mfV;
+          loadGroups();
+        };
+      });
+      async function persistGroupOrder(newOrder) {
+        try {
+          await api('/policy/order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order: newOrder }) });
+          toast('分组顺序已保存');
+          loadGroups();
+        } catch (e) { toast('保存顺序失败: ' + e.message, true); }
+      }
+      root.querySelectorAll('[data-mv-g]').forEach(function (mb) {
+        mb.onclick = function () {
+          var gn = mb.dataset.mvG, dir = Number(mb.dataset.mvDir);
+          var idx = groups.indexOf(gn), target = idx + dir;
+          if (idx < 0 || target < 0 || target >= groups.length) return;
+          var next = groups.slice();
+          var tmp = next[idx]; next[idx] = next[target]; next[target] = tmp;
+          persistGroupOrder(next);
+        };
+      });
+      var dragSrcGroup = null;
+      root.querySelectorAll('[data-grp-card]').forEach(function (card) {
+        card.ondragstart = function (e) {
+          dragSrcGroup = card.dataset.grpCard;
+          card.style.opacity = '0.5';
+          if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragSrcGroup); }
+        };
+        card.ondragend = function () {
+          card.style.opacity = '';
+          root.querySelectorAll('[data-grp-card]').forEach(function (c) { c.style.outline = ''; });
+          dragSrcGroup = null;
+        };
+        card.ondragover = function (e) {
+          if (!dragSrcGroup || dragSrcGroup === card.dataset.grpCard) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          card.style.outline = '2px dashed var(--w-accent)';
+        };
+        card.ondragleave = function () { card.style.outline = ''; };
+        card.ondrop = function (e) {
+          e.preventDefault();
+          card.style.outline = '';
+          var dst = card.dataset.grpCard;
+          if (!dragSrcGroup || !dst || dragSrcGroup === dst) return;
+          var fromIdx = groups.indexOf(dragSrcGroup), toIdx = groups.indexOf(dst);
+          if (fromIdx < 0 || toIdx < 0) return;
+          var next = groups.slice();
+          next.splice(fromIdx, 1);
+          next.splice(toIdx, 0, dragSrcGroup);
+          persistGroupOrder(next);
         };
       });
     } catch (e) {
