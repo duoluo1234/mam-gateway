@@ -1234,14 +1234,14 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 		primaryInbounds = append(primaryInbounds, map[string]any{
 			"type":        "tproxy",
 			"tag":         "tproxy-in",
-			"listen":      "0.0.0.0",
+			"listen":      "127.0.0.1",
 			"listen_port": dpCfg.TProxyPort,
 		})
 		if dpCfg.EnableIPv6 {
 			primaryInbounds = append(primaryInbounds, map[string]any{
 				"type":        "tproxy",
 				"tag":         "tproxy-in6",
-				"listen":      "::",
+				"listen":      "::1",
 				"listen_port": tproxyIPv6Port(dpCfg),
 			})
 		}

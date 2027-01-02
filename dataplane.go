@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -377,9 +378,9 @@ func renderTProxyNftRules(cfg DataPlaneConfig, panelPort int) string {
 		// Let Fake-IP UDP/443 pass through to FORWARD chain REJECT (icmp-port-unreachable) for instant TCP fallback
 		sb.WriteString("    ip daddr 198.18.0.0/15 udp dport 443 return\n")
 	}
-	fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } tproxy ip to :%d meta mark set 0x%x accept\n", cfg.TProxyPort, cfg.TProxyMark)
+	fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:%d meta mark set 0x%x accept\n", cfg.TProxyPort, cfg.TProxyMark)
 	if cfg.EnableIPv6 {
-		fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } tproxy ip6 to :%d meta mark set 0x%x accept\n", tproxyIPv6Port(cfg), cfg.TProxyMark)
+		fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } tproxy ip6 to [::1]:%d meta mark set 0x%x accept\n", tproxyIPv6Port(cfg), cfg.TProxyMark)
 	}
 	sb.WriteString("  }\n")
 	// Input chain: drop direct connections to gateway_ip:tproxy_port that were NOT
@@ -522,7 +523,11 @@ func renderIptablesTProxyCmds(cfg DataPlaneConfig, panelPort int, v6 bool) [][]s
 		add("-t", "mangle", "-A", iptTProxyChain, "-d", "198.18.0.0/15", "-p", "udp", "--dport", "443", "-j", "RETURN")
 	}
 	for _, proto := range []string{"tcp", "udp"} {
-		add("-t", "mangle", "-A", iptTProxyChain, "-p", proto, "-j", "TPROXY", "--on-port", port, "--tproxy-mark", mark+"/"+mark)
+		onIP := "127.0.0.1"
+		if v6 {
+			onIP = "::1"
+		}
+		add("-t", "mangle", "-A", iptTProxyChain, "-p", proto, "-j", "TPROXY", "--on-ip", onIP, "--on-port", port, "--tproxy-mark", mark+"/"+mark)
 	}
 	// hook into PREROUTING: divert first, then tproxy chain
 	for _, proto := range []string{"tcp", "udp"} {
@@ -604,9 +609,76 @@ func applyIptablesTProxy(cfg DataPlaneConfig) error {
 	return nil
 }
 
+func tproxySysctlPrevPath() string {
+	return strings.TrimSuffix(dataPlaneStatePath, "dataplane.json") + "tproxy-sysctl.prev"
+}
+
+// enableTProxyIPv4Sysctls enables accept_local=1 and route_localnet=1 on all/default
+// and every non-lo IPv4 interface.
+// Why both are required on Linux 6.x+:
+//   - accept_local=1: when table 100 has `local default dev lo` for fwmark 0x1,
+//     fib_validate_source() classifies marked LAN client packets as RTN_LOCAL and
+//     silently drops them as martian_source before INPUT unless accept_local=1.
+//   - route_localnet=1: allows TPROXY redirect to 127.0.0.1:<port> from non-lo
+//     interfaces so the TPROXY socket only binds loopback (zero LAN exposure).
+func enableTProxyIPv4Sysctls() {
+	prevPath := tproxySysctlPrevPath()
+	_, prevExists := os.Stat(prevPath)
+	prev := map[string]string{}
+	ifaces := []string{"all", "default"}
+	if entries, err := os.ReadDir("/proc/sys/net/ipv4/conf"); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if name == "all" || name == "default" || name == "lo" {
+				continue
+			}
+			ifaces = append(ifaces, name)
+		}
+	}
+	for _, iface := range ifaces {
+		for _, key := range []string{"accept_local", "route_localnet"} {
+			p := filepath.Join("/proc/sys/net/ipv4/conf", iface, key)
+			b, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			cur := strings.TrimSpace(string(b))
+			prev[p] = cur
+			if cur != "1" {
+				if err := writeSysctl(p, "1"); err != nil {
+					log.Printf("[dataplane] 写 %s=1 失败（IPv4 TPROXY 可能被内核丢包）: %v", p, err)
+				}
+			}
+		}
+	}
+	if len(prev) > 0 && os.IsNotExist(prevExists) {
+		if b, err := json.Marshal(prev); err == nil {
+			_ = atomicWriteFile(prevPath, b, 0o600)
+		}
+	}
+}
+
+func restoreTProxyIPv4Sysctls() {
+	b, err := os.ReadFile(tproxySysctlPrevPath())
+	if err != nil {
+		return
+	}
+	prev := map[string]string{}
+	if json.Unmarshal(b, &prev) != nil {
+		return
+	}
+	for p, val := range prev {
+		if val == "0" || val == "1" {
+			_ = writeSysctl(p, val)
+		}
+	}
+	_ = os.Remove(tproxySysctlPrevPath())
+}
+
 func clearTProxyNetRules(cfg DataPlaneConfig) {
 	cfg = normalizeDataPlaneConfig(cfg)
 	restoreBridgeNFCall()
+	restoreTProxyIPv4Sysctls()
 	clearIptablesTProxy(cfg)
 	if nftPath, err := exec.LookPath("nft"); err == nil {
 		_ = exec.Command(nftPath, "delete", "table", "inet", tproxyNftTableName).Run()
@@ -642,6 +714,7 @@ func applyTProxyNetRules(cfg DataPlaneConfig) error {
 
 	clearTProxyNetRules(cfg)
 	disableBridgeNFCallForTProxy()
+	enableTProxyIPv4Sysctls()
 
 	if capability.Backend == "iptables" {
 		if err := applyIptablesTProxy(cfg); err != nil {

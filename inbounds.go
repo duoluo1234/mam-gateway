@@ -288,13 +288,13 @@ func buildMihomoListenersYAML(st InboundsState) string {
 		b.WriteString("  - name: \"mam-tproxy-in\"\n")
 		b.WriteString("    type: tproxy\n")
 		b.WriteString(fmt.Sprintf("    port: %d\n", dpCfg.TProxyPort))
-		b.WriteString("    listen: \"0.0.0.0\"\n")
+		b.WriteString("    listen: \"127.0.0.1\"\n")
 		b.WriteString("    udp: true\n")
 		if dpCfg.EnableIPv6 {
 			b.WriteString("  - name: \"mam-tproxy-in6\"\n")
 			b.WriteString("    type: tproxy\n")
 			b.WriteString(fmt.Sprintf("    port: %d\n", tproxyIPv6Port(dpCfg)))
-			b.WriteString("    listen: \"::\"\n")
+			b.WriteString("    listen: \"::1\"\n")
 			b.WriteString("    udp: true\n")
 		}
 	}

@@ -67,8 +67,8 @@ func TestRenderTProxyNftRules(t *testing.T) {
 		"meta mark 0xff return",
 		"th dport 53 return",
 		"tcp dport { 22, 8080 } return",
-		"tproxy ip to :7893 meta mark set 0x1 accept",
-		"tproxy ip6 to :7894 meta mark set 0x1 accept",
+		"tproxy ip to 127.0.0.1:7893 meta mark set 0x1 accept",
+		"tproxy ip6 to [::1]:7894 meta mark set 0x1 accept",
 		"chain input {",
 		"meta mark 0x1 accept",
 		"meta l4proto { tcp, udp } th dport { 7893, 7894 } drop",
@@ -139,7 +139,7 @@ func TestRenderIptablesTProxyCmds(t *testing.T) {
 	for _, c := range renderIptablesTProxyCmds(cfg, 8080, false) {
 		joined += strings.Join(c, " ") + "\n"
 	}
-	for _, want := range []string{"MAM_TPROXY", "MAM_DIVERT", "-m addrtype --dst-type LOCAL -j RETURN", "-m socket --transparent", "-j TPROXY --on-port 7893", "192.168.0.0/16", "--dport 53", "--dport 8080", "-I INPUT 1 -p tcp --dport 7893", "-I INPUT 1 -p udp --dport 7893"} {
+	for _, want := range []string{"MAM_TPROXY", "MAM_DIVERT", "-m addrtype --dst-type LOCAL -j RETURN", "-m socket --transparent", "-j TPROXY --on-ip 127.0.0.1 --on-port 7893", "192.168.0.0/16", "--dport 53", "--dport 8080", "-I INPUT 1 -p tcp --dport 7893", "-I INPUT 1 -p udp --dport 7893"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("iptables cmds missing %q:\n%s", want, joined)
 		}
