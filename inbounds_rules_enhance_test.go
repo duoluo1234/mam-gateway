@@ -166,3 +166,42 @@ func TestInboundLinkedRulesAndPinnedRuleOrder(t *testing.T) {
 		t.Fatalf("rules_subs.go stat: %v", err)
 	}
 }
+
+func TestCouplingFixesPortConflictAndBackupSkip(t *testing.T) {
+	tmp := t.TempDir()
+	origDP := dataPlaneStatePath
+	dataPlaneStatePath = filepath.Join(tmp, "dataplane.json")
+	defer func() { dataPlaneStatePath = origDP }()
+
+	dp := defaultDataPlaneConfig()
+	dp.Mode = "tproxy"
+	dp.TProxyPort = 7893
+	dp.EnableIPv6 = true
+	if err := saveDataPlaneConfig(dp); err != nil {
+		t.Fatalf("saveDataPlaneConfig: %v", err)
+	}
+
+	// Inbound port must reject both IPv4 (7893) and IPv6 (7894) TPROXY ports
+	if err := validateInboundPortConflict(InboundsState{}, "", 7893); err == nil {
+		t.Fatalf("expected conflict for IPv4 TPROXY port 7893")
+	}
+	if err := validateInboundPortConflict(InboundsState{}, "", 7894); err == nil {
+		t.Fatalf("expected conflict for IPv6 TPROXY port 7894")
+	}
+	if err := validateInboundPortConflict(InboundsState{}, "", 10443); err != nil {
+		t.Fatalf("unexpected conflict for port 10443: %v", err)
+	}
+
+	// Backup skip rules must exclude runtime sysctl snapshots, panel binaries, and upgrade logs
+	for _, skipPath := range []string{
+		"/etc/mam/tproxy-sysctl.prev",
+		"/etc/mam/bridge-nf-call.prev",
+		"/etc/mam/bin/mam-panel",
+		"/etc/mam/mam-panel-upgrade.log",
+		"/etc/mihomo/rules-state.json.corrupt",
+	} {
+		if !shouldSkipBackupFileMode2(skipPath, filepath.Base(skipPath), true, true) {
+			t.Fatalf("expected backup skip for %s", skipPath)
+		}
+	}
+}

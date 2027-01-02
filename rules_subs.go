@@ -235,8 +235,8 @@ func loadRulesState() RulesState {
 	if !hasQuic {
 		quicItem := RuleItem{
 			ID: "block-quic", Name: "🚫 禁用代理 QUIC (UDP/443)", Kind: "custom",
-			Key: "AND,((DST-PORT,443),(NETWORK,udp),(NOT,((GEOIP,CN))))", Target: "REJECT", Enabled: true,
-			Desc: "强制海外站点走 TCP（保留国内 HTTP/3 直连），消除跨境 UDP/QUIC 限速与断流",
+			Key: "AND,((DST-PORT,443),(NETWORK,udp),(NOT,((GEOIP,PRIVATE,no-resolve))),(NOT,((GEOIP,CN,no-resolve))))", Target: "REJECT", Enabled: true,
+			Desc: "强制海外站点走 TCP（保留国内与局域网 HTTP/3 直连），消除跨境 UDP/QUIC 限速与断流",
 		}
 		st.Items = append([]RuleItem{quicItem}, st.Items...)
 		dirty = true
@@ -592,6 +592,19 @@ func buildRulesSectionYAMLWithPinned(st RulesState, pinnedTargets map[string]str
 		case "custom":
 			expr := strings.TrimSpace(it.Key)
 			if expr != "" {
+				// Normalize IN-NAME,<alias> to Mihomo's actual listener name (sanitizeKey(it.ID))
+				// so rules using home-<id> or display name behave identically across Mihomo and sing-box.
+				if parts := strings.SplitN(expr, ",", 2); len(parts) == 2 && strings.EqualFold(strings.TrimSpace(parts[0]), "IN-NAME") {
+					rawVal := strings.TrimSpace(parts[1])
+					normVal := strings.TrimPrefix(rawVal, "home-")
+					for _, cib := range loadInboundsState().Items {
+						sk := sanitizeKey(cib.ID)
+						if strings.EqualFold(normVal, sk) || strings.EqualFold(normVal, cib.ID) || strings.EqualFold(rawVal, cib.Name) {
+							expr = "IN-NAME," + sk
+							break
+						}
+					}
+				}
 				// e.g. "DOMAIN-SUFFIX,example.com" or "IP-CIDR,1.2.3.4/32"
 				if strings.HasPrefix(strings.ToUpper(expr), "IP-CIDR") && !strings.Contains(expr, "no-resolve") {
 					rl.WriteString(fmt.Sprintf("  - %q\n", fmt.Sprintf("%s,%s,no-resolve", expr, tgt)))

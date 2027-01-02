@@ -146,7 +146,9 @@ func validateTProxyPort(port, panelPort int) error {
 	checkPorts := []int{port, port + 1}
 	inbounds := loadInboundsState().Items
 	wg := loadWGState()
+	externalAccessMu.RLock()
 	stuns := loadExternalAccessState().STUNTunnels
+	externalAccessMu.RUnlock()
 	ecmps := loadECMPState().Items
 	for _, p := range checkPorts {
 		if name, clash := reserved[p]; clash {
@@ -212,6 +214,16 @@ func isLocalUDPPortListening(port int) bool {
 	return isLocalPortInProcState(port, []string{"/proc/net/udp", "/proc/net/udp6"}, "07")
 }
 
+func isLocalIPv4PortListening(port int) bool {
+	return isLocalPortInProcState(port, []string{"/proc/net/tcp"}, "0A") &&
+		isLocalPortInProcState(port, []string{"/proc/net/udp"}, "07")
+}
+
+func isLocalIPv6PortListening(port int) bool {
+	return isLocalPortInProcState(port, []string{"/proc/net/tcp6"}, "0A") &&
+		isLocalPortInProcState(port, []string{"/proc/net/udp6"}, "07")
+}
+
 func waitTProxyPortListening(port int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -221,6 +233,27 @@ func waitTProxyPortListening(port int, timeout time.Duration) bool {
 		time.Sleep(200 * time.Millisecond)
 	}
 	return isLocalTCPPortListening(port) && isLocalUDPPortListening(port)
+}
+
+func waitTProxyPortsListening(cfg DataPlaneConfig, timeout time.Duration) bool {
+	cfg = normalizeDataPlaneConfig(cfg)
+	check := func() bool {
+		if !isLocalIPv4PortListening(cfg.TProxyPort) {
+			return false
+		}
+		if cfg.EnableIPv6 && !isLocalIPv6PortListening(tproxyIPv6Port(cfg)) {
+			return false
+		}
+		return true
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if check() {
+			return true
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return check()
 }
 
 // probeIptablesTProxy: legacy backend for kernels without nf_tables
@@ -822,18 +855,24 @@ func applyDataPlaneToMihomoConfig(cfgText string, cfg DataPlaneConfig) string {
 }
 
 // reconcileDataPlaneOnStartup restores nftables/iproute2 TPROXY rules after reboot when persisted mode is tproxy.
+// Runs asynchronously so panel HTTP startup is never blocked, and waits for proxy TPROXY listeners before attaching rules.
 func reconcileDataPlaneOnStartup() {
 	cfg := loadDataPlaneConfig()
 	if cfg.Mode != "tproxy" {
 		return
 	}
-	// Ensure listeners section matches current split IPv4/IPv6 TPROXY layout (no-op if already synced).
-	syncMosDNSSocksListenersToProxy()
-	if err := applyTProxyNetRules(cfg); err != nil {
-		log.Printf("[dataplane] 启动恢复 TPROXY 规则失败: %v", err)
-	} else {
-		log.Printf("[dataplane] 启动已自动恢复 TPROXY nftables 规则与策略路由 (v4=:%d, v6=:%d, mark=0x%x)", cfg.TProxyPort, tproxyIPv6Port(cfg), cfg.RoutingMark)
-	}
+	go func() {
+		// Ensure listeners section matches current split IPv4/IPv6 TPROXY layout (no-op if already synced).
+		syncMosDNSSocksListenersToProxy()
+		if !waitTProxyPortsListening(cfg, 12*time.Second) {
+			log.Printf("[dataplane] 启动等待 TPROXY 监听端口就绪超时 (v4=:%d, v6=:%d)，仍尝试恢复规则", cfg.TProxyPort, tproxyIPv6Port(cfg))
+		}
+		if err := applyTProxyNetRules(cfg); err != nil {
+			log.Printf("[dataplane] 启动恢复 TPROXY 规则失败: %v", err)
+		} else {
+			log.Printf("[dataplane] 启动已自动恢复 TPROXY nftables 规则与策略路由 (v4=:%d, v6=:%d, mark=0x%x)", cfg.TProxyPort, tproxyIPv6Port(cfg), cfg.RoutingMark)
+		}
+	}()
 }
 
 func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
@@ -914,13 +953,13 @@ func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
 				svc = singboxSvcName
 			}
 			rollbackOK := false
+			clearTProxyNetRules(newCfg)
 			if oldCfg.Mode == "tproxy" {
 				_ = exec.Command("systemctl", "restart", svc).Run()
-				if waitProxyServiceReady(svc, 15*time.Second) && waitTProxyPortListening(oldCfg.TProxyPort, 5*time.Second) {
+				if waitProxyServiceReady(svc, 15*time.Second) && waitTProxyPortsListening(oldCfg, 5*time.Second) {
 					rollbackOK = (applyTProxyNetRules(oldCfg) == nil)
 				}
 			} else {
-				clearTProxyNetRules(newCfg)
 				_ = exec.Command("systemctl", "restart", svc).Run()
 				rollbackOK = waitProxyServiceReady(svc, 15*time.Second)
 			}
@@ -971,7 +1010,7 @@ func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
 		if activeCore == "sing-box" {
 			svc = singboxSvcName
 		}
-		if newCfg.Mode == "tun" {
+		if newCfg.Mode == "tun" || (oldCfg.Mode == "tproxy" && (oldCfg.TProxyPort != newCfg.TProxyPort || oldCfg.EnableIPv6 != newCfg.EnableIPv6)) {
 			clearTProxyNetRules(oldCfg)
 		}
 		if out, err := exec.Command("systemctl", "restart", svc).CombinedOutput(); err != nil {
@@ -983,7 +1022,7 @@ func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if newCfg.Mode == "tproxy" {
-			if !waitTProxyPortListening(newCfg.TProxyPort, 6*time.Second) {
+			if !waitTProxyPortsListening(newCfg, 6*time.Second) {
 				rollback(fmt.Sprintf("%s 的 TPROXY 监听端口 :%d 未就绪", svc, newCfg.TProxyPort))
 				return
 			}

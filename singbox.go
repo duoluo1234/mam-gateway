@@ -1134,17 +1134,25 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 			case "NETWORK":
 				r["network"] = strings.ToLower(val)
 			case "IN-NAME":
-				inbTag := val
+				inbTag := ""
 				if strings.EqualFold(val, "mixed") || strings.EqualFold(val, "mixed-in") {
 					inbTag = "mixed-in"
-				} else if !strings.HasPrefix(val, "home-") {
+				} else {
+					rawVal := strings.TrimPrefix(val, "home-")
 					for _, cib := range loadInboundsState().Items {
+						if !cib.Enabled || cib.Port <= 0 {
+							continue
+						}
 						sk := sanitizeKey(cib.ID)
-						if strings.EqualFold(val, sk) || strings.EqualFold(val, cib.ID) || strings.EqualFold(val, cib.Name) {
+						if strings.EqualFold(rawVal, sk) || strings.EqualFold(rawVal, cib.ID) || strings.EqualFold(val, cib.Name) {
 							inbTag = "home-" + sk
 							break
 						}
 					}
+				}
+				if inbTag == "" {
+					// Skip disabled/deleted custom inbound rules so sing-box check never fails on dangling tags
+					continue
 				}
 				r["inbound"] = []string{inbTag}
 			default:
@@ -1588,7 +1596,17 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 		_ = exec.Command("systemctl", "stop", mihomoSvcName).Run()
 		_ = exec.Command("systemctl", "disable", mihomoSvcName).Run()
 		_ = exec.Command("systemctl", "enable", singboxSvcName).Run()
-		if out, err := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); err != nil || !waitProxyServiceReady(singboxSvcName, 20*time.Second) {
+		dpCfg := loadDataPlaneConfig()
+		sbReady := func() bool {
+			if !waitProxyServiceReady(singboxSvcName, 20*time.Second) {
+				return false
+			}
+			if dpCfg.Mode == "tproxy" && !waitTProxyPortsListening(dpCfg, 6*time.Second) {
+				return false
+			}
+			return true
+		}
+		if out, err := exec.Command("systemctl", "restart", singboxSvcName).CombinedOutput(); err != nil || !sbReady() {
 			// Rollback to previous core/flavor
 			if len(prevBin) > 0 {
 				_ = atomicWriteFile(singboxBinPath, prevBin, 0o755)
@@ -1602,7 +1620,8 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 			} else {
 				_ = exec.Command("systemctl", "restart", singboxSvcName).Run()
 			}
-			writeJSON(w, 500, map[string]any{"ok": false, "error": wantLabel + " 启动或 Clash API 探活失败，已自动回滚: " + strings.TrimSpace(string(out))})
+			invalidateBackendCache()
+			writeJSON(w, 500, map[string]any{"ok": false, "error": wantLabel + " 启动或探活失败，已自动回滚: " + strings.TrimSpace(string(out))})
 			return
 		}
 		_ = atomicWriteFile("/etc/mihomo/.ldm-active-proxy", []byte("sing-box\n"), 0o644)
@@ -1619,17 +1638,35 @@ func handleBackendSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Switch back to mihomo: sync latest cf-auto-direct & hosts-opt before starting mihomo so switching never drifts
+	// Switch back to mihomo: sync latest dataplane, listeners, cf-auto-direct & hosts-opt before starting mihomo so switching never drifts
+	dpCfg := loadDataPlaneConfig()
+	if rawCfg, rerr := os.ReadFile(*mihomoCfgPath); rerr == nil && len(rawCfg) > 0 {
+		synced := applyDataPlaneToMihomoConfig(string(rawCfg), dpCfg)
+		synced = replaceListenersSectionInConfig(synced, loadInboundsState())
+		if synced != string(rawCfg) {
+			_ = atomicWriteFile(*mihomoCfgPath, []byte(synced), 0o600)
+		}
+	}
 	_ = ensureCFAutoDirectInMihomoConfig()
 	_ = syncHostsOptToMihomoConfig(collectEffectiveHostsOptMap(loadDNSHostsOptState()))
 	_ = exec.Command("systemctl", "stop", singboxSvcName).Run()
 	_ = exec.Command("systemctl", "disable", singboxSvcName).Run()
-	if out, err := exec.Command("systemctl", "enable", "--now", mihomoSvcName).CombinedOutput(); err != nil || !waitProxyServiceReady(mihomoSvcName, 12*time.Second) {
+	mhReady := func() bool {
+		if !waitProxyServiceReady(mihomoSvcName, 12*time.Second) {
+			return false
+		}
+		if dpCfg.Mode == "tproxy" && !waitTProxyPortsListening(dpCfg, 6*time.Second) {
+			return false
+		}
+		return true
+	}
+	if out, err := exec.Command("systemctl", "enable", "--now", mihomoSvcName).CombinedOutput(); err != nil || !mhReady() {
 		_ = exec.Command("systemctl", "stop", mihomoSvcName).Run()
 		if cur == "sing-box" {
 			_ = exec.Command("systemctl", "enable", "--now", singboxSvcName).Run()
 			_ = atomicWriteFile("/etc/mihomo/.ldm-active-proxy", []byte("sing-box\n"), 0o644)
 		}
+		invalidateBackendCache()
 		writeJSON(w, 500, map[string]any{"ok": false, "error": "mihomo 启动失败，已自动回滚: " + strings.TrimSpace(string(out))})
 		return
 	}

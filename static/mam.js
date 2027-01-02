@@ -205,6 +205,7 @@
   var inlineDrawer = {};
   var managedRulesDraft = null;
   var managedRulesRevision = '';
+  var managedRulesSaveChain = Promise.resolve();
   var presetRulesCache = [];
   var ruleTargets = ['🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点', 'DIRECT', 'REJECT'];
   var latestOverview = null;
@@ -4262,7 +4263,7 @@
     if (it.kind === 'custom') return { rank: 12, label: 'L1 自定义', cls: 'warn' };
     if (key === 'mrs-gfw') return { rank: 42, label: 'L4 GFW兜底', cls: 'acc' };
     if (key === 'mrs-non-cn' || k.indexOf('geolocation-!cn') !== -1) return { rank: 44, label: 'L4 海外兜底', cls: 'acc' };
-    if (key === 'mrs-cn' || k.indexOf('/geosite/cn.') !== -1) return { rank: 46, label: 'L4 国内兜底', cls: 'ok' };
+    if (key === 'mrs-cn' || k.indexOf('/geosite/cn.') !== -1) return { rank: 40, label: 'L4 国内兜底', cls: 'ok' };
     if (/@cn|-cn$|game-dl|tracker|mrs-pt|apple-update|ai-cn|bilibili/.test(key) || (it.target === 'DIRECT' && /国内|直连|下载|pt|tracker/.test(k))) {
       return { rank: 16, label: 'L2 国内直连', cls: 'ok' };
     }
@@ -4762,7 +4763,6 @@
       }
       refreshRuleAuditBanner();
 
-      var saveChain = Promise.resolve();
       var rulesSaveBlocked = false;
       function isCloseConnsOn() { return localStorage.getItem('ldm.rules.closeConns') !== '0'; }
       function setSyncState(state, text) {
@@ -4774,12 +4774,12 @@
       function autoSaveManagedRules(reason, reloadAfter) {
         if (rulesSaveBlocked) {
           toast('规则配置已在其他页面更新，请刷新页面后再保存', true);
-          return saveChain;
+          return managedRulesSaveChain;
         }
         var snapshot = managedRulesDraft.slice();
         var closeConns = isCloseConnsOn();
         setSyncState('saving', '↻ 同步生效中…');
-        saveChain = saveChain.then(async function () {
+        managedRulesSaveChain = managedRulesSaveChain.then(async function () {
           try {
             var saved = await api('/rules/managed', {
               method: 'PUT',
@@ -4802,7 +4802,7 @@
             toast('保存失败：' + e.message, true);
           }
         });
-        return saveChain;
+        return managedRulesSaveChain;
       }
 
       var flushTog = document.getElementById('r-flush-tog');
@@ -4931,9 +4931,15 @@
           e.preventDefault(); row.style.borderColor = '';
           var to = Number(row.dataset.rIdx);
           if (dragFrom >= 0 && to >= 0 && dragFrom !== to) {
+            var beforeOrder = managedRulesDraft.map(function (x) { return x.id + '|' + x.key; }).join(',');
             var m = managedRulesDraft.splice(dragFrom, 1)[0];
             managedRulesDraft.splice(to, 0, m);
             enforcePinnedRulesDraft(managedRulesDraft);
+            var afterOrder = managedRulesDraft.map(function (x) { return x.id + '|' + x.key; }).join(',');
+            if (beforeOrder === afterOrder) {
+              toast('置顶规则固定在最上方，普通规则无法越过置顶区', true);
+              return;
+            }
             loadRulesPage(true);
             autoSaveManagedRules('已保存拖拽排序', false);
           }
@@ -5146,8 +5152,11 @@
         var isTp = cfg.mode === 'tproxy';
         if (pill) {
           pill.className = 'wis-pill ' + (isTp ? 'ok' : '');
+          var tpPort = cfg.tproxy_port || 7893;
+          var tpPortLabel = cfg.enable_ipv6 ? (':' + tpPort + ' / :' + (tpPort + 1)) : (':' + tpPort);
+          var tpBackendLabel = cap.active_nft_table ? ' · nftables 已挂载' : (cap.backend === 'iptables' ? ' · iptables 已挂载' : ' · 规则待同步');
           pill.textContent = isTp
-            ? ('TPROXY :' + (cfg.tproxy_port || 7893) + (cap.active_nft_table ? ' · nftables 已挂载' : ' · 规则待同步'))
+            ? ('TPROXY ' + tpPortLabel + tpBackendLabel)
             : 'TUN (MTU 9000 + GSO)';
         }
         if (desc && !cap.supported && cap.reason) {
@@ -6382,8 +6391,8 @@
           if (!confirm('确认删除回家入站「' + it.name + '」(:' + it.port + ') 并释放端口？')) return;
           b.disabled = true;
           try {
-            await api('/inbounds/' + encodeURIComponent(it.id), { method: 'DELETE' });
-            toast('已删除入站并重载内核');
+            var delRes = await api('/inbounds/' + encodeURIComponent(it.id), { method: 'DELETE' });
+            toast('已删除入站并重载内核' + (delRes && delRes.disabled_rules > 0 ? ('（已同步停用 ' + delRes.disabled_rules + ' 条关联规则）') : ''));
             loadInboundsPage();
           } catch (e) { toast('删除失败: ' + e.message, true); b.disabled = false; }
         };

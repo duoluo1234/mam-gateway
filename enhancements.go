@@ -1286,6 +1286,7 @@ type snapshotMeta struct {
 func fullBackupSources() []string {
 	return []string{
 		"/etc/mihomo/config.yaml",
+		"/etc/mihomo/.ldm-active-proxy",
 		"/etc/mihomo/rules-state.json",
 		"/etc/mihomo/node-policy.json",
 		"/etc/mihomo/inbounds-state.json",
@@ -1403,13 +1404,13 @@ func shouldSkipBackupFileMode2(fullPath, name string, includeSecrets, includeAut
 	if !includeSecrets && isSecretBackupRel(rel) {
 		return true
 	}
-	// Host runtime state, not configuration: restoring it on another
-	// host would restore the wrong bridge-nf-call values.
-	if rel == "etc/mam/bridge-nf-call.prev" {
+	// Host runtime state & upgrade artifacts, not configuration: restoring them on
+	// another host would corrupt host sysctl or bloat archives with panel binaries.
+	if rel == "etc/mam/bridge-nf-call.prev" || rel == "etc/mam/tproxy-sysctl.prev" || strings.HasPrefix(rel, "etc/mam/bin/") {
 		return true
 	}
-	// Skip large transient cache dumps
-	if strings.HasSuffix(name, ".dump") || name == "cache.db" {
+	// Skip large transient cache dumps, upgrade logs, and corrupt backups
+	if strings.HasSuffix(name, ".dump") || name == "cache.db" || strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".corrupt") {
 		return true
 	}
 	return false
@@ -2526,7 +2527,9 @@ func restoreSnapshotArchiveDetailed(name string) (snapshotExtractResult, error) 
 		return res, fmt.Errorf("解压失败: %w", err)
 	}
 	defer gz.Close()
-	return extractConfigSnapshotDetailed(gz, "/")
+	// Local snapshots live in 0700 / 0600 on-host storage and include secrets so
+	// rollback / one-click restore recovers keys and providers completely.
+	return extractConfigSnapshotDetailedMode(gz, "/", true)
 }
 
 func restoreSnapshotArchive(name string) (int, error) {
@@ -2622,7 +2625,7 @@ func handleSnapshots(w http.ResponseWriter, r *http.Request) {
 	sub := strings.TrimPrefix(r.URL.Path, "/api/mam/snapshots")
 	switch {
 	case sub == "" || sub == "/":
-		_ = os.MkdirAll(ldmSnapshotDir, 0755)
+		_ = os.MkdirAll(ldmSnapshotDir, 0o700)
 		entries, _ := os.ReadDir(ldmSnapshotDir)
 		list := make([]snapshotMeta, 0, len(entries))
 		for _, e := range entries {

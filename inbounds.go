@@ -658,12 +658,35 @@ func maskSecret(s string) string {
 }
 
 func validateInboundPortConflict(st InboundsState, skipID string, port int) error {
-	reserved := map[int]string{53: "MosDNS", 80: "m@m 面板", 7874: "Fake-IP DNS", 7890: "Mixed 代理", 9090: "Clash API", 9099: "MosDNS API"}
+	reserved := map[int]string{22: "SSH", 53: "MosDNS", 7874: "Fake-IP DNS", 7890: "Mixed 代理", 9090: "Clash API", 9099: "MosDNS API"}
+	if pp := parseListenPortFromFlag(); pp > 0 {
+		reserved[pp] = "m@m 面板"
+	} else {
+		reserved[80] = "m@m 面板"
+	}
 	if name, ok := reserved[port]; ok {
 		return fmt.Errorf("端口 %d 已被系统服务「%s」占用，请更换其他端口（如 10443 / 20880）", port, name)
 	}
+	if dpCfg := loadDataPlaneConfig(); dpCfg.Mode == "tproxy" {
+		if port == dpCfg.TProxyPort || (dpCfg.EnableIPv6 && port == tproxyIPv6Port(dpCfg)) {
+			return fmt.Errorf("端口 %d 已被 TPROXY 数据面占用，请更换其他端口", port)
+		}
+	}
 	if wgSt := loadWGState(); wgSt.Enabled && wgSt.Port == port {
 		return fmt.Errorf("端口 %d 已被 WireGuard 回家服务占用，请更换其他端口", port)
+	}
+	externalAccessMu.RLock()
+	stuns := loadExternalAccessState().STUNTunnels
+	externalAccessMu.RUnlock()
+	for _, stn := range stuns {
+		if stn.Enabled && stn.ListenPort == port {
+			return fmt.Errorf("端口 %d 已被 STUN 穿透「%s」占用，请更换其他端口", port, stn.Name)
+		}
+	}
+	for _, ec := range loadECMPState().Items {
+		if ec.Enabled && ec.LocalPort == port {
+			return fmt.Errorf("端口 %d 已被 ECMP 本地监听「%s」占用，请更换其他端口", port, ec.Name)
+		}
 	}
 	for _, it := range st.Items {
 		if it.ID != skipID && it.Port == port {
@@ -1027,6 +1050,11 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			old.Port = body.Port
+		} else if body.Enabled && !old.Enabled && old.Port >= 1 && old.Port <= 65535 {
+			if err := validateInboundPortConflict(st, sub, old.Port); err != nil {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
 		}
 		if body.Cipher != "" {
 			old.Cipher = body.Cipher
@@ -1092,9 +1120,11 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 			old.BrutalEnabled = body.BrutalEnabled
 			if old.BrutalEnabled {
 				old.MuxEnabled = true
-				if ok, detail := detectKernelTCPBrutal(); !ok {
-					writeJSON(w, 400, map[string]any{"ok": false, "error": "无法启用 TCP Brutal：" + detail + "。请先在宿主机安装并加载 tcp-brutal 内核模块"})
-					return
+				if body.Enabled {
+					if ok, detail := detectKernelTCPBrutal(); !ok {
+						writeJSON(w, 400, map[string]any{"ok": false, "error": "无法启用 TCP Brutal：" + detail + "。请先在宿主机安装并加载 tcp-brutal 内核模块"})
+						return
+					}
 				}
 				old.BrutalUpMbps, old.BrutalDownMbps = normalizeBrutalRates(body.BrutalUpMbps, body.BrutalDownMbps)
 			} else {
@@ -1124,15 +1154,16 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 	if sub != "" && r.Method == http.MethodDelete {
 		st := loadInboundsState()
 		next := make([]InboundItem, 0, len(st.Items))
-		found := false
-		for _, it := range st.Items {
-			if it.ID == sub {
-				found = true
+		var removedItem *InboundItem
+		for i := range st.Items {
+			if st.Items[i].ID == sub {
+				cp := st.Items[i]
+				removedItem = &cp
 				continue
 			}
-			next = append(next, it)
+			next = append(next, st.Items[i])
 		}
-		if !found {
+		if removedItem == nil {
 			writeJSON(w, 404, map[string]any{"ok": false, "error": "入站不存在"})
 			return
 		}
@@ -1141,7 +1172,37 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true})
+		// Auto-disable orphan IN-NAME rules referencing the deleted inbound
+		disabledRules := 0
+		linked := collectInboundLinkedRules([]InboundItem{*removedItem}, loadRulesState())
+		if orphanRules := linked[removedItem.ID]; len(orphanRules) > 0 {
+			orphanIDs := make(map[string]bool, len(orphanRules))
+			for _, lr := range orphanRules {
+				orphanIDs[lr.ID] = true
+			}
+			rs := loadRulesState()
+			changed := false
+			for i := range rs.Items {
+				if orphanIDs[rs.Items[i].ID] && rs.Items[i].Enabled {
+					rs.Items[i].Enabled = false
+					disabledRules++
+					changed = true
+				}
+			}
+			if changed {
+				rulesMu.Lock()
+				_ = saveRulesStateFile(rs)
+				rulesMu.Unlock()
+				mihomoTxnMu.Lock()
+				if raw, rerr := os.ReadFile(*mihomoCfgPath); rerr == nil {
+					if updated, uerr := replaceRulesSectionInConfig(string(raw), rs); uerr == nil {
+						_ = applyConfigWithRollbackOpts(updated, false)
+					}
+				}
+				mihomoTxnMu.Unlock()
+			}
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "disabled_rules": disabledRules})
 		return
 	}
 
