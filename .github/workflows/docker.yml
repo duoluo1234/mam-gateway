@@ -83,7 +83,7 @@ jobs:
           for arch in amd64 arm64; do
             rm -rf /tmp/panel-check && mkdir -p /tmp/panel-check
             tar -xzf "release-assets/mam-gateway-${VERSION}-linux-${arch}.tar.gz" -C /tmp/panel-check
-            BIN="$(find /tmp/panel-check -name mam-panel -type f | head -n 1)"
+            BIN="$(find /tmp/panel-check -path '*/bin/mam-panel' -type f | head -n 1)"
             REV="$(go version -m "$BIN" | awk '$1=="build" && $2 ~ /^vcs.revision=/ {sub(/^vcs.revision=/,"",$2); print $2}')"
             echo "${arch} panel vcs.revision=${REV}"
             if [ "$REV" != "$TAG_SHA" ]; then
