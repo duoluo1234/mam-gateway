@@ -1403,6 +1403,11 @@ func shouldSkipBackupFileMode2(fullPath, name string, includeSecrets, includeAut
 	if !includeSecrets && isSecretBackupRel(rel) {
 		return true
 	}
+	// Host runtime state, not configuration: restoring it on another
+	// host would restore the wrong bridge-nf-call values.
+	if rel == "etc/mam/bridge-nf-call.prev" {
+		return true
+	}
 	// Skip large transient cache dumps
 	if strings.HasSuffix(name, ".dump") || name == "cache.db" {
 		return true
@@ -2529,6 +2534,16 @@ func restoreSnapshotArchive(name string) (int, error) {
 	return res.Restored, err
 }
 
+// systemctlTimeout bounds every systemctl call in restartCoreServices:
+// an unbounded exec (shim waiting on a stuck core, systemd job queue)
+// made encrypted-backup import hang >120s with no HTTP response even
+// though files were already restored (VM206 carpet test).
+func systemctlTimeout(timeout time.Duration, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return exec.CommandContext(ctx, "systemctl", args...).CombinedOutput()
+}
+
 func restartCoreServices() error {
 	activeProxy := "mihomo"
 	if b, err := os.ReadFile("/etc/mihomo/.ldm-active-proxy"); err == nil {
@@ -2566,19 +2581,19 @@ func restartCoreServices() error {
 	initECMPManager()
 	oldProxyPIDs := coreProcPIDs(proxyProcSubstr(proxySvc))
 	// Ensure mutual exclusion before restarting active proxy core
-	_ = exec.Command("systemctl", "stop", otherSvc).Run()
-	out, err := exec.Command("systemctl", "restart", "mosdns.service", proxySvc).CombinedOutput()
+	_, _ = systemctlTimeout(30*time.Second, "stop", otherSvc)
+	out, err := systemctlTimeout(60*time.Second, "restart", "mosdns.service", proxySvc)
 	if err != nil {
 		return fmt.Errorf("%v (%s)", err, strings.TrimSpace(string(out)))
 	}
-	if exec.Command("systemctl", "is-enabled", "mam-ecmp.service").Run() == nil {
-		_ = exec.Command("systemctl", "restart", "mam-ecmp.service").Run()
+	if _, err := systemctlTimeout(10*time.Second, "is-enabled", "mam-ecmp.service"); err == nil {
+		_, _ = systemctlTimeout(30*time.Second, "restart", "mam-ecmp.service")
 	}
 	deadline := time.Now().Add(6 * time.Second)
 	for {
 		allActive := true
 		for _, svc := range []string{"mosdns.service", proxySvc} {
-			b, err := exec.Command("systemctl", "is-active", svc).Output()
+			b, err := systemctlTimeout(10*time.Second, "is-active", svc)
 			if err != nil || strings.TrimSpace(string(b)) != "active" {
 				allActive = false
 				break

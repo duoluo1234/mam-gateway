@@ -40,6 +40,7 @@ type DataPlaneCapability struct {
 	HasIP           bool   `json:"has_ip"`
 	HasKernelTProxy bool   `json:"has_kernel_tproxy"`
 	ActiveNftTable  bool   `json:"active_nft_table"`
+	Backend         string `json:"backend,omitempty"` // "nft" | "iptables"
 	Reason          string `json:"reason,omitempty"`
 }
 
@@ -203,8 +204,32 @@ func waitTProxyPortListening(port int, timeout time.Duration) bool {
 	return isLocalTCPPortListening(port) && isLocalUDPPortListening(port)
 }
 
-// probeTProxyCapability checks whether nft, ip, and kernel nft_tproxy are available
-// without modifying any live netfilter tables (uses `nft -c -f -`).
+// probeIptablesTProxy: legacy backend for kernels without nf_tables
+// (vendor OpenWrt 21.02/4.9 实测: 无 nf_tables/kmod-nft-*, 但有
+// xt_TPROXY + xt_socket). Capability is read from /proc netfilter
+// target/match registries, no live table is touched.
+func probeIptablesTProxy() bool {
+	if _, err := exec.LookPath("iptables"); err != nil {
+		return false
+	}
+	targets, err1 := os.ReadFile("/proc/net/ip_tables_targets")
+	matches, err2 := os.ReadFile("/proc/net/ip_tables_matches")
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	has := func(b []byte, name string) bool {
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.TrimSpace(line) == name {
+				return true
+			}
+		}
+		return false
+	}
+	return has(targets, "TPROXY") && has(matches, "socket")
+}
+
+// probeTProxyCapability checks nft backend first, then iptables legacy
+// backend, without modifying any live netfilter tables.
 func probeTProxyCapability() DataPlaneCapability {
 	cap := DataPlaneCapability{}
 	nftPath, err := exec.LookPath("nft")
@@ -215,38 +240,58 @@ func probeTProxyCapability() DataPlaneCapability {
 	if err == nil && ipPath != "" {
 		cap.HasIP = true
 	}
-	if !cap.HasNft {
-		cap.Reason = "未检测到 nftables (nft) 工具，当前环境仅支持 TUN 模式"
-		return cap
-	}
 	if !cap.HasIP {
-		cap.Reason = "未检测到 iproute2 (ip) 工具，无法配置策略路由"
+		cap.Reason = "未检测到 iproute2 (ip) 工具，无法配置策略路由（方向：OpenWrt opkg/apk install ip-full）"
 		return cap
 	}
-
-	// Check if our managed table is currently loaded
-	if err := exec.Command(nftPath, "list", "table", "inet", tproxyNftTableName).Run(); err == nil {
-		cap.ActiveNftTable = true
+	if cap.HasNft {
+		if err := exec.Command(nftPath, "list", "table", "inet", tproxyNftTableName).Run(); err == nil {
+			cap.ActiveNftTable = true
+		}
+		// Dry-run validate kernel support via `nft -c -f -`. TPROXY rules need
+		// BOTH nft_tproxy (tproxy statement) and nft_socket (socket transparent
+		// statement); probe separately so the reason names the missing kmod.
+		probes := []struct{ stmt, kmod string }{
+			{"meta l4proto tcp tproxy ip to :7893 meta mark set 0x1 accept", "kmod-nft-tproxy"},
+			{"meta l4proto { tcp, udp } socket transparent 1 meta mark set 0x1 accept", "kmod-nft-socket"},
+		}
+		nftOK := true
+		for _, pr := range probes {
+			probeScript := "table inet __mam_tproxy_probe {\n  chain p {\n    type filter hook prerouting priority mangle; policy accept;\n    " + pr.stmt + "\n  }\n}\n"
+			cmd := exec.Command(nftPath, "-c", "-f", "-")
+			cmd.Stdin = strings.NewReader(probeScript)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				nftOK = false
+				msg := strings.TrimSpace(string(out))
+				if len(msg) > 160 {
+					msg = msg[:160]
+				}
+				cap.Reason = "nft 后端缺 " + pr.kmod + " 模块"
+				if msg != "" {
+					cap.Reason += " (" + msg + ")"
+				}
+				break
+			}
+		}
+		if nftOK {
+			cap.HasKernelTProxy = true
+			cap.Supported = true
+			cap.Backend = "nft"
+			cap.Reason = ""
+			return cap
+		}
 	}
-
-	// Dry-run validate nft_tproxy kernel support via `nft -c -f -`
-	probeScript := "table inet __mam_tproxy_probe {\n  chain p {\n    type filter hook prerouting priority mangle; policy accept;\n    meta l4proto tcp tproxy ip to :7893 meta mark set 0x1 accept\n  }\n}\n"
-	cmd := exec.Command(nftPath, "-c", "-f", "-")
-	cmd.Stdin = strings.NewReader(probeScript)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if len(msg) > 160 {
-			msg = msg[:160]
-		}
-		cap.Reason = "当前宿主内核不支持 nft_tproxy 模块或权限不足"
-		if msg != "" {
-			cap.Reason += " (" + msg + ")"
-		}
+	if probeIptablesTProxy() {
+		cap.HasKernelTProxy = true
+		cap.Supported = true
+		cap.Backend = "iptables"
+		cap.Reason = ""
 		return cap
 	}
-	cap.HasKernelTProxy = true
-	cap.Supported = true
+	if cap.Reason == "" {
+		cap.Reason = "未检测到 nftables 工具且 iptables xt_TPROXY 不可用"
+	}
+	cap.Reason += "；iptables 后端亦不可用（方向：OpenWrt opkg/apk install kmod-nft-tproxy kmod-nft-socket，或 kmod-ipt-tproxy iptables-mod-tproxy；厂商内核未编译 nf_tables/xt_TPROXY 时只能用 TUN 或换固件）"
 	return cap
 }
 
@@ -326,8 +371,197 @@ func renderTProxyNftRules(cfg DataPlaneConfig, panelPort int) string {
 	return sb.String()
 }
 
+// bridge-nf-call-iptables=1 (OpenWrt default) breaks TPROXY delivery for
+// LAN clients behind br-lan: bridged frames re-enter IP hooks and the
+// diverted SYN is accepted by input but never delivered to the transparent
+// listener (ListenDrops grows, no SYN-ACK; VM206 实测，关掉即通).
+// Applying TPROXY therefore forces both bridge-nf-call sysctls to 0 and
+// remembers the previous values; clearing TPROXY restores them.
+var bridgeNFCallPaths = []string{
+	"/proc/sys/net/bridge/bridge-nf-call-iptables",
+	"/proc/sys/net/bridge/bridge-nf-call-ip6tables",
+}
+
+func bridgeNFCallPrevPath() string {
+	return strings.TrimSuffix(dataPlaneStatePath, "dataplane.json") + "bridge-nf-call.prev"
+}
+
+// writeSysctl writes a /proc/sys value directly, falling back to nsenter
+// into the host mount namespace: in Docker the container /proc/sys is
+// read-only even with host networking (VM206 实测）, while nsenter -t 1
+// (compose pid: host + SYS_ADMIN/SYS_PTRACE) reaches the host value.
+func writeSysctl(path, val string) error {
+	if err := os.WriteFile(path, []byte(val+"\n"), 0o644); err == nil {
+		return nil
+	}
+	if nsenter, err := exec.LookPath("nsenter"); err == nil {
+		cmd := exec.Command(nsenter, "-t", "1", "-m", "sh", "-c", "printf '%s\n' '"+val+"' > "+path)
+		if out, err := cmd.CombinedOutput(); err == nil {
+			return nil
+		} else {
+			return fmt.Errorf("nsenter 写 %s 失败: %v (%s)", path, err, strings.TrimSpace(string(out)))
+		}
+	}
+	return fmt.Errorf("写 %s 失败且无 nsenter（Docker 部署需 pid: host + SYS_ADMIN/SYS_PTRACE）", path)
+}
+
+func disableBridgeNFCallForTProxy() {
+	prev := map[string]string{}
+	for _, path := range bridgeNFCallPaths {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			continue // no bridge netfilter module: nothing to fix
+		}
+		prev[path] = strings.TrimSpace(string(b))
+		if prev[path] != "0" {
+			if err := writeSysctl(path, "0"); err != nil {
+				log.Printf("[dataplane] 写 %s=0 失败（TPROXY 在 br-lan 后可能不通）: %v", path, err)
+			}
+		}
+	}
+	if len(prev) > 0 {
+		if b, err := json.Marshal(prev); err == nil {
+			_ = os.WriteFile(bridgeNFCallPrevPath(), b, 0o600)
+		}
+	}
+}
+
+func restoreBridgeNFCall() {
+	b, err := os.ReadFile(bridgeNFCallPrevPath())
+	if err != nil {
+		return
+	}
+	prev := map[string]string{}
+	if json.Unmarshal(b, &prev) != nil {
+		return
+	}
+	for path, val := range prev {
+		if val == "0" || val == "1" {
+			_ = writeSysctl(path, val)
+		}
+	}
+	_ = os.Remove(bridgeNFCallPrevPath())
+}
+
+// --- iptables legacy TPROXY backend (kernels without nf_tables) ---
+const (
+	iptTProxyChain = "MAM_TPROXY"
+	iptDivertChain = "MAM_DIVERT"
+)
+
+// renderIptablesTProxyCmds returns argv lists (without binary name) that
+// install the equivalent of renderTProxyNftRules via iptables/ip6tables.
+// v6 selects ip6tables rule set.
+func renderIptablesTProxyCmds(cfg DataPlaneConfig, panelPort int, v6 bool) [][]string {
+	cfg = normalizeDataPlaneConfig(cfg)
+	if panelPort <= 0 || panelPort > 65535 {
+		panelPort = 80
+	}
+	mark := fmt.Sprintf("0x%x", cfg.TProxyMark)
+	rmark := fmt.Sprintf("0x%x", cfg.RoutingMark)
+	port := strconv.Itoa(cfg.TProxyPort)
+	var cmds [][]string
+	add := func(args ...string) { cmds = append(cmds, args) }
+	// divert chain: established transparent sockets get mark + accept
+	add("-t", "mangle", "-N", iptDivertChain)
+	add("-t", "mangle", "-A", iptDivertChain, "-j", "MARK", "--set-mark", mark)
+	add("-t", "mangle", "-A", iptDivertChain, "-j", "ACCEPT")
+	add("-t", "mangle", "-N", iptTProxyChain)
+	// bypasses
+	add("-t", "mangle", "-A", iptTProxyChain, "-m", "mark", "--mark", rmark, "-j", "RETURN")
+	for _, proto := range []string{"tcp", "udp"} {
+		add("-t", "mangle", "-A", iptTProxyChain, "-p", proto, "--dport", "53", "-j", "RETURN")
+	}
+	for _, mp := range []int{22, panelPort} {
+		add("-t", "mangle", "-A", iptTProxyChain, "-p", "tcp", "--dport", strconv.Itoa(mp), "-j", "RETURN")
+	}
+	bypass := []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4"}
+	if v6 {
+		bypass = []string{"::1/128", "fd00::/8", "fe80::/10", "ff00::/8"}
+	}
+	for _, cidr := range bypass {
+		add("-t", "mangle", "-A", iptTProxyChain, "-d", cidr, "-j", "RETURN")
+	}
+	for _, proto := range []string{"tcp", "udp"} {
+		add("-t", "mangle", "-A", iptTProxyChain, "-p", proto, "-j", "TPROXY", "--on-port", port, "--tproxy-mark", mark+"/"+mark)
+	}
+	// hook into PREROUTING: divert first, then tproxy chain
+	for _, proto := range []string{"tcp", "udp"} {
+		add("-t", "mangle", "-A", "PREROUTING", "-p", proto, "-m", "socket", "--transparent", "-j", iptDivertChain)
+		add("-t", "mangle", "-A", "PREROUTING", "-p", proto, "-j", iptTProxyChain)
+	}
+	// input guard: direct hits on tproxy port without mark are dropped
+	for _, proto := range []string{"tcp", "udp"} {
+		add("-A", "INPUT", "-p", proto, "--dport", port, "-m", "mark", "!", "--mark", mark, "-j", "DROP")
+	}
+	return cmds
+}
+
+func clearIptablesTProxy(cfg DataPlaneConfig) {
+	cfg = normalizeDataPlaneConfig(cfg)
+	port := strconv.Itoa(cfg.TProxyPort)
+	mark := fmt.Sprintf("0x%x", cfg.TProxyMark)
+	for _, bin := range []string{"iptables", "ip6tables"} {
+		path, err := exec.LookPath(bin)
+		if err != nil {
+			continue
+		}
+		run := func(args ...string) { _ = exec.Command(path, args...).Run() }
+		for i := 0; i < 4; i++ {
+			for _, proto := range []string{"tcp", "udp"} {
+				run("-t", "mangle", "-D", "PREROUTING", "-p", proto, "-m", "socket", "--transparent", "-j", iptDivertChain)
+				run("-t", "mangle", "-D", "PREROUTING", "-p", proto, "-j", iptTProxyChain)
+				run("-D", "INPUT", "-p", proto, "--dport", port, "-m", "mark", "!", "--mark", mark, "-j", "DROP")
+			}
+		}
+		for _, chain := range []string{iptTProxyChain, iptDivertChain} {
+			run("-t", "mangle", "-F", chain)
+			run("-t", "mangle", "-X", chain)
+		}
+	}
+}
+
+func applyIptablesTProxy(cfg DataPlaneConfig) error {
+	cfg = normalizeDataPlaneConfig(cfg)
+	sets := []struct {
+		bin string
+		v6  bool
+	}{{"iptables", false}}
+	if cfg.EnableIPv6 {
+		sets = append(sets, struct {
+			bin string
+			v6  bool
+		}{"ip6tables", true})
+	}
+	for _, s := range sets {
+		path, err := exec.LookPath(s.bin)
+		if err != nil {
+			if s.v6 {
+				continue
+			}
+			return fmt.Errorf("未找到 iptables 命令（方向：OpenWrt opkg install iptables iptables-mod-tproxy kmod-ipt-tproxy）")
+		}
+		for _, args := range renderIptablesTProxyCmds(cfg, parseListenPortFromFlag(), s.v6) {
+			// -N fails if chain exists after clear race; tolerate only that
+			if out, err := exec.Command(path, args...).CombinedOutput(); err != nil {
+				if len(args) >= 3 && args[2] == "-N" {
+					continue
+				}
+				if s.v6 {
+					log.Printf("[dataplane] ip6tables TPROXY 规则失败（IPv6 降级）: %v (%s)", err, strings.TrimSpace(string(out)))
+					break
+				}
+				return fmt.Errorf("加载 iptables TPROXY 规则失败: %v (%s)", err, strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	return nil
+}
+
 func clearTProxyNetRules(cfg DataPlaneConfig) {
 	cfg = normalizeDataPlaneConfig(cfg)
+	restoreBridgeNFCall()
+	clearIptablesTProxy(cfg)
 	if nftPath, err := exec.LookPath("nft"); err == nil {
 		_ = exec.Command(nftPath, "delete", "table", "inet", tproxyNftTableName).Run()
 	}
@@ -351,22 +585,32 @@ func clearTProxyNetRules(cfg DataPlaneConfig) {
 
 func applyTProxyNetRules(cfg DataPlaneConfig) error {
 	cfg = normalizeDataPlaneConfig(cfg)
-	nftPath, err := exec.LookPath("nft")
-	if err != nil {
-		return fmt.Errorf("未找到 nft 命令")
-	}
 	ipPath, err := exec.LookPath("ip")
 	if err != nil {
-		return fmt.Errorf("未找到 ip 命令")
+		return fmt.Errorf("未找到 ip 命令（方向：OpenWrt opkg/apk install ip-full）")
+	}
+	capability := probeTProxyCapability()
+	if !capability.Supported {
+		return fmt.Errorf("TPROXY 不可用: %s", capability.Reason)
 	}
 
 	clearTProxyNetRules(cfg)
+	disableBridgeNFCallForTProxy()
 
-	rules := renderTProxyNftRules(cfg, parseListenPortFromFlag())
-	cmd := exec.Command(nftPath, "-f", "-")
-	cmd.Stdin = bytes.NewBufferString(rules)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("加载 nftables TPROXY 规则失败: %v (%s)", err, strings.TrimSpace(string(out)))
+	if capability.Backend == "iptables" {
+		if err := applyIptablesTProxy(cfg); err != nil {
+			clearTProxyNetRules(cfg)
+			return err
+		}
+	} else {
+		nftPath, _ := exec.LookPath("nft")
+		rules := renderTProxyNftRules(cfg, parseListenPortFromFlag())
+		cmd := exec.Command(nftPath, "-f", "-")
+		cmd.Stdin = bytes.NewBufferString(rules)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			clearTProxyNetRules(cfg)
+			return fmt.Errorf("加载 nftables TPROXY 规则失败: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
 	}
 
 	markStr := fmt.Sprintf("0x%x", cfg.TProxyMark)
@@ -477,9 +721,9 @@ func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
 		cfg := loadDataPlaneConfig()
 		cap := probeTProxyCapability()
 		writeJSON(w, 200, map[string]any{
-			"ok":         true,
-			"config":     cfg,
-			"capability": cap,
+			"ok":          true,
+			"config":      cfg,
+			"capability":  cap,
 			"active_core": getBackendInfo().Active,
 		})
 		return
@@ -631,7 +875,7 @@ func handleDataPlaneAPI(w http.ResponseWriter, r *http.Request) {
 
 		msg := "已切换至 TUN 通用数据面模式（已清理 TPROXY 规则）"
 		if newCfg.Mode == "tproxy" {
-			msg = fmt.Sprintf("已切换至 TPROXY 极速数据面模式（端口 :%d，nftables 规则已挂载）", newCfg.TProxyPort)
+			msg = fmt.Sprintf("已切换至 TPROXY 极速数据面模式（端口 :%d，%s 规则已挂载）", newCfg.TProxyPort, probeTProxyCapability().Backend)
 		}
 		writeJSON(w, 200, map[string]any{
 			"ok":         true,

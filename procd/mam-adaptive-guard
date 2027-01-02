@@ -1,0 +1,80 @@
+#!/bin/sh
+# m@m adaptive side-router guard for OpenWrt native (procd) installs.
+# Same job as docker/entrypoint.sh ensure_side_router_adaptive():
+# Mihomo TUN auto-route only captures local traffic (iif lo lookup 2022);
+# LAN forwarded traffic would NAT-direct and bypass the proxy. This loop
+# adds `ip rule priority 8999 from <LAN subnet> lookup 2022` (table 2022
+# excludes private ranges, so private/return traffic falls back to main)
+# and re-adds fw4 input/forward utun allow rules after every fw4 reload.
+# POSIX sh (BusyBox ash) only; no bashisms.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+log() { echo "[mam-guard] $*"; }
+
+ensure_once() {
+	# fw4 allow utun (skip when no fw4)
+	if command -v nft >/dev/null 2>&1 && nft list table inet fw4 >/dev/null 2>&1; then
+		# Capture-then-match, never `| grep -q`: early-exit grep triggers
+		# SIGPIPE and the check misfires, re-inserting every round
+		# (measured 25 duplicate rules on VM206).
+		fw4_input="$(nft list chain inet fw4 input 2>/dev/null)"
+		fw4_forward="$(nft list chain inet fw4 forward 2>/dev/null)"
+		case "$fw4_input" in
+		*mam-utun-input*) ;;
+		*) nft insert rule inet fw4 input iifname "utun" accept comment '"mam-utun-input"' >/dev/null 2>&1 ;;
+		esac
+		case "$fw4_forward" in
+		*mam-utun-fwd-in*) ;;
+		*) nft insert rule inet fw4 forward iifname "utun" accept comment '"mam-utun-fwd-in"' >/dev/null 2>&1 ;;
+		esac
+		case "$fw4_forward" in
+		*mam-utun-fwd-out*) ;;
+		*) nft insert rule inet fw4 forward oifname "utun" accept comment '"mam-utun-fwd-out"' >/dev/null 2>&1 ;;
+		esac
+	fi
+	# LAN forwarding capture: only once utun + table 2022 exist,
+	# otherwise the rule would black-hole LAN traffic.
+	ip link show utun >/dev/null 2>&1 || return 0
+	[ -n "$(ip route show table 2022 2>/dev/null | head -n 1)" ] || return 0
+	wan_if="$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev" && $(i+1)!="utun") {print $(i+1); exit}}')"
+	candidates=""
+	while read -r _ ifname _ cidr _rest; do
+		case "$ifname" in lo|utun|docker*|veth*|wg*|tailscale*|zt*) continue ;; esac
+		case "$cidr" in 198.18.*|169.254.*|127.*) continue ;; esac
+		subnet="$(echo "$cidr" | awk -F/ '{split($1,a,"."); p=$2; m=(p==0?0:4294967296-2^(32-p)); ip=a[1]*16777216+a[2]*65536+a[3]*256+a[4]; n=ip-(ip%(4294967296-m)); printf "%d.%d.%d.%d/%d", int(n/16777216)%256, int(n/65536)%256, int(n/256)%256, n%256, p}')"
+		[ -n "$subnet" ] && candidates="${candidates}${ifname} ${subnet}
+"
+	done <<EOF
+$(ip -4 -o addr show scope global 2>/dev/null)
+EOF
+	# With a separate LAN interface exclude WAN (main-router / side-router
+	# forms); single-interface host: that interface is the LAN.
+	nonwan=""
+	while read -r ifname subnet; do
+		[ -z "${ifname:-}" ] && continue
+		[ "$ifname" != "$wan_if" ] && nonwan="${nonwan}${ifname} ${subnet}
+"
+	done <<EOF
+$candidates
+EOF
+	[ -n "$nonwan" ] && candidates="$nonwan"
+	while read -r ifname subnet; do
+		[ -z "${ifname:-}" ] || [ -z "${subnet:-}" ] && continue
+		existing="$(ip rule show priority 8999 2>/dev/null)"
+		case "$existing" in
+		*"from ${subnet} lookup 2022"*) continue ;;
+		esac
+		if ip rule add priority 8999 from "$subnet" lookup 2022 >/dev/null 2>&1; then
+			log "LAN ${subnet} (${ifname}) forwarding captured into TUN table 2022"
+		fi
+	done <<EOF
+$candidates
+EOF
+}
+
+log "started (fw4 utun allow + LAN capture, 5s guard loop)"
+while :; do
+	ensure_once
+	sleep 5
+done

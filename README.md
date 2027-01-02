@@ -2,7 +2,7 @@
 
 **100% 开源全平台三核透明代理网关与智能 DNS 牵引控制面** — `MosDNS v5 + Mihomo / sing-box / reF1nd`
 
-`m@m` 将开源高性能 **MosDNS v5**（解析层分流牵引引擎）与 **Mihomo (Meta)** / **sing-box 官方版** / **sing-box reF1nd**（数据面硬互斥透明代理内核）深度解耦整合，提供全中文 Liquid Glass 统一控制面（6 大模块化导航：`概览 / 监控 / 出口 / 入站 / DNS / 设置` + 侧栏一体化三核与解析模式快捷切换卡），原生支持 **PVE LXC、KVM 虚拟机、物理机（systemd / OpenRC / OpenWrt procd）与 Docker（`amd64` + `arm64`）**，已实测完整对接 **RouterOS v7、OpenWrt 24.10 / 25.12、ImmortalWrt 25.12 与爱快 iKuai 3.x/4.0**。
+`m@m` 将开源高性能 **MosDNS v5**（解析层分流牵引引擎）与 **Mihomo (Meta)** / **sing-box 官方版** / **sing-box reF1nd**（数据面硬互斥透明代理内核）深度解耦整合，提供全中文 Liquid Glass 统一控制面（6 大模块化导航：`概览 / 监控 / 出口 / 入站 / DNS / 设置` + 侧栏一体化三核与解析模式快捷切换卡），原生支持 **PVE LXC、KVM 虚拟机、物理机（systemd / OpenWrt procd）与 Docker（`amd64` + `arm64`）**，已实测完整对接 **RouterOS v7、OpenWrt 24.10 / 25.12、ImmortalWrt 25.12 与爱快 iKuai 3.x/4.0**。
 
 ---
 
@@ -145,7 +145,7 @@
 
 ### 方式一：GitHub 一键在线安装 / 无损升级（推荐 · LXC / VM / 物理机）
 
-自动识别 `amd64 / arm64`，从 GitHub Releases 拉取最新版 `mam-panel` 并强制做 **`SHA256SUMS.txt` 校验**，按需自动安装 `MosDNS v5` / `Mihomo` / `sing-box`、离线规则集与全部 `systemd` 服务（重复执行为无损升级，绝不覆盖已有订阅与配置）：
+自动识别 `amd64 / arm64`，从 GitHub Releases 拉取最新版 `mam-panel` 并强制做 **`SHA256SUMS.txt` 校验**，按需自动安装 `MosDNS v5` / `Mihomo` / `sing-box`、离线规则集与全部服务（systemd 系统写 systemd 单元，OpenWrt 写 procd init.d 五服务并开机自启；重复执行为无损升级，绝不覆盖已有订阅与配置）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo bash
@@ -168,6 +168,19 @@ curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install
 ```
 
 部署完成后访问 **`http://<网关IP>/`**，首次初始化请通过 `sudo cat /etc/mam/.bootstrap-token` 获取 `0600` 引导码设置面板管理员密码。
+
+**OpenWrt 原生安装（procd，不用 Docker）**：以 root SSH 登录后执行（无需预装 bash/curl，脚本经 opkg/apk 自动补齐；无 sudo）：
+
+```sh
+wget -qO- https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sh
+```
+
+- 服务以 procd 托管：`mosdns / mihomo / sing-box / mam-ecmp / mam-panel` 五个 `/etc/init.d/` 脚本，开机自启、崩溃自动拉起（respawn）；面板经内置 `systemctl` 兼容层驱动核心，日志在 `/var/log/mam/`。
+- 面板 80 被 LuCI 占用时自动让 8080（再被占继续 8081…），LuCI 不受影响。
+- 安装时询问是否将 dnsmasq 迁至 5353 释放 53 给 MosDNS（默认否，选是才迁；非交互加 `MAM_MOVE_DNSMASQ=1`）。迁移在服务注册后执行并验收 MosDNS 接管 53，不应答自动回滚 dnsmasq，不留 DNS 空窗。选否时 MosDNS 改听 5353。
+- LAN 转发捕获与 fw4 utun 放行由守护进程自动补齐（同 Docker 形态），客户端网关/DNS 指本机 LAN IP 即可。
+- **全环境检测缺啥补啥**：安装先检测工具（bash/curl/openssl/ip/iptables/ethtool/wg/qrencode 等）与内核模块（kmod-tun、TPROXY 两后端），经 apt/dnf/yum/opkg/apk 自动补齐并复检；必需项补不上中止并指方向（不改动现有服务/DNS），可选功能补不上只警告降级。TPROXY 双后端：新内核走 nftables（kmod-nft-tproxy+kmod-nft-socket），老厂商内核（如 OpenWrt 21.02/4.9 无 nf_tables）自动走 iptables xt_TPROXY+xt_socket（kmod-ipt-tproxy+iptables-mod-tproxy），面板按探针自动选用。GeoSite.dat/geoip.metadb 随发布包内置并钉版校验，首启不联网下载。
+- 卸载：`wget -qO- https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sh -s -- --uninstall`（保留配置）
 
 ### 方式二：Docker Compose 容器化部署
 

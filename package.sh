@@ -43,22 +43,70 @@ echo "${GEOIP_SHA256}  rules/geoip.metadb" | sha256sum -c - >/dev/null || {
   exit 1
 }
 cp -p rules/geoip.metadb "$STAGE/rules/geoip.metadb"
+if [[ ! -s rules/geosite.dat ]]; then
+  echo "ERROR: 缺少 rules/geosite.dat（须按 cores.lock GEOSITE_SHA256 钉版预置，拒绝 latest 兜底下载）" >&2
+  exit 1
+fi
+echo "${GEOSITE_SHA256}  rules/geosite.dat" | sha256sum -c - >/dev/null || {
+  echo "ERROR: rules/geosite.dat 摘要与 cores.lock 不符，请按 bump 流程更新 cores.lock" >&2
+  exit 1
+}
+cp -p rules/geosite.dat "$STAGE/rules/geosite.dat"
 cp -p docker/mihomo-default.yaml "$STAGE/docker/mihomo-default.yaml"
 cp -p docker/Dockerfile docker/docker-compose.yml docker/entrypoint.sh docker/systemctl docker/journalctl "$STAGE/docker/"
+mkdir -p "$STAGE/procd/init.d"
+cp -p procd/mam-systemctl procd/mam-journalctl procd/mam-adaptive-guard "$STAGE/procd/"
+cp -p procd/init.d/mosdns procd/init.d/mihomo procd/init.d/sing-box procd/init.d/mam-ecmp procd/init.d/mam-panel "$STAGE/procd/init.d/"
 cp -p LICENSE README.md THIRD_PARTY_NOTICES.md cores.lock "$STAGE/"
 
 echo ">>> [4/5] 生成全平台通用 install.sh (支持 LXC / VM / 物理机 / systemd)..."
 cat > "$STAGE/install.sh" <<'EOF'
 #!/usr/bin/env bash
+# OpenWrt 默认只有 ash 且常无 bash：被 sh 执行时自动补齐 bash 后重执行。
+# 以下 bootstrap 必须保持 ash 兼容。
+if [ -z "${BASH_VERSION:-}" ]; then
+  if ! command -v bash >/dev/null 2>&1; then
+    echo "-> 未检测到 bash，自动补齐（OpenWrt opkg/apk）..."
+    if command -v opkg >/dev/null 2>&1; then
+      opkg update >/dev/null 2>&1 || true
+      opkg install bash curl ca-bundle >/dev/null 2>&1 || true
+    elif command -v apk >/dev/null 2>&1; then
+      apk add --no-cache bash curl ca-certificates >/dev/null 2>&1 || true
+    fi
+  fi
+  if command -v bash >/dev/null 2>&1 && [ -f "$0" ]; then
+    exec bash "$0" "$@"
+  fi
+  echo "❌ 缺少 bash 且自动补齐失败。方向：opkg update && opkg install bash curl ca-bundle 后重跑" >&2
+  exit 1
+fi
 set -euo pipefail
 
 if [[ "$(id -u)" -ne 0 ]]; then
-  echo "请使用 root 权限运行: sudo bash install.sh" >&2
+  echo "请使用 root 权限运行: sudo bash install.sh（OpenWrt 直接以 root 运行 sh install.sh）" >&2
   exit 1
 fi
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
+MAM_PORT_EXPLICIT="${MAM_PORT:+1}"
 MAM_PORT="${MAM_PORT:-80}"
+port_in_use() {
+  local hex
+  hex="$(printf '%04X' "$1")"
+  grep -qiE "^[ ]*[0-9]+:[ ]+[0-9A-F]+:${hex}[ ]+" /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 2>/dev/null
+}
+if [[ -z "$MAM_PORT_EXPLICIT" ]] && port_in_use 80; then
+  for cand in 8080 8081 8082 8083 8084 8085 8086 8087 8088 8089 18080; do
+    if ! port_in_use "$cand"; then MAM_PORT="$cand"; break; fi
+  done
+  echo "-> :80 已被占用（OpenWrt LuCI？），面板自动让至 :${MAM_PORT}"
+fi
+INIT_SYSTEM="none"
+if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+  INIT_SYSTEM="systemd"
+elif [[ -f /etc/openwrt_release && -f /etc/rc.common && -d /etc/init.d ]]; then
+  INIT_SYSTEM="procd"
+fi
 
 echo "=============================================================="
 echo "  m@m Gateway 全平台离线一体化安装 / 无损升级脚本"
@@ -76,6 +124,15 @@ if command -v apt-get >/dev/null 2>&1; then
     DEBIAN_FRONTEND=noninteractive apt-get update -o Acquire::Check-Valid-Until=false -qq || true
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${MISSING[@]}" || true
   fi
+elif command -v opkg >/dev/null 2>&1; then
+  opkg update >/dev/null 2>&1 || true
+  for pkg in bash curl ca-bundle openssl-util coreutils-sha256sum libelf1 ip-full iptables-nft iptables-mod-tproxy ethtool wireguard-tools qrencode kmod-tun kmod-nft-tproxy kmod-nft-socket kmod-ipt-tproxy; do
+    opkg install "$pkg" >/dev/null 2>&1 || echo "   ⚠️ 依赖 ${pkg} 安装失败（源无此包？），相关功能可能不可用，方向：opkg update 后手动 opkg install ${pkg}"
+  done
+elif command -v apk >/dev/null 2>&1; then
+  for pkg in bash curl ca-certificates openssl coreutils iproute2 iptables nftables util-linux ethtool wireguard-tools qrencode kmod-tun kmod-nft-tproxy kmod-nft-socket kmod-ipt-tproxy iptables-mod-tproxy; do
+    apk add --no-cache "$pkg" >/dev/null 2>&1 || echo "   ⚠️ 依赖 ${pkg} 安装失败（源无此包？），相关功能可能不可用，方向：手动 apk add ${pkg}"
+  done
 fi
 
 echo "[2/7] 释放 :53 端口（如存在 systemd-resolved 冲突）..."
@@ -88,10 +145,10 @@ if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
 fi
 
 echo "[3/7] 安装核心二进制到 /usr/local/bin/..."
-install -m 0755 "$DIR/bin/mosdns" /usr/local/bin/mosdns
-install -m 0755 "$DIR/bin/mihomo" /usr/local/bin/mihomo
-install -m 0755 "$DIR/bin/sing-box" /usr/local/bin/sing-box
-install -m 0755 "$DIR/bin/mam-panel" /usr/local/bin/mam-panel
+cp -f "$DIR/bin/mosdns" /usr/local/bin/mosdns && chmod 0755 /usr/local/bin/mosdns
+cp -f "$DIR/bin/mihomo" /usr/local/bin/mihomo && chmod 0755 /usr/local/bin/mihomo
+cp -f "$DIR/bin/sing-box" /usr/local/bin/sing-box && chmod 0755 /usr/local/bin/sing-box
+cp -f "$DIR/bin/mam-panel" /usr/local/bin/mam-panel && chmod 0755 /usr/local/bin/mam-panel
 
 echo "[4/7] 初始化 MosDNS / Mihomo / sing-box 配置与离线规则（不覆盖已有配置）..."
 mkdir -p /etc/mosdns/rules /etc/mihomo/rules /etc/mihomo/providers /etc/sing-box /etc/wireguard /etc/mam /var/lib/mam /var/lib/ldm/snapshots
@@ -105,6 +162,7 @@ for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_
 done
 [[ -f /etc/mihomo/config.yaml ]] || cp -p "$DIR/docker/mihomo-default.yaml" /etc/mihomo/config.yaml
 [[ -s /etc/mihomo/geoip.metadb ]] || [[ ! -f "$DIR/rules/geoip.metadb" ]] || cp -p "$DIR/rules/geoip.metadb" /etc/mihomo/geoip.metadb
+[[ -s /etc/mihomo/GeoSite.dat ]] || [[ ! -f "$DIR/rules/geosite.dat" ]] || cp -p "$DIR/rules/geosite.dat" /etc/mihomo/GeoSite.dat
 chown -R root:root /etc/mihomo /etc/mosdns 2>/dev/null || true
 chmod 600 /etc/mihomo/config.yaml 2>/dev/null || true
 
@@ -253,8 +311,9 @@ iptables -P FORWARD ACCEPT >/dev/null 2>&1 || true
 iptables -C FORWARD -d 198.18.0.0/15 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable >/dev/null 2>&1 || \
   iptables -I FORWARD 1 -d 198.18.0.0/15 -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable >/dev/null 2>&1 || true
 
-echo "[6/7] 注册系统守护服务 (自动适配 systemd / OpenRC / OpenWrt procd)..."
-if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+echo "[6/7] 注册系统守护服务 (自动适配 systemd / OpenWrt procd，当前: ${INIT_SYSTEM})..."
+if [[ "$INIT_SYSTEM" == "systemd" ]]; then
+mkdir -p /etc/systemd/system
 cat > /etc/systemd/system/mosdns.service <<'UNIT'
 [Unit]
 Description=m@m MosDNS v5 Smart DNS Engine
@@ -355,10 +414,65 @@ systemctl stop sing-box.service 2>/dev/null || true
 systemctl restart mihomo.service
 systemctl restart mam-ecmp.service
 systemctl restart mam-panel.service
+elif [[ "$INIT_SYSTEM" == "procd" ]]; then
+  echo "    OpenWrt procd：写入 init.d 五服务 + systemctl/journalctl 兼容层..."
+  mkdir -p /var/log/mam /usr/local/bin
+  for svc in mosdns mihomo sing-box mam-ecmp mam-panel; do
+    sed -e "s/__MAM_PORT__/${MAM_PORT}/g" -e "s/__MOSDNS_API_PORT__/9099/g" -e "s/__MIHOMO_API_PORT__/9090/g" \
+      "$DIR/procd/init.d/${svc}" > "/etc/init.d/${svc}"
+    chmod 0755 "/etc/init.d/${svc}"
+  done
+  cp -f "$DIR/procd/mam-adaptive-guard" /usr/local/bin/mam-adaptive-guard && chmod 0755 /usr/local/bin/mam-adaptive-guard
+  if [[ ! -e /usr/bin/systemctl ]] || grep -q 'mam-systemctl-shim' /usr/bin/systemctl 2>/dev/null; then
+    cp -f "$DIR/procd/mam-systemctl" /usr/bin/systemctl && chmod 0755 /usr/bin/systemctl
+  fi
+  if [[ ! -e /usr/bin/journalctl ]] || grep -q 'mam-journalctl-shim' /usr/bin/journalctl 2>/dev/null; then
+    cp -f "$DIR/procd/mam-journalctl" /usr/bin/journalctl && chmod 0755 /usr/bin/journalctl
+  fi
+  for svc in mosdns mam-ecmp mam-panel mihomo; do /etc/init.d/${svc} enable >/dev/null 2>&1 || true; done
+  /etc/init.d/sing-box disable >/dev/null 2>&1 || true
+  echo "[7/7] 启动核心服务 (procd)..."
+  # MosDNS 固定听 :53：dnsmasq 占 53 时迁移至 5353 并验收，不应答回滚防断 DNS
+  DNSMASQ_CHANGED=0
+  if [[ "${MAM_MOVE_DNSMASQ:-1}" == "1" ]] && command -v uci >/dev/null 2>&1; then
+    dm_port="$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null || true)"
+    if [[ -z "$dm_port" || "$dm_port" == "53" ]]; then
+      lan_ip="$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 || true)"
+      uci set dhcp.@dnsmasq[0].port='5353'
+      if [[ -n "$lan_ip" ]]; then
+        uci -q del_list dhcp.lan.dhcp_option="6,${lan_ip}" 2>/dev/null || true
+        uci add_list dhcp.lan.dhcp_option="6,${lan_ip}"
+      fi
+      uci commit dhcp
+      /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+      DNSMASQ_CHANGED=1
+      echo "    dnsmasq 已迁至 :5353（DHCP 保留），:53 交 MosDNS"
+    fi
+  fi
+  /etc/init.d/mosdns restart || true
+  if [[ "$DNSMASQ_CHANGED" == "1" ]]; then
+    ok=0
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      if port_in_use 53 && port_in_use 9099; then ok=1; break; fi
+      sleep 1
+    done
+    if [[ "$ok" != "1" ]]; then
+      echo "❌ MosDNS 未能在 :53 应答，回滚 dnsmasq 防全屋 DNS 中断。方向：看 /var/log/mam/mosdns.log" >&2
+      uci -q delete dhcp.@dnsmasq[0].port || true
+      uci commit dhcp
+      /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+      exit 1
+    fi
+    echo "    ✅ MosDNS 已接管 :53"
+  fi
+  /etc/init.d/sing-box stop >/dev/null 2>&1 || true
+  /etc/init.d/mihomo restart
+  /etc/init.d/mam-ecmp restart
+  /etc/init.d/mam-panel restart
 else
-  echo "    未检测到 systemd，自动安装轻量 systemctl/journalctl 兼容层 (适配 Alpine / OpenWrt / 无 systemd 容器)..."
-  install -m 0755 "$DIR/docker/systemctl" /usr/local/bin/systemctl
-  install -m 0755 "$DIR/docker/journalctl" /usr/local/bin/journalctl
+  echo "    未检测到 systemd/procd，自动安装轻量 systemctl/journalctl 兼容层 (无自启，仅当前会话守护)..."
+  cp -f "$DIR/docker/systemctl" /usr/local/bin/systemctl && chmod 0755 /usr/local/bin/systemctl
+  cp -f "$DIR/docker/journalctl" /usr/local/bin/journalctl && chmod 0755 /usr/local/bin/journalctl
   echo "[7/7] 启动核心服务 (非 systemd 守护模式)..."
   systemctl restart mosdns.service
   systemctl stop sing-box.service 2>/dev/null || true

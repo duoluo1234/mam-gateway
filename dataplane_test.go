@@ -128,3 +128,20 @@ func TestValidateTProxyPortConflicts(t *testing.T) {
 		t.Fatalf("expected port 7893 valid, got: %v", err)
 	}
 }
+
+func TestRenderIptablesTProxyCmds(t *testing.T) {
+	cfg := defaultDataPlaneConfig()
+	cfg.Mode = "tproxy"
+	joined := ""
+	for _, c := range renderIptablesTProxyCmds(cfg, 8080, false) {
+		joined += strings.Join(c, " ") + "\n"
+	}
+	for _, want := range []string{"MAM_TPROXY", "MAM_DIVERT", "-m socket --transparent", "-j TPROXY --on-port 7893", "192.168.0.0/16", "--dport 53", "--dport 8080", "INPUT"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("iptables cmds missing %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "198.18.0.0") {
+		t.Fatalf("fake-ip range must not be bypassed:\n%s", joined)
+	}
+}

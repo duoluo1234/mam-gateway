@@ -1,0 +1,29 @@
+#!/bin/sh /etc/rc.common
+# m@m Gateway Panel (OpenWrt procd)
+# Placeholders __MAM_PORT__/__MOSDNS_API_PORT__/__MIHOMO_API_PORT__ are
+# substituted by install.sh; do not edit the installed copy by hand,
+# re-run install.sh with MAM_PORT=... instead.
+START=99
+STOP=10
+USE_PROCD=1
+
+start_service() {
+	mkdir -p /var/log/mam
+	procd_open_instance panel
+	procd_set_param command /bin/sh -c 'umask 0077; exec >>/var/log/mam/mam-panel.log 2>&1; exec /usr/local/bin/mam-panel -listen :__MAM_PORT__ -mosdns-api http://127.0.0.1:__MOSDNS_API_PORT__ -mihomo-api http://127.0.0.1:__MIHOMO_API_PORT__ -mihomo-config /etc/mihomo/config.yaml'
+	procd_set_param env GOGC=60 GOMEMLIMIT=192MiB PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+	procd_set_param respawn 3600 5 0
+	procd_set_param pidfile /var/run/mam-mam-panel.pid
+	procd_set_param limits nofile="65536 65536"
+	procd_close_instance
+	# Adaptive side-router guard: fw4 utun allow + LAN forwarding capture
+	# (same job as the Docker entrypoint guard loop; without it LAN clients
+	# bypass TUN on an OpenWrt main-router / side-router host).
+	if [ -x /usr/local/bin/mam-adaptive-guard ]; then
+		procd_open_instance guard
+		procd_set_param command /usr/local/bin/mam-adaptive-guard
+		procd_set_param respawn 3600 5 0
+		procd_set_param pidfile /var/run/mam-mam-panel-guard.pid
+		procd_close_instance
+	fi
+}

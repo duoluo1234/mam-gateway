@@ -82,6 +82,10 @@ if [[ -f /opt/mam-defaults/rules.tar.gz ]] && [[ ! -s /etc/mosdns/rules/geosite_
       cp -p "/tmp/mam-rules-unpack/$f" "/etc/mosdns/rules/$f"
     fi
   done
+  # GeoSite.dat/geoip.metadb 随镜像内置（rules.tar.gz），首启落位到 Mihomo
+  # 目录，避免 GEOSITE 规则首启联网下载死锁。
+  [[ -s /etc/mihomo/GeoSite.dat ]] || [[ ! -f /tmp/mam-rules-unpack/geosite.dat ]] || cp -p /tmp/mam-rules-unpack/geosite.dat /etc/mihomo/GeoSite.dat
+  [[ -s /etc/mihomo/geoip.metadb ]] || [[ ! -f /tmp/mam-rules-unpack/geoip.metadb ]] || cp -p /tmp/mam-rules-unpack/geoip.metadb /etc/mihomo/geoip.metadb
   rm -rf /tmp/mam-rules-unpack
 else
   for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_cn.txt ad_block.txt geoip_cn.txt; do
@@ -290,15 +294,20 @@ MAM_FORM_LOGGED=""
 ensure_side_router_adaptive() {
   # fw4 放行 utun（OpenWrt 形态；无 fw4 时跳过）
   if command -v nft >/dev/null 2>&1 && nft list table inet fw4 >/dev/null 2>&1; then
-    if ! nft list chain inet fw4 input 2>/dev/null | grep -q 'mam-utun-input'; then
-      nft insert rule inet fw4 input iifname "utun" accept comment '"mam-utun-input"' >/dev/null 2>&1 || true
-    fi
-    if ! nft list chain inet fw4 forward 2>/dev/null | grep -q 'mam-utun-fwd-in'; then
-      nft insert rule inet fw4 forward iifname "utun" accept comment '"mam-utun-fwd-in"' >/dev/null 2>&1 || true
-    fi
-    if ! nft list chain inet fw4 forward 2>/dev/null | grep -q 'mam-utun-fwd-out'; then
-      nft insert rule inet fw4 forward oifname "utun" accept comment '"mam-utun-fwd-out"' >/dev/null 2>&1 || true
-    fi
+    # 不用 grep -q 收尾：匹配后提前退出触发 SIGPIPE，pipefail 下整条管道
+    # 误报失败 -> 每 5 秒重复插入（VM206 实测堆积 25 条）。捕获变量判断。
+    local fw4_input fw4_forward
+    fw4_input="$(nft list chain inet fw4 input 2>/dev/null || true)"
+    fw4_forward="$(nft list chain inet fw4 forward 2>/dev/null || true)"
+    case "$fw4_input" in *mam-utun-input*) ;; *)
+      nft insert rule inet fw4 input iifname "utun" accept comment '"mam-utun-input"' >/dev/null 2>&1 || true ;;
+    esac
+    case "$fw4_forward" in *mam-utun-fwd-in*) ;; *)
+      nft insert rule inet fw4 forward iifname "utun" accept comment '"mam-utun-fwd-in"' >/dev/null 2>&1 || true ;;
+    esac
+    case "$fw4_forward" in *mam-utun-fwd-out*) ;; *)
+      nft insert rule inet fw4 forward oifname "utun" accept comment '"mam-utun-fwd-out"' >/dev/null 2>&1 || true ;;
+    esac
   fi
   # LAN 转发捕获：utun 与表 2022 就绪才加，避免无 TUN 时黑洞
   ip link show utun >/dev/null 2>&1 || return 0
@@ -326,7 +335,10 @@ EOF
   [[ -n "$nonwan" ]] && candidates="$nonwan"
   while read -r ifname subnet; do
     [[ -z "${ifname:-}" || -z "${subnet:-}" ]] && continue
-    if ! ip rule show priority 8999 2>/dev/null | grep -q "from ${subnet} lookup 2022"; then
+    local existing_rules
+    existing_rules="$(ip rule show priority 8999 2>/dev/null || true)"
+    case "$existing_rules" in *"from ${subnet} lookup 2022"*) continue ;; esac
+    if true; then
       if ip rule add priority 8999 from "$subnet" lookup 2022 >/dev/null 2>&1; then
         echo "[init] ✅ 自适应旁路由：LAN ${subnet}（${ifname}）转发流量已捕获进 TUN 表 2022"
       fi
@@ -413,6 +425,37 @@ HOSTEOS
     echo "[init] ⚠️ dnsmasq 自动迁移失败，MosDNS 无法监听 53。方向：宿主手动 uci set dhcp.@dnsmasq[0].port='5353' && uci commit dhcp && /etc/init.d/dnsmasq restart，再重启容器"
   fi
 }
+# TPROXY 数据面需要宿主内核 nft_tproxy + nft_socket 两模块（OpenWrt 包
+# kmod-nft-tproxy / kmod-nft-socket，缺一不可，VM206 实测）。容器内 nft -c
+# 探针直接验宿主内核；缺模块且宿主是 OpenWrt 时经 nsenter 自动安装
+# （apk 优先、opkg 兜底），MAM_AUTO_KMOD=0 可关。失败日志指方向不静默。
+tproxy_kmods_ok() {
+  command -v nft >/dev/null 2>&1 || return 1
+  printf 'table inet __mam_probe { chain p { type filter hook prerouting priority mangle; policy accept; meta l4proto tcp tproxy ip to :7893 meta mark set 0x1 accept\n  }\n}\n' | nft -c -f - >/dev/null 2>&1 || return 1
+  printf 'table inet __mam_probe { chain p { type filter hook prerouting priority mangle; policy accept; meta l4proto { tcp, udp } socket transparent 1 meta mark set 0x1 accept\n  }\n}\n' | nft -c -f - >/dev/null 2>&1 || return 1
+  return 0
+}
+ensure_tproxy_kmods() {
+  tproxy_kmods_ok && return 0
+  if [[ "${MAM_AUTO_KMOD:-1}" == "0" ]]; then
+    echo "[init] ⚠️ 宿主内核缺 TPROXY 模块且 MAM_AUTO_KMOD=0，TPROXY 数据面不可用（TUN 不受影响）。方向：OpenWrt 宿主 apk/opkg install kmod-nft-tproxy kmod-nft-socket"
+    return 0
+  fi
+  if ! command -v nsenter >/dev/null 2>&1 || ! nsenter -t 1 -m test -f /etc/openwrt_release >/dev/null 2>&1; then
+    echo "[init] ⚠️ 宿主内核缺 TPROXY 模块（kmod-nft-tproxy/kmod-nft-socket），容器无权或宿主非 OpenWrt 无法自动安装，TPROXY 不可用（TUN 不受影响）。方向：compose 加 pid: host 与 cap_add: [SYS_ADMIN, SYS_PTRACE]，或宿主手动安装两模块"
+    return 0
+  fi
+  echo "[init] 🔄 宿主内核缺 TPROXY 模块，自动安装 kmod-nft-tproxy + kmod-nft-socket..."
+  if nsenter -t 1 -m -u -i -n -p -- /bin/sh -c '
+    if command -v apk >/dev/null 2>&1; then apk add kmod-nft-tproxy kmod-nft-socket;
+    elif command -v opkg >/dev/null 2>&1; then opkg update && opkg install kmod-nft-tproxy kmod-nft-socket;
+    else exit 1; fi' >/dev/null 2>&1 && tproxy_kmods_ok; then
+    echo "[init] ✅ TPROXY 内核模块已自动安装，TPROXY 数据面可用"
+  else
+    echo "[init] ⚠️ TPROXY 模块自动安装失败（源不可达或内核版本不匹配），TPROXY 不可用（TUN 不受影响）。方向：宿主手动 apk/opkg install kmod-nft-tproxy kmod-nft-socket 后重启容器"
+  fi
+}
+ensure_tproxy_kmods || true
 ensure_dnsmasq_migration || true
 ensure_side_router_adaptive || true
 

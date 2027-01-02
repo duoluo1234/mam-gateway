@@ -1,0 +1,16 @@
+#!/bin/sh /etc/rc.common
+# m@m Gateway ECMP daemon (OpenWrt procd)
+START=99
+STOP=10
+USE_PROCD=1
+
+start_service() {
+	mkdir -p /var/log/mam
+	procd_open_instance
+	procd_set_param command /bin/sh -c 'umask 0077; exec >>/var/log/mam/mam-ecmp.log 2>&1; exec /usr/local/bin/mam-panel -ecmp-daemon'
+	procd_set_param env GOGC=60 GOMEMLIMIT=256MiB
+	procd_set_param respawn 3600 5 0
+	procd_set_param pidfile /var/run/mam-mam-ecmp.pid
+	procd_set_param limits nofile="1048576 1048576"
+	procd_close_instance
+}

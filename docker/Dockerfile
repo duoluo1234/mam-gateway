@@ -11,11 +11,11 @@ ENV TZ=Asia/Shanghai
 
 RUN (apk add --no-cache \
       bash ca-certificates curl openssl iproute2 iptables iptables-legacy nftables ethtool \
-      wireguard-tools tzdata gcompat util-linux-misc || \
+      wireguard-tools libqrencode-tools tzdata gcompat util-linux-misc || \
     (sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories && \
      apk add --no-cache \
       bash ca-certificates curl openssl iproute2 iptables iptables-legacy nftables ethtool \
-      wireguard-tools tzdata gcompat util-linux-misc)) && \
+      wireguard-tools libqrencode-tools tzdata gcompat util-linux-misc)) && \
     ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
 # 容器内 systemd / journalctl 轻量兼容层（不使用 --chmod 以兼容未启用 BuildKit 的旧版 Docker）

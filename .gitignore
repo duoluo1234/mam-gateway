@@ -42,3 +42,4 @@ providers/
 rules/geoip.metadb
 release-assets/
 extract/
+rules/geosite.dat

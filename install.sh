@@ -4,14 +4,46 @@
 #  仓库: https://github.com/duoluo1234/mam-gateway
 #  支持环境自动探测: PVE LXC / KVM·VM / 物理机 / Docker 容器 / 宿主机 --docker 一键部署
 #  用法:
-#    curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo bash
-#    curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo bash -s -- --docker
+#    Debian/Ubuntu 等 systemd 系统:
+#      curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo bash
+#      curl -fsSL https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sudo bash -s -- --docker
+#    OpenWrt 原生（procd，无需预装 bash/curl，脚本自动补齐；以 root 运行，无 sudo）:
+#      wget -qO- https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sh
+#      wget -qO- https://raw.githubusercontent.com/duoluo1234/mam-gateway/main/install.sh | sh -s -- --docker
 #  可选环境变量:
-#    MAM_PORT=80           面板监听端口（默认 80）
+#    MAM_PORT=80           面板监听端口（默认 80，被占自动让 8080…）
 #    MAM_VERSION=latest    指定版本号（如 v1.5.6，默认 latest）
 #    GH_PROXY=""           GitHub 加速前缀（如 https://gh-proxy.com/）
 #    SKIP_SINGBOX=0        设为 1 跳过下载 sing-box（仅装 Mihomo）
+#    MAM_MOVE_DNSMASQ=1    非交互时也将 OpenWrt dnsmasq 迁至 5353 释放 53
+#    MAM_LOCAL_TARBALL=路径 使用本地发布包（跳过下载与签名校验，显式指定才生效）
 # ==============================================================================
+# --- POSIX sh bootstrap: OpenWrt 默认只有 ash 且常无 bash/curl。被 sh 管道
+# 执行时先自动补齐 bash 再以 bash 重执行自身；以下代码必须保持 ash 兼容，
+# 不得出现 bash 语法。已在 bash 下运行时整段跳过。
+if [ -z "${BASH_VERSION:-}" ]; then
+  if ! command -v bash >/dev/null 2>&1; then
+    echo "-> 未检测到 bash，自动补齐（OpenWrt opkg/apk）..."
+    if command -v opkg >/dev/null 2>&1; then
+      opkg update >/dev/null 2>&1 || true
+      opkg install bash curl ca-bundle >/dev/null 2>&1 || true
+    elif command -v apk >/dev/null 2>&1; then
+      if [ -f /etc/openwrt_release ]; then apk add --no-cache bash curl ca-bundle >/dev/null 2>&1 || true
+      else apk add --no-cache bash curl ca-certificates >/dev/null 2>&1 || true; fi
+    fi
+  fi
+  if command -v bash >/dev/null 2>&1; then
+    if [ -f "$0" ]; then
+      exec bash "$0" "$@"
+    else
+      _mam_self="$(mktemp /tmp/mam-install-self.XXXXXX)"
+      cat > "$_mam_self"
+      exec bash "$_mam_self" "$@"
+    fi
+  fi
+  echo "❌ 缺少 bash 且自动补齐失败。方向：OpenWrt 先执行 opkg update && opkg install bash curl ca-bundle（25.12 用 apk add bash curl ca-certificates），再重跑安装" >&2
+  exit 1
+fi
 set -euo pipefail
 
 REPO="duoluo1234/mam-gateway"
@@ -55,9 +87,25 @@ done
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "❌ 请使用 root 权限运行，例如:" >&2
-  echo "   curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sudo bash" >&2
+  if [[ -f /etc/openwrt_release ]]; then
+    echo "   wget -qO- https://raw.githubusercontent.com/${REPO}/main/install.sh | sh" >&2
+  else
+    echo "   curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sudo bash" >&2
+  fi
   exit 1
 fi
+
+# 初始化系统探测：systemd / OpenWrt procd / 无（容器内等）
+detect_init() {
+  if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    echo "systemd"
+  elif [[ -f /etc/openwrt_release && -f /etc/rc.common && -d /etc/init.d ]]; then
+    echo "procd"
+  else
+    echo "none"
+  fi
+}
+INIT_SYSTEM="$(detect_init)"
 
 # 规范化 GH_PROXY（末尾补 /）
 if [[ -n "$GH_PROXY" && "${GH_PROXY: -1}" != "/" ]]; then
@@ -88,7 +136,8 @@ MIHOMO_ARM64_SHA256=8ded8c0519e8c10cecdc0e41f1317e798c47947f7337c91a562600ab3ce6
 SINGBOX_VERSION=v1.14.12
 SINGBOX_AMD64_SHA256=46c37c49897680f296d2af2b142ddc02fce6f9db139ffbf51b61389f6c22be2a
 SINGBOX_ARM64_SHA256=7dcf7445d816d8a0069255625a70836bb1ff5750c7422d8a13ce74c0a3a19ff6
-GEOIP_SHA256=e0b5ad18171d1f2d3199f5fa3ed61f63dd3c3c3c3e58e92227a6f9846c53ea72
+GEOIP_SHA256=2eb256a50ab3b696bd4d7ebb8f3b5be3a5f7926de0d2db4687f5230a92366eb6
+GEOSITE_SHA256=7089e70d6c21999e7b307a088e2a53c44bdffedda82f2fd6b82c8746246c40ff
 # Anti-downgrade floor: a replayed old signed tarball below this is refused
 # unless MAM_ALLOW_DOWNGRADE=1 is set explicitly.
 INSTALL_SH_VERSION="v1.9.5"
@@ -111,7 +160,7 @@ ver_lt() { # ver_lt A B -> true if A < B (vX.Y.Z)
 
 guard_target_version() { # target installed_or_empty
   local target="$1" installed="${2:-}"
-  if [[ ! "$target" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  if [[ ! "$target" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(rc|dev|beta)[0-9]*)?$ ]]; then
     echo "❌ 版本号格式无效: ${target}" >&2; exit 1
   fi
   if [[ "${MAM_ALLOW_DOWNGRADE:-0}" == "1" ]]; then return 0; fi
@@ -124,18 +173,136 @@ guard_target_version() { # target installed_or_empty
 }
 
 ensure_verify_tools() {
-  if command -v openssl >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; then return 0; fi
-  echo "  -> 补装验签工具 openssl/coreutils..."
+  if command -v curl >/dev/null 2>&1 && command -v openssl >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; then return 0; fi
+  echo "  -> 补装下载/验签工具 curl/openssl/sha256sum..."
   if command -v apt-get >/dev/null 2>&1; then
     DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssl coreutils >/dev/null 2>&1 || true
-  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q openssl coreutils >/dev/null 2>&1 || true
-  elif command -v yum >/dev/null 2>&1; then yum install -y -q openssl coreutils >/dev/null 2>&1 || true
-  elif command -v apk >/dev/null 2>&1; then apk add --no-cache openssl coreutils >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates openssl coreutils >/dev/null 2>&1 || true
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q curl ca-certificates openssl coreutils >/dev/null 2>&1 || true
+  elif command -v yum >/dev/null 2>&1; then yum install -y -q curl ca-certificates openssl coreutils >/dev/null 2>&1 || true
+  elif command -v opkg >/dev/null 2>&1; then
+    opkg update >/dev/null 2>&1 || true
+    opkg install curl ca-bundle openssl-util coreutils-sha256sum >/dev/null 2>&1 || true
+  elif command -v apk >/dev/null 2>&1; then
+    if [[ -f /etc/openwrt_release ]]; then apk add --no-cache curl ca-bundle openssl-util coreutils-sha256sum >/dev/null 2>&1 || true
+    else apk add --no-cache curl ca-certificates openssl coreutils >/dev/null 2>&1 || true; fi
   fi
-  if ! command -v openssl >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then
-    echo "❌ 缺少 openssl/sha256sum，无法验证发布签名，已中止" >&2; exit 1
+  if ! command -v curl >/dev/null 2>&1 || ! command -v openssl >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then
+    echo "❌ 缺少 curl/openssl/sha256sum，无法下载并验证发布签名，已中止。方向：OpenWrt 执行 opkg update && opkg install curl ca-bundle openssl-util coreutils-sha256sum 后重试" >&2; exit 1
   fi
+}
+
+# 全环境检测：工具/内核模块缺啥补啥（apt/dnf/yum/opkg/apk），补完复检。
+# 必需项补不上中止并指方向；可选功能（TPROXY/WG/二维码等）补不上只警告，
+# 且区分 nft TPROXY 与 iptables xt_TPROXY 两条后端（老厂商内核如
+# OpenWrt 21.02/4.9 无 nf_tables，但有 xt_TPROXY+xt_socket，面板自动走 iptables 后端）。
+pkg_install() { # pkg...
+  if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$@" >/dev/null 2>&1
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q "$@" >/dev/null 2>&1
+  elif command -v yum >/dev/null 2>&1; then yum install -y -q "$@" >/dev/null 2>&1
+  elif command -v opkg >/dev/null 2>&1; then opkg install "$@" >/dev/null 2>&1
+  elif command -v apk >/dev/null 2>&1; then apk add --no-cache "$@" >/dev/null 2>&1
+  else return 1; fi
+}
+pkg_update() {
+  if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get update -o Acquire::Check-Valid-Until=false -qq >/dev/null 2>&1 || true
+  elif command -v opkg >/dev/null 2>&1; then opkg update >/dev/null 2>&1 || true
+  elif command -v apk >/dev/null 2>&1; then apk update >/dev/null 2>&1 || true; fi
+}
+ensure_environment() {
+  echo "  -> 全环境检测（工具/内核模块，缺啥补啥）..."
+  local owrt=0; [[ -f /etc/openwrt_release ]] && owrt=1
+  # 工具 -> 包名映射（按发行版分流）
+  local -a want=()
+  add_pkg() { local x; for x in "${want[@]:-}"; do [[ "$x" == "$1" ]] && return; done; want+=("$1"); }
+  need_cmd() { # cmd apt_pkg owrt_pkg alpine_pkg
+    command -v "$1" >/dev/null 2>&1 && return
+    if [[ $owrt == 1 ]]; then add_pkg "$3"
+    elif command -v apk >/dev/null 2>&1; then add_pkg "$4"
+    else add_pkg "$2"; fi
+  }
+  need_cmd curl curl curl curl
+  need_cmd openssl openssl openssl-util openssl
+  need_cmd sha256sum coreutils coreutils-sha256sum coreutils
+  need_cmd ip iproute2 ip-full iproute2
+  need_cmd iptables iptables iptables-nft iptables
+  need_cmd ethtool ethtool ethtool ethtool
+  need_cmd wg wireguard-tools wireguard-tools wireguard-tools
+  need_cmd qrencode qrencode qrencode libqrencode-tools
+  need_cmd tar tar tar tar
+  need_cmd unzip unzip unzip unzip
+  # 内核模块：TUN 必需；TPROXY 两后端任一即可
+  if [[ ! -e /dev/net/tun ]]; then
+    if [[ $owrt == 1 ]]; then add_pkg kmod-tun; fi
+    modprobe tun >/dev/null 2>&1 || true
+  fi
+  local nft_tp=0 ipt_tp=0
+  grep -qw nft_tproxy /proc/modules 2>/dev/null && grep -qw nft_socket /proc/modules 2>/dev/null && nft_tp=1
+  grep -qw TPROXY /proc/net/ip_tables_targets 2>/dev/null && grep -qw socket /proc/net/ip_tables_matches 2>/dev/null && ipt_tp=1
+  if [[ $nft_tp == 0 && $ipt_tp == 0 && $owrt == 1 ]]; then
+    # 先试 nft 两模块，再试 iptables 两模块（源里有哪个装哪个）
+    add_pkg kmod-nft-tproxy; add_pkg kmod-nft-socket
+    add_pkg kmod-ipt-tproxy; add_pkg iptables-mod-tproxy
+  fi
+  if [[ $owrt == 1 ]]; then
+    add_pkg bash; add_pkg ca-bundle; add_pkg libelf1
+    # nft/nsenter 在老厂商源常无包（kmod-nft-core 缺失），不强装：TPROXY 走 iptables 后端，nsenter 仅 Docker 形态需要
+  else
+    need_cmd nft nftables nftables nftables
+    need_cmd nsenter util-linux util-linux util-linux
+    command -v update-ca-certificates >/dev/null 2>&1 || add_pkg ca-certificates
+  fi
+  if [[ ${#want[@]} -gt 0 ]]; then
+    echo "     缺失待补: ${want[*]}"
+    pkg_update
+    local pkg
+    for pkg in "${want[@]}"; do
+      pkg_install "$pkg" || echo "     ⚠️ ${pkg} 安装失败（源无此包或网络问题），继续复检"
+    done
+  fi
+  # 复检：必需项
+  local fatal=0 c
+  for c in bash curl openssl sha256sum ip iptables; do
+    if ! command -v "$c" >/dev/null 2>&1; then
+      echo "     ❌ 必需工具 ${c} 仍缺失。方向：检查软件源后手动安装 ${c} 对应包再重跑" >&2; fatal=1
+    fi
+  done
+  if [[ ! -e /dev/net/tun ]]; then
+    modprobe tun >/dev/null 2>&1 || true
+    if [[ ! -e /dev/net/tun ]]; then
+      echo "     ❌ /dev/net/tun 不存在且 kmod-tun 补不上，TUN 数据面无法工作。方向：OpenWrt 手动 opkg/apk install kmod-tun 并重启；厂商内核无此模块时只能换固件" >&2; fatal=1
+    fi
+  fi
+  # 复检：可选功能，只报状态与方向
+  nft_tp=0; ipt_tp=0
+  grep -qw nft_tproxy /proc/modules 2>/dev/null && grep -qw nft_socket /proc/modules 2>/dev/null && nft_tp=1
+  grep -qw TPROXY /proc/net/ip_tables_targets 2>/dev/null && grep -qw socket /proc/net/ip_tables_matches 2>/dev/null && ipt_tp=1
+  if [[ $nft_tp == 1 ]] && command -v nft >/dev/null 2>&1; then
+    echo "     ✅ TPROXY 后端: nftables (nft_tproxy+nft_socket)"
+  elif [[ $ipt_tp == 1 ]]; then
+    echo "     ✅ TPROXY 后端: iptables (xt_TPROXY+xt_socket，老内核替代路径，面板自动选用)"
+  else
+    echo "     ⚠️ TPROXY 两后端均不可用（源无 kmod-nft-tproxy/kmod-nft-socket 与 kmod-ipt-tproxy，或内核未编译 nf_tables/xt_TPROXY），仅 TUN 可用。方向：换带 nf_tables 的固件，或确认厂商源提供 kmod-ipt-tproxy+iptables-mod-tproxy"
+  fi
+  for c in ethtool wg qrencode nft nsenter; do
+    command -v "$c" >/dev/null 2>&1 || echo "     ⚠️ 可选工具 ${c} 缺失，相关功能降级（方向：手动安装 ${c} 对应包）"
+  done
+  [[ $fatal == 0 ]] || { echo "❌ 环境检测未通过，已中止（未改动现有服务/DNS）" >&2; exit 1; }
+  echo "     ✅ 环境检测完成"
+}
+
+# 下载发布包并验签；MAM_LOCAL_TARBALL 显式指定本地包时跳过（离线/自建包，
+# 来源由操作者负责，仍校验包内面板版本与目标版本一致）。
+fetch_release_tarball() { # base_dl tar_name tmp_dir
+  if [[ -n "${MAM_LOCAL_TARBALL:-}" ]]; then
+    [[ -f "$MAM_LOCAL_TARBALL" ]] || { echo "❌ MAM_LOCAL_TARBALL 不存在: ${MAM_LOCAL_TARBALL}" >&2; exit 1; }
+    echo "  ⚠️ 使用本地发布包 ${MAM_LOCAL_TARBALL}（跳过下载与签名校验）"
+    cp -f "$MAM_LOCAL_TARBALL" "$3/$2"
+    return 0
+  fi
+  curl -fsSL -o "$3/$2" "$(gh_url "$1/$2")"
+  verify_release_tarball "$1" "$2" "$3"
 }
 
 fetch_pinned() { # url dest sha256
@@ -242,11 +409,27 @@ platform_label() {
 
 if [[ "$UNINSTALL" -eq 1 ]]; then
   echo "正在停止并移除 m@m Gateway 系统服务（保留 /etc/mam /etc/mosdns /etc/mihomo 配置以便重装）..."
-  for svc in mam-cloudflared mam-panel mam-ecmp mihomo sing-box mosdns; do
-    systemctl disable --now "${svc}.service" 2>/dev/null || true
-    rm -f "/etc/systemd/system/${svc}.service"
-  done
-  systemctl daemon-reload 2>/dev/null || true
+  if [[ "$INIT_SYSTEM" == "procd" ]]; then
+    for svc in mam-cloudflared mam-panel mam-ecmp mihomo sing-box mosdns mam-netopt mam-forward-policy; do
+      if [[ -x "/etc/init.d/${svc}" ]]; then
+        "/etc/init.d/${svc}" stop >/dev/null 2>&1 || true
+        "/etc/init.d/${svc}" disable >/dev/null 2>&1 || true
+        rm -f "/etc/init.d/${svc}"
+      fi
+      rm -f "/etc/systemd/system/${svc}.service"
+    done
+    # 只删我们装的兼容层（带标记），不碰系统自带命令
+    grep -q 'mam-systemctl-shim' /usr/bin/systemctl 2>/dev/null && rm -f /usr/bin/systemctl
+    grep -q 'mam-journalctl-shim' /usr/bin/journalctl 2>/dev/null && rm -f /usr/bin/journalctl
+    rm -f /usr/local/bin/mam-adaptive-guard
+    echo "   ℹ️ 若此前 dnsmasq 已迁至 5353，如需还原: uci delete dhcp.@dnsmasq[0].port && uci commit dhcp && /etc/init.d/dnsmasq restart"
+  else
+    for svc in mam-cloudflared mam-panel mam-ecmp mihomo sing-box mosdns; do
+      systemctl disable --now "${svc}.service" 2>/dev/null || true
+      rm -f "/etc/systemd/system/${svc}.service"
+    done
+    systemctl daemon-reload 2>/dev/null || true
+  fi
   rm -f /usr/local/bin/mam-panel /etc/sysctl.d/99-mam-gateway.conf
   echo "✅ 已卸载服务。如需彻底清空配置请手动执行: rm -rf /etc/mam /etc/mosdns /etc/mihomo /etc/sing-box"
   exit 0
@@ -260,7 +443,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "=============================================================="
 echo "  m@m Gateway 一键在线安装 / 无损升级"
-echo "  探测环境: ${PLAT_LABEL} | 架构: linux/${ARCH} | 模式: ${MODE}"
+echo "  探测环境: ${PLAT_LABEL} | 架构: linux/${ARCH} | 模式: ${MODE} | 初始化: ${INIT_SYSTEM}"
 echo "  核心栈  : MosDNS v5 + Mihomo + sing-box + m@m Panel"
 echo "  官方仓库: https://github.com/${REPO}"
 echo "=============================================================="
@@ -334,6 +517,39 @@ apply_deferred_dnsmasq_migration() {
   fi
 }
 
+# dnsmasq 迁移回滚：MosDNS 没接上 53 时把 dnsmasq 还回 53，防全屋 DNS 断。
+rollback_dnsmasq_migration() {
+  [[ "${DNSMASQ_CHANGED:-0}" == "1" ]] || return 0
+  echo "  ↩️ 回滚 dnsmasq 端口迁移（恢复 :53）..."
+  uci -q delete dhcp.@dnsmasq[0].port || true
+  uci commit dhcp
+  /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+  DNSMASQ_CHANGED=0
+  echo "     ✅ dnsmasq 已恢复 :53，宿主 DNS 不受影响"
+}
+
+# 迁移后验收 MosDNS 真的在 53 应答；不应答则回滚并中止，绝不留 DNS 空窗。
+verify_mosdns_or_rollback() {
+  [[ "${DNSMASQ_CHANGED:-0}" == "1" ]] || return 0
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if port_in_use 53 && curl -fsS --max-time 2 "http://127.0.0.1:${MOSDNS_API_PORT}/" >/dev/null 2>&1; then
+      echo "  ✅ MosDNS 已接管 :53（API :${MOSDNS_API_PORT} 应答正常）"
+      return 0
+    fi
+    # API 根路径可能 404，curl -f 会判失败；再以端口监听+进程存活兜底
+    if port_in_use 53 && port_in_use "$MOSDNS_API_PORT"; then
+      echo "  ✅ MosDNS 已接管 :53（:53 与 API :${MOSDNS_API_PORT} 均在监听）"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "❌ MosDNS 未能在 :53 应答，已回滚 dnsmasq 迁移防全屋 DNS 中断" >&2
+  rollback_dnsmasq_migration
+  echo "   方向：看 /var/log/mam/mosdns.log（procd）或 journalctl -u mosdns（systemd）定位 MosDNS 启动失败原因后重跑安装" >&2
+  exit 1
+}
+
 apply_openwrt_host_tuning() {
   [[ -f /etc/openwrt_release ]] || return 0
   echo "🔧 [OpenWrt 底层优化] 配置宿主机内核网络参数与防火墙 utun/IPv6 PMTU 规则..."
@@ -360,7 +576,7 @@ ${cc_line}
 SYSCTL
   sysctl -p /etc/sysctl.d/99-mam-gateway.conf >/dev/null 2>&1 || true
   local wan_if
-  wan_if="$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')"
+  wan_if="$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}' || true)"
   [[ -n "${wan_if:-}" ]] && sysctl -w "net.ipv6.conf.${wan_if}.accept_ra=2" >/dev/null 2>&1 || true
 
   # 持久化 utun 转发与 IPv4/IPv6 TCPMSS PMTU Clamping + ICMPv6 Packet-Too-Big 放行到 /etc/firewall.user
@@ -400,8 +616,15 @@ configure_ports_and_dnsmasq() {
       echo ""
       echo "⚠️ 检测到 OpenWrt 自带 dnsmasq 当前占用 :53 端口（与 MosDNS 默认端口冲突）。"
       local move_ans="N"
-      if [[ "$has_tty" == "1" ]]; then
+      if [[ "${MAM_MOVE_DNSMASQ:-0}" == "1" ]]; then
+        move_ans="y"
+      elif [[ "$has_tty" == "1" ]]; then
         move_ans="$(prompt_tty "   是否安装完成后自动将 OpenWrt dnsmasq 改至 5353 以释放 :53 给 MosDNS？[y/N]（默认 N，回车跳过）: " "N")"
+      fi
+      # 无初始化系统时服务根本起不来，迁走 dnsmasq 只会断全屋 DNS：强制不迁。
+      if [[ "$MODE" == "native" && "$INIT_SYSTEM" == "none" && "$move_ans" != "N" ]]; then
+        echo "   ⚠️ 未检测到 systemd/procd，服务无法自启，已取消 dnsmasq 迁移防 DNS 中断。"
+        move_ans="N"
       fi
       case "$move_ans" in
         [yY]|[yY][eE][sS])
@@ -423,6 +646,8 @@ configure_ports_and_dnsmasq() {
     local cand
     MAM_PORT=""
     for cand in 8080 8081 8082 8083 8084 8085 8086 8087 8088 8089 18080 18081 18082; do
+      # 升级场景：候选口被自家旧面板占用则复用，避免端口漂移
+      if curl -fsS -m 2 "http://127.0.0.1:${cand}/api/mam/healthz" 2>/dev/null | grep -q '"version"'; then MAM_PORT="$cand"; break; fi
       if ! port_in_use "$cand"; then MAM_PORT="$cand"; break; fi
     done
     [[ -z "$MAM_PORT" ]] && MAM_PORT="18083"
@@ -474,6 +699,7 @@ if [[ "$MODE" == "docker" ]]; then
   mkdir -p "${DOCKER_DIR}/data/mosdns" "${DOCKER_DIR}/data/mihomo" "${DOCKER_DIR}/data/sing-box" "${DOCKER_DIR}/data/wireguard" "${DOCKER_DIR}/data/mam"
 
   ensure_verify_tools
+  ensure_environment
   echo "[Docker 2/4] 拉取签名校验的发布包（面板+三核心+规则+docker 文件同包）(${ARCH})..."
   if [[ "$MAM_VERSION" == "latest" ]]; then
     MAM_VERSION="$(get_latest_tag "$REPO")"
@@ -486,8 +712,7 @@ if [[ "$MODE" == "docker" ]]; then
   guard_target_version "$MAM_VERSION" "$INSTALLED_VER"
   PANEL_TAR="mam-gateway-${MAM_VERSION}-linux-${ARCH}.tar.gz"
   BASE_DL="https://github.com/${REPO}/releases/download/${MAM_VERSION}"
-  curl -fsSL -o "${TMP_DIR}/${PANEL_TAR}" "$(gh_url "${BASE_DL}/${PANEL_TAR}")"
-  verify_release_tarball "$BASE_DL" "$PANEL_TAR" "$TMP_DIR"
+  fetch_release_tarball "$BASE_DL" "$PANEL_TAR" "$TMP_DIR"
   mkdir -p "${TMP_DIR}/panel-ext"
   tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "${TMP_DIR}/panel-ext"
   PKG_TOP="$(find "${TMP_DIR}/panel-ext" -mindepth 1 -maxdepth 1 -type d -name 'mam-gateway-*' | head -n 1)"
@@ -511,6 +736,9 @@ if [[ "$MODE" == "docker" ]]; then
   done
   if [[ ! -s "${DOCKER_DIR}/data/mihomo/geoip.metadb" ]]; then
     cp -f "${PKG_TOP}/rules/geoip.metadb" "${DOCKER_DIR}/data/mihomo/geoip.metadb"
+  fi
+  if [[ ! -s "${DOCKER_DIR}/data/mihomo/GeoSite.dat" && -s "${PKG_TOP}/rules/geosite.dat" ]]; then
+    cp -f "${PKG_TOP}/rules/geosite.dat" "${DOCKER_DIR}/data/mihomo/GeoSite.dat"
   fi
 
   echo "[Docker 3/4] 构建本地镜像 mam-gateway:latest..."
@@ -550,13 +778,22 @@ if [[ "$MODE" == "docker" ]]; then
   sed -i "s|MIHOMO_API_PORT=\${MIHOMO_API_PORT:-9090}|MIHOMO_API_PORT=${MIHOMO_API_PORT}|g" "$COMPOSE_FILE"
   sed -i "s|MIHOMO_MIXED_PORT=\${MIHOMO_MIXED_PORT:-7890}|MIHOMO_MIXED_PORT=${MIHOMO_MIXED_PORT}|g" "$COMPOSE_FILE"
   if docker compose version >/dev/null 2>&1; then
-    (cd "${DOCKER_DIR}" && docker compose up -d)
+    if ! (cd "${DOCKER_DIR}" && docker compose up -d); then
+      rollback_dnsmasq_migration
+      echo "❌ docker compose up 失败，已回滚 dnsmasq 迁移。方向：看上方 compose 报错修复后重跑" >&2
+      exit 1
+    fi
   elif command -v docker-compose >/dev/null 2>&1; then
     if ! grep -q '^version:' "$COMPOSE_FILE"; then
       sed -i '1i version: "3.8"' "$COMPOSE_FILE"
     fi
-    (cd "${DOCKER_DIR}" && docker-compose up -d)
+    if ! (cd "${DOCKER_DIR}" && docker-compose up -d); then
+      rollback_dnsmasq_migration
+      echo "❌ docker-compose up 失败，已回滚 dnsmasq 迁移。方向：看上方 compose 报错修复后重跑" >&2
+      exit 1
+    fi
   else
+    rollback_dnsmasq_migration
     echo "❌ 未检测到 docker compose 或 docker-compose 命令，请先安装后重试。" >&2
     exit 1
   fi
@@ -607,20 +844,9 @@ if [[ "$MODE" == "docker" ]]; then
 fi
 
 # ======================== 原生宿主机模式 (LXC / KVM / 物理机) ========================
-echo "[1/7] 检查并安装基础系统依赖..."
-if command -v apt-get >/dev/null 2>&1; then
-  MISSING=()
-  for pkg in curl ca-certificates tar gzip unzip openssl iproute2 iptables ethtool wireguard-tools qrencode; do
-    dpkg -s "$pkg" >/dev/null 2>&1 || MISSING+=("$pkg")
-  done
-  if [[ ${#MISSING[@]} -gt 0 ]]; then
-    DEBIAN_FRONTEND=noninteractive apt-get update -o Acquire::Check-Valid-Until=false -qq || true
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${MISSING[@]}" || true
-  fi
-elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
-  PKG_MGR="$(command -v dnf || command -v yum)"
-  "$PKG_MGR" install -y -q curl ca-certificates tar gzip unzip openssl iproute iptables ethtool wireguard-tools qrencode || true
-fi
+echo "[1/7] 全环境检测并补齐基础依赖..."
+ensure_environment
+ensure_verify_tools
 
 echo "[2/7] 释放 :53 端口（如存在 systemd-resolved 冲突）..."
 if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet systemd-resolved 2>/dev/null; then
@@ -647,8 +873,7 @@ guard_target_version "$MAM_VERSION" "$INSTALLED_VER"
 echo "  -> 目标版本: ${MAM_VERSION} (${ARCH})"
 PANEL_TAR="mam-gateway-${MAM_VERSION}-linux-${ARCH}.tar.gz"
 BASE_DL="https://github.com/${REPO}/releases/download/${MAM_VERSION}"
-curl -fsSL -o "${TMP_DIR}/${PANEL_TAR}" "$(gh_url "${BASE_DL}/${PANEL_TAR}")"
-verify_release_tarball "$BASE_DL" "$PANEL_TAR" "$TMP_DIR"
+fetch_release_tarball "$BASE_DL" "$PANEL_TAR" "$TMP_DIR"
 mkdir -p "${TMP_DIR}/panel-ext"
 tar -xzf "${TMP_DIR}/${PANEL_TAR}" -C "${TMP_DIR}/panel-ext"
 PKG_TOP="$(find "${TMP_DIR}/panel-ext" -mindepth 1 -maxdepth 1 -type d -name 'mam-gateway-*' | head -n 1)"
@@ -659,6 +884,7 @@ if [[ "$NEW_VER" != "$MAM_VERSION" ]]; then
   echo "❌ 包内面板版本 ${NEW_VER:-未知} 与目标 ${MAM_VERSION} 不符，拒绝安装" >&2; exit 1
 fi
 chmod 0755 "$PANEL_BIN"
+mkdir -p /usr/local/bin
 mv -f "$PANEL_BIN" /usr/local/bin/mam-panel
 echo "  -> 已安装: $(/usr/local/bin/mam-panel --version)"
 
@@ -688,6 +914,11 @@ for f in geosite_cn.txt geosite_non_cn.txt apple_cn.txt microsoft_cn.txt google_
 done
 if [[ ! -s /etc/mihomo/geoip.metadb && -s "${PKG_TOP}/rules/geoip.metadb" ]]; then
   cp -f "${PKG_TOP}/rules/geoip.metadb" /etc/mihomo/geoip.metadb
+fi
+# GeoSite.dat 必须随包内置：默认 GEOSITE,cn 规则引用它，缺失时 Mihomo 首启
+# 要联网下载，而境外解析又依赖自身 MosDNS 形成死锁（.97 实测僵死）。
+if [[ ! -s /etc/mihomo/GeoSite.dat && -s "${PKG_TOP}/rules/geosite.dat" ]]; then
+  cp -f "${PKG_TOP}/rules/geosite.dat" /etc/mihomo/GeoSite.dat
 fi
 if [[ ! -f /etc/mihomo/config.yaml ]]; then
   cp -f "${PKG_TOP}/docker/mihomo-default.yaml" /etc/mihomo/config.yaml
@@ -817,9 +1048,14 @@ plugins:
 YAML
 fi
 
-echo "[6/7] 写入内核转发参数与 systemd 服务单元..."
-mkdir -p /etc/sysctl.d /etc/systemd/system
-cat > /etc/sysctl.d/99-mam-gateway.conf <<'SYSCTL'
+echo "[6/7] 写入内核转发参数与服务单元（初始化系统: ${INIT_SYSTEM}）..."
+mkdir -p /etc/sysctl.d
+CC_LINES=""
+if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+  CC_LINES="net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr"
+fi
+cat > /etc/sysctl.d/99-mam-gateway.conf <<SYSCTL
 net.ipv4.ip_forward = 1
 net.ipv6.conf.all.forwarding = 1
 net.ipv6.conf.all.accept_ra = 2
@@ -828,13 +1064,20 @@ net.ipv4.conf.all.send_redirects = 0
 net.ipv4.conf.default.send_redirects = 0
 net.ipv4.conf.all.rp_filter = 0
 net.ipv4.conf.default.rp_filter = 0
-net.core.default_qdisc = fq
-net.ipv4.tcp_congestion_control = bbr
+${CC_LINES}
 SYSCTL
 if [[ "$PLATFORM" != "docker-container" ]]; then
-  sysctl --system >/dev/null 2>&1 || true
+  sysctl -p /etc/sysctl.d/99-mam-gateway.conf >/dev/null 2>&1 || sysctl --system >/dev/null 2>&1 || true
 fi
 
+ACTIVE_PROXY="mihomo"
+if [[ -f /etc/mihomo/.ldm-active-proxy ]]; then
+  saved="$(tr -d ' \t\r\n' < /etc/mihomo/.ldm-active-proxy || true)"
+  [[ "$saved" == "sing-box" && -f /etc/sing-box/config.json ]] && ACTIVE_PROXY="sing-box"
+fi
+
+if [[ "$INIT_SYSTEM" == "systemd" ]]; then
+mkdir -p /etc/systemd/system
 cat > /etc/systemd/system/mosdns.service <<'UNIT'
 [Unit]
 Description=MosDNS v5 Smart DNS Server
@@ -926,21 +1169,65 @@ LimitNOFILE=65536
 [Install]
 WantedBy=multi-user.target
 UNIT
+elif [[ "$INIT_SYSTEM" == "procd" ]]; then
+  # OpenWrt 原生：procd init.d 五服务 + systemctl/journalctl 兼容层
+  # （面板经 systemctl 驱动核心，兼容层转译到 /etc/init.d）。
+  if [[ ! -d "${PKG_TOP}/procd/init.d" ]]; then
+    echo "❌ 发布包 ${MAM_VERSION} 不含 procd 支持文件（旧版本包），已中止且未改动 dnsmasq。" >&2
+    echo "   方向：升级到含 procd 的新版本，或改用 Docker 形态: wget -qO- https://raw.githubusercontent.com/${REPO}/main/install.sh | sh -s -- --docker" >&2
+    exit 1
+  fi
+  mkdir -p /var/log/mam /usr/local/bin
+  for svc in mosdns mihomo sing-box mam-ecmp mam-panel; do
+    sed -e "s/__MAM_PORT__/${MAM_PORT}/g" \
+        -e "s/__MOSDNS_API_PORT__/${MOSDNS_API_PORT}/g" \
+        -e "s/__MIHOMO_API_PORT__/${MIHOMO_API_PORT}/g" \
+        "${PKG_TOP}/procd/init.d/${svc}" > "/etc/init.d/${svc}"
+    chmod 0755 "/etc/init.d/${svc}"
+  done
+  install_bin "${PKG_TOP}/procd/mam-adaptive-guard" /usr/local/bin/mam-adaptive-guard
+  # 兼容层只装在系统 PATH 内且不覆盖已有真实命令
+  if [[ ! -e /usr/bin/systemctl ]] || grep -q 'mam-systemctl-shim' /usr/bin/systemctl 2>/dev/null; then
+    install_bin "${PKG_TOP}/procd/mam-systemctl" /usr/bin/systemctl
+  fi
+  if [[ ! -e /usr/bin/journalctl ]] || grep -q 'mam-journalctl-shim' /usr/bin/journalctl 2>/dev/null; then
+    install_bin "${PKG_TOP}/procd/mam-journalctl" /usr/bin/journalctl
+  fi
+  apply_openwrt_host_tuning
+fi
 
 echo "[7/7] 启动服务并探活验收..."
-apply_deferred_dnsmasq_migration
-if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-  systemctl daemon-reload
-  systemctl enable --now mosdns.service mam-ecmp.service mam-panel.service
-  ACTIVE_PROXY="mihomo"
-  if [[ -f /etc/mihomo/.ldm-active-proxy ]]; then
-    saved="$(tr -d ' \t\r\n' < /etc/mihomo/.ldm-active-proxy || true)"
-    [[ "$saved" == "sing-box" && -f /etc/sing-box/config.json ]] && ACTIVE_PROXY="sing-box"
+if [[ "$INIT_SYSTEM" == "systemd" || "$INIT_SYSTEM" == "procd" ]]; then
+  # dnsmasq 迁移与服务启动的顺序：先注册自启，再迁移，最后拉起 MosDNS
+  # 并验收 53 应答；不应答自动回滚 dnsmasq，绝不留全屋 DNS 空窗。
+  if [[ "$INIT_SYSTEM" == "systemd" ]]; then
+    systemctl daemon-reload
+    systemctl enable mosdns.service mam-ecmp.service mam-panel.service "${ACTIVE_PROXY}.service" >/dev/null 2>&1 || true
+  else
+    for svc in mosdns mam-ecmp mam-panel "$ACTIVE_PROXY"; do
+      "/etc/init.d/${svc}" enable >/dev/null 2>&1 || true
+    done
+    # 互斥核心确保不自启
+    if [[ "$ACTIVE_PROXY" == "mihomo" ]]; then /etc/init.d/sing-box disable >/dev/null 2>&1 || true; else /etc/init.d/mihomo disable >/dev/null 2>&1 || true; fi
   fi
-  systemctl enable --now "${ACTIVE_PROXY}.service"
-  systemctl restart mam-ecmp.service
-  systemctl restart mam-panel.service
-  sleep 1.5
+  apply_deferred_dnsmasq_migration
+  # 拉起失败不直接退出：交给 verify 验收并回滚 dnsmasq
+  if [[ "$INIT_SYSTEM" == "systemd" ]]; then
+    systemctl restart mosdns.service || true
+  else
+    /etc/init.d/mosdns restart || true
+  fi
+  verify_mosdns_or_rollback
+  if [[ "$INIT_SYSTEM" == "systemd" ]]; then
+    systemctl restart "${ACTIVE_PROXY}.service"
+    systemctl restart mam-ecmp.service
+    systemctl restart mam-panel.service
+  else
+    "/etc/init.d/${ACTIVE_PROXY}" restart
+    /etc/init.d/mam-ecmp restart
+    /etc/init.d/mam-panel restart
+  fi
+  sleep 2
   BOOT_TOKEN=""
   for _ in 1 2 3 4 5 6; do
     curl -fsS "http://127.0.0.1:${MAM_PORT}/api/mam/auth/status" >/dev/null 2>&1 || true
@@ -954,10 +1241,13 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   HEALTH="$(curl -fsS "http://127.0.0.1:${MAM_PORT}/api/mam/healthz" 2>/dev/null || true)"
   LOCAL_IP="$(ip -4 route get 223.5.5.5 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || echo '127.0.0.1')"
   echo "=============================================================="
-  echo "  ✅ m@m Gateway ${MAM_VERSION} 安装 / 升级完成！（${PLAT_LABEL}）"
+  echo "  ✅ m@m Gateway ${MAM_VERSION} 安装 / 升级完成！（${PLAT_LABEL} / ${INIT_SYSTEM}）"
   echo "  🌐 面板地址: http://${LOCAL_IP}$([[ "$MAM_PORT" != "80" ]] && echo ":${MAM_PORT}")/"
   echo "  🩺 健康探活: ${HEALTH:-pending}"
   echo "  📡 端口汇总: Web=:${MAM_PORT} | MosDNS=:${MOSDNS_PORT} (API:${MOSDNS_API_PORT}) | Mihomo API=:${MIHOMO_API_PORT} | Mixed=:${MIHOMO_MIXED_PORT}"
+  if [[ "${DNSMASQ_CHANGED:-0}" == "1" ]]; then
+    echo "  📋 OpenWrt dnsmasq 已迁至 :5353（DHCP 保留），:53 由 MosDNS 接管"
+  fi
   if [[ -n "$BOOT_TOKEN" ]]; then
     echo "  🔑 首次开箱引导码: ${BOOT_TOKEN}"
   elif [[ -f /etc/mam/auth.json ]]; then
@@ -966,7 +1256,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   echo "=============================================================="
 else
   echo "=============================================================="
-  echo "  ✅ 二进制与配置已全部就绪（探测环境: ${PLAT_LABEL}，未运行 systemd）"
+  echo "  ✅ 二进制与配置已全部就绪（探测环境: ${PLAT_LABEL}，未检测到 systemd/procd，服务未启动、未改动 dnsmasq）"
   echo "  💡 如需在宿主机使用 Docker 一键部署，请运行:"
   echo "     curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sudo bash -s -- --docker"
   echo "=============================================================="
