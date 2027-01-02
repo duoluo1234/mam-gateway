@@ -2318,6 +2318,11 @@
         if (outEl) {
           var showGrps = ['🚀 默认代理', '🇯🇵 日本节点', '🇭🇰 香港节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇺🇸 美国节点']
             .filter(function (g) { return proxies[g]; });
+          Object.keys(proxies).forEach(function (k) {
+            if (isGroupType(proxies[k] && proxies[k].type) && k !== 'GLOBAL' && k !== '🐟 漏网之鱼' && showGrps.indexOf(k) === -1) {
+              showGrps.push(k);
+            }
+          });
 
           var grpBytes = {}, grpConns = {};
           var totalGrpBytes = 0;
