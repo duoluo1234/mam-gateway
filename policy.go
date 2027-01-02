@@ -162,6 +162,17 @@ func isNodeDisabled(gp *GroupPolicy, node string) bool {
 	return gp != nil && gp.Disabled[node]
 }
 
+// skipBuiltinInAuto skips REJECT unconditionally and skips DIRECT unless the user explicitly marked DIRECT as P1.
+func skipBuiltinInAuto(node string, gp *GroupPolicy) bool {
+	if node == "REJECT" {
+		return true
+	}
+	if node == "DIRECT" {
+		return gp == nil || gp.Priority[node] != 1
+	}
+	return false
+}
+
 // pickBestNode selects the optimal enabled node by priority tier (P1 > P2 > P3),
 // then lowest delay within the highest available tier, keeping `current` if within tolerance.
 func pickBestNode(nodes []string, current string, delays map[string]int, gp *GroupPolicy) (string, string) {
@@ -177,7 +188,7 @@ func pickBestNode(nodes []string, current string, delays map[string]int, gp *Gro
 		curAlive := false
 		curDelay := 0
 		for _, n := range nodes {
-			if isNodeDisabled(gp, n) || nodePriority(gp, n) != tier {
+			if isNodeDisabled(gp, n) || skipBuiltinInAuto(n, gp) || nodePriority(gp, n) != tier {
 				continue
 			}
 			d := delays[n]
@@ -205,7 +216,7 @@ func pickBestNode(nodes []string, current string, delays map[string]int, gp *Gro
 	for tier := 1; tier <= 3; tier++ {
 		first := ""
 		for _, n := range nodes {
-			if isNodeDisabled(gp, n) || nodePriority(gp, n) != tier {
+			if isNodeDisabled(gp, n) || skipBuiltinInAuto(n, gp) || nodePriority(gp, n) != tier {
 				continue
 			}
 			if n == current {
@@ -232,7 +243,7 @@ func pickFallbackNode(nodes []string, current string, delays map[string]int, gp 
 		firstAlive := ""
 		firstDelay := 0
 		for _, n := range nodes {
-			if isNodeDisabled(gp, n) || nodePriority(gp, n) != tier {
+			if isNodeDisabled(gp, n) || skipBuiltinInAuto(n, gp) || nodePriority(gp, n) != tier {
 				continue
 			}
 			d := delays[n]
@@ -256,7 +267,7 @@ func pickFallbackNode(nodes []string, current string, delays map[string]int, gp 
 	for tier := 1; tier <= 3; tier++ {
 		first := ""
 		for _, n := range nodes {
-			if isNodeDisabled(gp, n) || nodePriority(gp, n) != tier {
+			if isNodeDisabled(gp, n) || skipBuiltinInAuto(n, gp) || nodePriority(gp, n) != tier {
 				continue
 			}
 			if n == current {
@@ -318,12 +329,33 @@ func fetchMihomoProxies() (map[string]mihomoProxyInfo, error) {
 	return resp.Proxies, nil
 }
 
+func effectiveProxyDelay(all map[string]mihomoProxyInfo, fresh map[string]int, name string, depth int) int {
+	if depth > 5 {
+		return 0
+	}
+	if d, ok := fresh[name]; ok {
+		return d
+	}
+	info, ok := all[name]
+	if !ok {
+		return 0
+	}
+	// Nested proxy group (e.g. "🇯🇵 日本节点" inside "🚀 默认代理"): resolve its active leaf delay recursively.
+	if info.Now != "" && info.Now != name {
+		if d := effectiveProxyDelay(all, fresh, info.Now, depth+1); d > 0 {
+			return d
+		}
+	}
+	if len(info.History) > 0 {
+		return info.History[len(info.History)-1].Delay
+	}
+	return 0
+}
+
 func delayMapFromProxies(all map[string]mihomoProxyInfo, fresh map[string]int) map[string]int {
 	res := map[string]int{}
-	for name, info := range all {
-		if len(info.History) > 0 {
-			res[name] = info.History[len(info.History)-1].Delay
-		}
+	for name := range all {
+		res[name] = effectiveProxyDelay(all, fresh, name, 0)
 	}
 	for name, d := range fresh {
 		res[name] = d
@@ -386,12 +418,17 @@ func (pm *PolicyManager) evaluateGroupStrict(group string, runDelayTest bool, fo
 
 	delays := delayMapFromProxies(proxies, fresh)
 	// When a live delay test succeeded for at least one node in the group,
-	// any member missing from `fresh` timed out in this probe and must not reuse stale history.
+	// any leaf member missing from `fresh` timed out in this probe and must not reuse stale history.
+	// Nested sub-groups (info.Now != "") keep their recursively resolved active delay.
 	if runDelayTest && len(fresh) > 0 {
 		for _, n := range g.All {
-			if _, ok := fresh[n]; !ok {
-				delays[n] = 0
+			if _, ok := fresh[n]; ok {
+				continue
 			}
+			if info, exists := proxies[n]; exists && info.Now != "" && info.Now != n {
+				continue
+			}
+			delays[n] = 0
 		}
 	}
 	var best, reason string

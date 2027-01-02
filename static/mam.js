@@ -3471,7 +3471,7 @@
       return all.indexOf(a) - all.indexOf(b);
     });
     return '<div style="display:flex;flex-direction:column;gap:7px;margin-top:12px">' + sorted.map(function (n) {
-      var p = proxies[n] || {}, d = getDelay(proxies, n), off = !!disabledMap[n], pr = prioMap[n] || 2, isSel = (n === now);
+      var p = proxies[n] || {}, d = getEffectiveDelay(proxies, n, 0), off = !!disabledMap[n], pr = prioMap[n] || 2, isSel = (n === now);
       var dCls = d <= 0 ? '' : (d < 120 ? 'ok' : (d < 250 ? 'warn' : 'bad'));
       return '<div class="wis-tile" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;' + (isSel ? 'border-color:var(--w-accent);background:var(--w-accent-soft);' : '') + (off ? 'opacity:.52;border-style:dashed;' : '') + '">' +
         '<div style="display:flex;align-items:center;gap:8px;flex:1;min-width:170px;cursor:pointer" data-group="' + esc(gName) + '" data-node="' + esc(n) + '">' +
@@ -3518,6 +3518,11 @@
           groups.push(k);
         }
       });
+      ['🚀 默认代理', '🐟 漏网之鱼'].forEach(function (k) {
+        if (proxies[k] && isGroupType(proxies[k].type) && groups.indexOf(k) === -1) {
+          groups.push(k);
+        }
+      });
       window.__LDM_REGION_LIST__ = groups;
 
       var defGrp = proxies['🚀 默认代理'], finGrp = proxies['🐟 漏网之鱼'];
@@ -3557,6 +3562,7 @@
 
       var cardsHtml = '<div style="display:flex;flex-direction:column;gap:12px">' + groups.map(function (gName) {
         var g = proxies[gName], all = g.all || [], now = g.now || '', dly = getEffectiveDelay(proxies, gName, 0);
+        var isCoreGrp = (gName === '🚀 默认代理' || gName === '🐟 漏网之鱼');
         var gp = policy[gName] || { mode: 'manual', disabled: {}, priority: {} };
         var gMode = (gp.mode === 'smart' || gp.mode === 'fallback') ? gp.mode : 'manual', dis = gp.disabled || {};
         var enCnt = all.filter(function (n) { return !dis[n]; }).length;
@@ -3569,6 +3575,7 @@
             '<div class="wis-card-t">' +
               '<span class="wis-pill">' + (isOpen ? '▾' : '▸') + '</span>' +
               '<span>' + esc(gName) + '</span>' +
+              (isCoreGrp ? '<span class="wis-pill acc">核心组</span>' : '') +
               '<span class="wis-pill ' + dCls + '">当前: ' + esc(fmtTarget(now)) + (dly > 0 ? (' · ' + dly + 'ms') : '') + '</span>' +
               '<span class="wis-pill">启用 ' + enCnt + '/' + all.length + '</span>' +
             '</div>' +
@@ -3579,7 +3586,7 @@
                 '<button type="button" class="wis-tab ' + (gMode === 'smart' ? 'on' : '') + '" style="padding:4px 10px;font-size:12px" data-mg="' + esc(gName) + '" data-mv="smart" title="按 P1→P2→P3 及最低延迟每 3 分钟自动竞速优选">竞速</button>' +
               '</div>' +
               '<button type="button" class="wis-btn sm" data-test-g="' + esc(gName) + '">测速</button>' +
-              '<button type="button" class="wis-btn sm" style="color:var(--bad)" data-del-g="' + esc(gName) + '">删除</button>' +
+              (isCoreGrp ? '' : '<button type="button" class="wis-btn sm" style="color:var(--bad)" data-del-g="' + esc(gName) + '">删除</button>') +
             '</div>' +
           '</div>' +
           (br.length ? '<div class="wis-row" style="margin-top:8px;flex-wrap:wrap;gap:6px"><span class="wis-muted" style="font-size:11.5px">承接规则 (' + br.length + ')：</span>' + br.map(function (rn) { return '<span class="wis-pill acc" style="cursor:pointer" data-go-rules="1">' + esc(rn) + '</span>'; }).join('') + '</div>' : '') +

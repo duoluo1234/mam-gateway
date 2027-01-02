@@ -70,3 +70,55 @@ func TestPickFallbackNode(t *testing.T) {
 		t.Fatalf("disabled P1 node must be skipped: got %q, want jp-c", got)
 	}
 }
+
+func TestAutoModesSkipDirectAndReject(t *testing.T) {
+	nodes := []string{"DIRECT", "REJECT", "🇯🇵 日本节点", "🇭🇰 香港节点"}
+	gp := &GroupPolicy{
+		Mode:     "fallback",
+		Disabled: map[string]bool{},
+		Priority: map[string]int{},
+	}
+	delays := map[string]int{
+		"DIRECT":    5,
+		"REJECT":    1,
+		"🇯🇵 日本节点": 44,
+		"🇭🇰 香港节点": 46,
+	}
+	got, _ := pickFallbackNode(nodes, "", delays, gp)
+	if got != "🇯🇵 日本节点" {
+		t.Fatalf("fallback should skip DIRECT/REJECT by default: got %q", got)
+	}
+	gotBest, _ := pickBestNode(nodes, "", delays, gp)
+	if gotBest != "🇯🇵 日本节点" {
+		t.Fatalf("smart should skip DIRECT/REJECT by default: got %q", gotBest)
+	}
+
+	// 用户显式将 DIRECT 设为 P1 时，允许自动模式选中 DIRECT
+	gp.Priority["DIRECT"] = 1
+	got, _ = pickFallbackNode(nodes, "", delays, gp)
+	if got != "DIRECT" {
+		t.Fatalf("explicit P1 DIRECT should be selectable: got %q", got)
+	}
+}
+
+func TestEffectiveProxyDelayNestedGroup(t *testing.T) {
+	all := map[string]mihomoProxyInfo{
+		"🚀 默认代理": {Name: "🚀 默认代理", Type: "Selector", Now: "🇯🇵 日本节点"},
+		"🇯🇵 日本节点": {Name: "🇯🇵 日本节点", Type: "Selector", Now: "JP-VLESS"},
+		"JP-VLESS": {
+			Name: "JP-VLESS",
+			Type: "VLESS",
+			History: []struct {
+				Delay int `json:"delay"`
+			}{{Delay: 44}},
+		},
+	}
+	delays := delayMapFromProxies(all, map[string]int{})
+	if delays["🇯🇵 日本节点"] != 44 {
+		t.Fatalf("nested region group delay = %d, want 44", delays["🇯🇵 日本节点"])
+	}
+	if delays["🚀 默认代理"] != 44 {
+		t.Fatalf("core group nested delay = %d, want 44", delays["🚀 默认代理"])
+	}
+}
+
