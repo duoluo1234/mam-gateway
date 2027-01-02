@@ -1542,6 +1542,8 @@ func main() {
 	ensureMosDNSRuleFiles()
 	policyMgr = newPolicyManager(*policyFilePath)
 	policyMgr.startAutoLoop()
+	nodeGuardMgr = newNodeGuardManager(nodeUnlockCachePath)
+	nodeGuardMgr.startGuardLoops()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/mam/auth/status", handleAuthStatus)
@@ -1594,6 +1596,9 @@ func main() {
 	mux.HandleFunc("/api/mam/policy/node", handlePolicyNode)
 	mux.HandleFunc("/api/mam/policy/eval", handlePolicyEval)
 	mux.HandleFunc("/api/mam/policy/order", handlePolicyOrder)
+	mux.HandleFunc("/api/mam/nodes/unlock", handleNodesUnlockGet)
+	mux.HandleFunc("/api/mam/nodes/unlock/scan", handleNodesUnlockScan)
+	mux.HandleFunc("/api/mam/nodes/breaker/reset", handleNodesBreakerReset)
 	mux.HandleFunc("/api/mam/providers", handleProviders)
 	mux.HandleFunc("/api/mam/providers/refresh", handleProviderRefresh)
 	mux.HandleFunc("/api/mam/providers/url", handleProviderURL)

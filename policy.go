@@ -17,10 +17,21 @@ import (
 var policyFilePath = flag.String("policy", "/etc/mihomo/node-policy.json", "node policy file path")
 
 type GroupPolicy struct {
-	Mode        string          `json:"mode"`         // "manual" | "fallback" | "smart"
-	ToleranceMS int             `json:"tolerance_ms"` // default 15
-	Disabled    map[string]bool `json:"disabled"`     // node -> disabled
-	Priority    map[string]int  `json:"priority"`     // node -> 1(P1首选) / 2(P2常规) / 3(P3兜底)
+	Mode            string          `json:"mode"`                        // "manual" | "fallback" | "smart"
+	ToleranceMS     int             `json:"tolerance_ms"`                // default 15
+	Disabled        map[string]bool `json:"disabled"`                    // node -> disabled
+	Priority        map[string]int  `json:"priority"`                    // node -> 1(P1首选) / 2(P2常规) / 3(P3兜底)
+	RequireUnlock   []string        `json:"require_unlock,omitempty"`    // e.g. ["claude", "chatgpt", "netflix"]
+	AllowedRegions  []string        `json:"allowed_regions,omitempty"`   // e.g. ["US", "SG", "JP"]
+	MinIPScore      int             `json:"min_ip_score,omitempty"`      // 0-100, 0 means no score gate
+	StrictFailClose bool            `json:"strict_fail_close,omitempty"` // true: never fall back to unverified/blocked nodes
+}
+
+func (gp *GroupPolicy) HasGuard() bool {
+	if gp == nil {
+		return false
+	}
+	return len(gp.RequireUnlock) > 0 || len(gp.AllowedRegions) > 0 || gp.MinIPScore > 0
 }
 
 func isAutoMode(mode string) bool {
@@ -178,59 +189,118 @@ func skipBuiltinInAuto(node string, gp *GroupPolicy) bool {
 // pickBestNode selects the optimal enabled node by priority tier (P1 > P2 > P3),
 // then lowest delay within the highest available tier, keeping `current` if within tolerance.
 func pickBestNode(nodes []string, current string, delays map[string]int, gp *GroupPolicy) (string, string) {
+	return pickBestNodeWithGuard(nodes, current, delays, gp, nil, nil, nil)
+}
+
+func pickBestNodeWithGuard(
+	nodes []string,
+	current string,
+	delays map[string]int,
+	gp *GroupPolicy,
+	unlockSnap map[string]NodeUnlockInfo,
+	breakerOpen map[string]bool,
+	leafMap map[string]string,
+) (string, string) {
 	tol := 15
 	if gp != nil && gp.ToleranceMS >= 0 {
 		tol = gp.ToleranceMS
 	}
-
-	// Pass 1: tiers with live delay > 0
-	for tier := 1; tier <= 3; tier++ {
-		best := ""
-		bestDelay := 0
-		curAlive := false
-		curDelay := 0
-		for _, n := range nodes {
-			if isNodeDisabled(gp, n) || skipBuiltinInAuto(n, gp) || nodePriority(gp, n) != tier {
-				continue
-			}
-			d := delays[n]
-			if d <= 0 {
-				continue
-			}
-			if n == current {
-				curAlive = true
-				curDelay = d
-			}
-			if best == "" || d < bestDelay {
-				best = n
-				bestDelay = d
-			}
+	resolveKey := func(n string) string {
+		if leafMap != nil && leafMap[n] != "" {
+			return leafMap[n]
 		}
-		if best != "" {
-			if curAlive && curDelay-bestDelay <= tol {
-				return current, fmt.Sprintf("P%d 保持当前 (%dms, 容差 %dms)", tier, curDelay, tol)
-			}
-			return best, fmt.Sprintf("P%d 最优 (%dms)", tier, bestDelay)
-		}
+		return n
 	}
 
-	// Pass 2: no delay info available yet -> pick highest-priority enabled node (prefer current)
-	for tier := 1; tier <= 3; tier++ {
-		first := ""
-		for _, n := range nodes {
-			if isNodeDisabled(gp, n) || skipBuiltinInAuto(n, gp) || nodePriority(gp, n) != tier {
-				continue
+	runSelect := func(enforceGuard, enforceBreaker bool) (string, string) {
+		// Pass 1: tiers with live delay > 0
+		for tier := 1; tier <= 3; tier++ {
+			best := ""
+			bestDelay := 0
+			curAlive := false
+			curDelay := 0
+			for _, n := range nodes {
+				if isNodeDisabled(gp, n) || skipBuiltinInAuto(n, gp) || nodePriority(gp, n) != tier {
+					continue
+				}
+				rk := resolveKey(n)
+				if enforceBreaker && breakerOpen != nil && (breakerOpen[n] || breakerOpen[rk]) {
+					continue
+				}
+				if enforceGuard {
+					if ok, _ := nodeMatchesGuard(rk, gp, unlockSnap); !ok {
+						continue
+					}
+				}
+				d := delays[n]
+				if d <= 0 {
+					continue
+				}
+				if n == current {
+					curAlive = true
+					curDelay = d
+				}
+				if best == "" || d < bestDelay {
+					best = n
+					bestDelay = d
+				}
 			}
-			if n == current {
-				return current, fmt.Sprintf("P%d 保持当前 (待测速)", tier)
-			}
-			if first == "" {
-				first = n
+			if best != "" {
+				tag := ""
+				if enforceGuard && gp.HasGuard() {
+					tag = " · 解锁达标"
+				}
+				if curAlive && curDelay-bestDelay <= tol {
+					return current, fmt.Sprintf("P%d 保持当前 (%dms, 容差 %dms%s)", tier, curDelay, tol, tag)
+				}
+				return best, fmt.Sprintf("P%d 最优 (%dms%s)", tier, bestDelay, tag)
 			}
 		}
-		if first != "" {
-			return first, fmt.Sprintf("P%d 顺位兜底 (待测速)", tier)
+
+		// Pass 2: no delay info available yet -> pick highest-priority enabled node (prefer current)
+		for tier := 1; tier <= 3; tier++ {
+			first := ""
+			for _, n := range nodes {
+				if isNodeDisabled(gp, n) || skipBuiltinInAuto(n, gp) || nodePriority(gp, n) != tier {
+					continue
+				}
+				rk := resolveKey(n)
+				if enforceBreaker && breakerOpen != nil && (breakerOpen[n] || breakerOpen[rk]) {
+					continue
+				}
+				if enforceGuard {
+					if ok, _ := nodeMatchesGuard(rk, gp, unlockSnap); !ok {
+						continue
+					}
+				}
+				if n == current {
+					return current, fmt.Sprintf("P%d 保持当前 (待测速)", tier)
+				}
+				if first == "" {
+					first = n
+				}
+			}
+			if first != "" {
+				return first, fmt.Sprintf("P%d 顺位兜底 (待测速)", tier)
+			}
 		}
+		return "", ""
+	}
+
+	if best, reason := runSelect(true, true); best != "" {
+		return best, reason
+	}
+	if gp != nil && gp.HasGuard() && gp.StrictFailClose {
+		return "", "🛡️ 防封保护：无满足解锁门槛的可用节点，已拒绝回退"
+	}
+	// Relax unlock guard first (keeping breaker protection), then relax breaker as last resort
+	if gp != nil && gp.HasGuard() {
+		if best, reason := runSelect(false, true); best != "" {
+			return best, reason + " (无达标节点·已降级)"
+		}
+	}
+	if best, reason := runSelect(false, false); best != "" {
+		return best, reason
 	}
 	return "", "无可用启用节点"
 }
@@ -240,48 +310,111 @@ func pickBestNode(nodes []string, current string, delays map[string]int, gp *Gro
 // as long as `current` is alive (delay > 0), and fails over to the first alive peer only
 // when `current` becomes unreachable/disabled or a higher priority tier recovers.
 func pickFallbackNode(nodes []string, current string, delays map[string]int, gp *GroupPolicy) (string, string) {
-	// Pass 1: highest priority tier with at least one alive node (delay > 0)
-	for tier := 1; tier <= 3; tier++ {
-		firstAlive := ""
-		firstDelay := 0
-		for _, n := range nodes {
-			if isNodeDisabled(gp, n) || skipBuiltinInAuto(n, gp) || nodePriority(gp, n) != tier {
-				continue
-			}
-			d := delays[n]
-			if d <= 0 {
-				continue
-			}
-			if n == current {
-				return current, fmt.Sprintf("P%d 故障转移保持 (%dms)", tier, d)
-			}
-			if firstAlive == "" {
-				firstAlive = n
-				firstDelay = d
-			}
+	return pickFallbackNodeWithGuard(nodes, current, delays, gp, nil, nil, nil)
+}
+
+func pickFallbackNodeWithGuard(
+	nodes []string,
+	current string,
+	delays map[string]int,
+	gp *GroupPolicy,
+	unlockSnap map[string]NodeUnlockInfo,
+	breakerOpen map[string]bool,
+	leafMap map[string]string,
+) (string, string) {
+	resolveKey := func(n string) string {
+		if leafMap != nil && leafMap[n] != "" {
+			return leafMap[n]
 		}
-		if firstAlive != "" {
-			return firstAlive, fmt.Sprintf("P%d 故障转移接管 (%dms)", tier, firstDelay)
-		}
+		return n
 	}
 
-	// Pass 2: no live delay info available yet -> stick to current if in highest enabled tier, else first enabled
-	for tier := 1; tier <= 3; tier++ {
-		first := ""
-		for _, n := range nodes {
-			if isNodeDisabled(gp, n) || skipBuiltinInAuto(n, gp) || nodePriority(gp, n) != tier {
-				continue
+	runFallback := func(enforceGuard, enforceBreaker bool) (string, string) {
+		// Pass 1: highest priority tier with at least one alive node (delay > 0)
+		for tier := 1; tier <= 3; tier++ {
+			firstAlive := ""
+			firstDelay := 0
+			for _, n := range nodes {
+				if isNodeDisabled(gp, n) || skipBuiltinInAuto(n, gp) || nodePriority(gp, n) != tier {
+					continue
+				}
+				rk := resolveKey(n)
+				if enforceBreaker && breakerOpen != nil && (breakerOpen[n] || breakerOpen[rk]) {
+					continue
+				}
+				if enforceGuard {
+					if ok, _ := nodeMatchesGuard(rk, gp, unlockSnap); !ok {
+						continue
+					}
+				}
+				d := delays[n]
+				if d <= 0 {
+					continue
+				}
+				tag := ""
+				if enforceGuard && gp.HasGuard() {
+					tag = " · 解锁达标"
+				}
+				if n == current {
+					return current, fmt.Sprintf("P%d 故障转移保持 (%dms%s)", tier, d, tag)
+				}
+				if firstAlive == "" {
+					firstAlive = n
+					firstDelay = d
+				}
 			}
-			if n == current {
-				return current, fmt.Sprintf("P%d 保持当前 (待测速)", tier)
-			}
-			if first == "" {
-				first = n
+			if firstAlive != "" {
+				tag := ""
+				if enforceGuard && gp.HasGuard() {
+					tag = " · 解锁达标"
+				}
+				return firstAlive, fmt.Sprintf("P%d 故障转移接管 (%dms%s)", tier, firstDelay, tag)
 			}
 		}
-		if first != "" {
-			return first, fmt.Sprintf("P%d 顺位兜底 (待测速)", tier)
+
+		// Pass 2: no live delay info available yet -> stick to current if in highest enabled tier, else first enabled
+		for tier := 1; tier <= 3; tier++ {
+			first := ""
+			for _, n := range nodes {
+				if isNodeDisabled(gp, n) || skipBuiltinInAuto(n, gp) || nodePriority(gp, n) != tier {
+					continue
+				}
+				rk := resolveKey(n)
+				if enforceBreaker && breakerOpen != nil && (breakerOpen[n] || breakerOpen[rk]) {
+					continue
+				}
+				if enforceGuard {
+					if ok, _ := nodeMatchesGuard(rk, gp, unlockSnap); !ok {
+						continue
+					}
+				}
+				if n == current {
+					return current, fmt.Sprintf("P%d 保持当前 (待测速)", tier)
+				}
+				if first == "" {
+					first = n
+				}
+			}
+			if first != "" {
+				return first, fmt.Sprintf("P%d 顺位兜底 (待测速)", tier)
+			}
 		}
+		return "", ""
+	}
+
+	if best, reason := runFallback(true, true); best != "" {
+		return best, reason
+	}
+	if gp != nil && gp.HasGuard() && gp.StrictFailClose {
+		return "", "🛡️ 防封保护：无满足解锁门槛的可用节点，已拒绝回退"
+	}
+	if gp != nil && gp.HasGuard() {
+		if best, reason := runFallback(false, true); best != "" {
+			return best, reason + " (无达标节点·已降级)"
+		}
+	}
+	if best, reason := runFallback(false, false); best != "" {
+		return best, reason
 	}
 	return "", "无可用启用节点"
 }
@@ -433,11 +566,35 @@ func (pm *PolicyManager) evaluateGroupStrict(group string, runDelayTest bool, fo
 			delays[n] = 0
 		}
 	}
+	// Build leaf resolution map for nested sub-groups & snapshot unlock/breaker states
+	leafMap := map[string]string{}
+	for _, n := range g.All {
+		cur := n
+		for d := 0; d < 5; d++ {
+			info, exists := proxies[cur]
+			if !exists || info.Now == "" || info.Now == cur {
+				break
+			}
+			cur = info.Now
+		}
+		if cur != n {
+			leafMap[n] = cur
+		}
+	}
+	var unlockSnap map[string]NodeUnlockInfo
+	breakerOpen := map[string]bool{}
+	if nodeGuardMgr != nil {
+		unlockSnap = nodeGuardMgr.SnapshotUnlock()
+		for bn := range nodeGuardMgr.SnapshotBreakers() {
+			breakerOpen[bn] = true
+		}
+	}
+
 	var best, reason string
 	if gpCopy.Mode == "fallback" {
-		best, reason = pickFallbackNode(g.All, g.Now, delays, gpCopy)
+		best, reason = pickFallbackNodeWithGuard(g.All, g.Now, delays, gpCopy, unlockSnap, breakerOpen, leafMap)
 	} else {
-		best, reason = pickBestNode(g.All, g.Now, delays, gpCopy)
+		best, reason = pickBestNodeWithGuard(g.All, g.Now, delays, gpCopy, unlockSnap, breakerOpen, leafMap)
 	}
 	res := &EvalResult{
 		Group:    group,
@@ -507,9 +664,13 @@ func handlePolicyGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Group       string `json:"group"`
-		Mode        string `json:"mode"`
-		ToleranceMS int    `json:"tolerance_ms"`
+		Group           string    `json:"group"`
+		Mode            string    `json:"mode"`
+		ToleranceMS     int       `json:"tolerance_ms"`
+		RequireUnlock   *[]string `json:"require_unlock"`
+		AllowedRegions  *[]string `json:"allowed_regions"`
+		MinIPScore      *int      `json:"min_ip_score"`
+		StrictFailClose *bool     `json:"strict_fail_close"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Group == "" {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "group required"})
@@ -522,6 +683,43 @@ func handlePolicyGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.ToleranceMS > 0 {
 		gp.ToleranceMS = body.ToleranceMS
+	}
+	if body.RequireUnlock != nil {
+		var clean []string
+		seen := map[string]bool{}
+		for _, s := range *body.RequireUnlock {
+			s = strings.ToLower(strings.TrimSpace(s))
+			if s != "" && !seen[s] {
+				seen[s] = true
+				clean = append(clean, s)
+			}
+		}
+		gp.RequireUnlock = clean
+	}
+	if body.AllowedRegions != nil {
+		var clean []string
+		seen := map[string]bool{}
+		for _, r := range *body.AllowedRegions {
+			r = strings.ToUpper(strings.TrimSpace(r))
+			if r != "" && !seen[r] {
+				seen[r] = true
+				clean = append(clean, r)
+			}
+		}
+		gp.AllowedRegions = clean
+	}
+	if body.MinIPScore != nil {
+		sc := *body.MinIPScore
+		if sc < 0 {
+			sc = 0
+		}
+		if sc > 100 {
+			sc = 100
+		}
+		gp.MinIPScore = sc
+	}
+	if body.StrictFailClose != nil {
+		gp.StrictFailClose = *body.StrictFailClose
 	}
 	err := policyMgr.saveLocked()
 	mode := gp.Mode

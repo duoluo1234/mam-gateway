@@ -424,6 +424,7 @@
           rightHtml = '<div class="wis-row">' +
             '<button class="wis-btn sm" id="wis-btn-exp">全部展开</button>' +
             '<button class="wis-btn sm" id="wis-btn-col">全部收起</button>' +
+            '<button class="wis-btn sm" id="wis-btn-unlock-scan">🛡️ 扫描解锁矩阵</button>' +
             '<button class="wis-btn sm pri" id="wis-btn-eval">全组优先级测速</button>' +
             '<button class="wis-btn sm" id="wis-btn-autoreg">🌍 自动识别地区组</button>' +
             '<button class="wis-btn sm" id="wis-btn-addgrp">＋ 新建分组</button>' +
@@ -442,6 +443,18 @@
         if (bExp) bExp.onclick = function () { (window.__LDM_REGION_LIST__ || []).forEach(function (k) { inlineDrawer[k] = true; }); loadGroups(); };
         var bCol = document.getElementById('wis-btn-col');
         if (bCol) bCol.onclick = function () { inlineDrawer = {}; loadGroups(); };
+        var bScan = document.getElementById('wis-btn-unlock-scan');
+        if (bScan) bScan.onclick = async function () {
+          bScan.disabled = true; bScan.textContent = '🛡️ 启动扫描…';
+          try {
+            await api('/nodes/unlock/scan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            toast('已启动零打扰沙盒并发解锁扫描（不影响现网）');
+            loadGroups();
+          } catch (e) {
+            toast(e.message || '启动扫描失败', true);
+            bScan.disabled = false; bScan.textContent = '🛡️ 扫描解锁矩阵';
+          }
+        };
         var bEval = document.getElementById('wis-btn-eval');
         if (bEval) bEval.onclick = async function () {
           bEval.disabled = true; bEval.textContent = '测速评估中…';
@@ -3460,7 +3473,154 @@
     };
   }
 
-  function renderLeafList(gName, proxies, policy) {
+  var unlockScanPollTimer = null;
+
+  var UNLOCK_SVC_CATALOG = [
+    { id: 'claude', label: 'Claude', ai: true },
+    { id: 'chatgpt', label: 'ChatGPT', ai: true },
+    { id: 'gemini', label: 'Gemini', ai: true },
+    { id: 'netflix', label: 'Netflix', ai: false },
+    { id: 'disney', label: 'Disney+', ai: false },
+    { id: 'youtube', label: 'YouTube', ai: false },
+    { id: 'tiktok', label: 'TikTok', ai: false }
+  ];
+
+  function openGroupGuardModal(gName, gp) {
+    var reqSet = {};
+    (gp.require_unlock || []).forEach(function (k) { reqSet[String(k).toLowerCase()] = true; });
+    var regionsStr = (gp.allowed_regions || []).join(', ');
+    var minScore = Number(gp.min_ip_score || 0);
+    var strictFC = !!gp.strict_fail_close;
+    var curMode = gp.mode || 'manual';
+
+    var svcChecks = UNLOCK_SVC_CATALOG.map(function (s) {
+      var chk = reqSet[s.id] ? 'checked' : '';
+      return '<label class="wis-pill" style="cursor:pointer;padding:5px 10px;display:inline-flex;align-items:center;gap:5px;user-select:none">' +
+        '<input type="checkbox" class="gd-svc" value="' + esc(s.id) + '" data-ai="' + (s.ai ? '1' : '0') + '" ' + chk + '> ' +
+        '<span>' + esc(s.label) + '</span>' +
+      '</label>';
+    }).join('');
+
+    openModal('🛡️ 解锁门槛与防封护栏 · ' + gName,
+      '<div style="display:flex;flex-direction:column;gap:12px">' +
+        '<div class="wis-muted" style="font-size:12px;line-height:1.5">结合沙盒解锁矩阵，自动跳过风控 / 送中 / 地区受限节点；勾选 Claude / ChatGPT 时强烈建议配合「故障转移」+「防封保护」避免 IP 漂移或误切香港。</div>' +
+        '<div><div style="font-size:12px;font-weight:700;margin-bottom:6px">1. 必须解锁的服务（不勾则不限）</div>' +
+          '<div class="wis-row" style="flex-wrap:wrap;gap:6px">' + svcChecks + '</div></div>' +
+        '<div><div style="font-size:12px;font-weight:700;margin-bottom:6px">2. 允许落地国家/地区白名单（ISO 代码，留空不限）</div>' +
+          '<div class="wis-row" style="gap:6px">' +
+            '<input id="gd-regions" class="wis-inp" style="flex:1" placeholder="例如: US, SG, JP, TW" value="' + esc(regionsStr) + '">' +
+            '<button type="button" class="wis-btn sm" id="gd-fill-ai">常用 AI 区</button>' +
+          '</div></div>' +
+        '<div><div style="font-size:12px;font-weight:700;margin-bottom:6px">3. 最低 IP 纯净度评分（0–100，0 = 不限）</div>' +
+          '<input id="gd-score" type="number" min="0" max="100" class="wis-inp" style="width:140px" value="' + minScore + '"> ' +
+          '<span class="wis-muted" style="font-size:11.5px;margin-left:6px">推荐 60+ 过滤高风险机房 IP</span></div>' +
+        '<div style="padding:10px 12px;border-radius:10px;border:1px solid var(--w-border);background:rgba(255,255,255,.03);display:flex;flex-direction:column;gap:8px">' +
+          '<label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;font-size:12.5px">' +
+            '<input type="checkbox" id="gd-strict" ' + (strictFC ? 'checked' : '') + ' style="margin-top:2px">' +
+            '<span><b>🛡️ 严格防封保护（Fail-Closed）</b><div class="wis-muted" style="font-size:11.5px">若全部达标节点均不可用，绝不自动回退到未解锁/香港/高风险节点（强烈推荐用于 Claude / ChatGPT）</div></span>' +
+          '</label>' +
+          (curMode !== 'fallback'
+            ? '<label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;font-size:12.5px">' +
+                '<input type="checkbox" id="gd-switch-fb" ' + (reqSet.claude || reqSet.chatgpt ? 'checked' : '') + ' style="margin-top:2px">' +
+                '<span><b>同时切换本组为「故障转移」模式</b><div class="wis-muted" style="font-size:11.5px">固定当前干净节点不因延迟波动漂移 IP，挂了 60s 自动切备选</div></span>' +
+              '</label>'
+            : '') +
+        '</div>' +
+      '</div>',
+      '<button type="button" class="wis-btn sm" id="gd-clear">清空门槛</button>' +
+      '<button type="button" class="wis-btn sm pri" id="gd-save">保存护栏</button>'
+    );
+
+    var bodyEl = document.getElementById('wis-modal-body');
+    if (bodyEl) {
+      bodyEl.querySelectorAll('.gd-svc').forEach(function (cb) {
+        cb.onchange = function () {
+          if (cb.checked && cb.dataset.ai === '1') {
+            var st = document.getElementById('gd-strict');
+            var fb = document.getElementById('gd-switch-fb');
+            if (st) st.checked = true;
+            if (fb) fb.checked = true;
+          }
+        };
+      });
+    }
+    var btnFill = document.getElementById('gd-fill-ai');
+    if (btnFill) btnFill.onclick = function () {
+      var el = document.getElementById('gd-regions');
+      if (el) el.value = 'US, SG, JP, TW';
+    };
+    var btnClear = document.getElementById('gd-clear');
+    if (btnClear) btnClear.onclick = async function () {
+      try {
+        await api('/policy/group', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ group: gName, require_unlock: [], allowed_regions: [], min_ip_score: 0, strict_fail_close: false })
+        });
+        toast('已清空 ' + gName + ' 的解锁门槛');
+        closeModal();
+        loadGroups();
+      } catch (e) { toast('保存失败: ' + e.message, true); }
+    };
+    var btnSave = document.getElementById('gd-save');
+    if (btnSave) btnSave.onclick = async function () {
+      var svcs = [];
+      document.querySelectorAll('#wis-modal-body .gd-svc:checked').forEach(function (el) { svcs.push(el.value); });
+      var regs = (document.getElementById('gd-regions').value || '').split(/[,，\s]+/).map(function (s) { return s.trim().toUpperCase(); }).filter(Boolean);
+      var sc = Math.max(0, Math.min(100, Number(document.getElementById('gd-score').value || 0)));
+      var strict = !!(document.getElementById('gd-strict') && document.getElementById('gd-strict').checked);
+      var fbEl = document.getElementById('gd-switch-fb');
+      var payload = {
+        group: gName,
+        require_unlock: svcs,
+        allowed_regions: regs,
+        min_ip_score: sc,
+        strict_fail_close: strict
+      };
+      if (fbEl && fbEl.checked) payload.mode = 'fallback';
+      btnSave.disabled = true;
+      try {
+        await api('/policy/group', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        toast('已保存 ' + gName + ' 解锁护栏');
+        closeModal();
+        loadGroups();
+      } catch (e) { toast('保存失败: ' + e.message, true); btnSave.disabled = false; }
+    };
+  }
+
+  function renderNodeUnlockBadges(nodeName, unlockMap, breakers) {
+    var html = '';
+    var brk = breakers && breakers[nodeName];
+    if (brk && brk.remaining_sec > 0) {
+      var mins = Math.max(1, Math.ceil(brk.remaining_sec / 60));
+      html += '<span class="wis-pill bad" style="cursor:pointer" data-brk-reset="' + esc(nodeName) + '" title="' + esc((brk.reason || '软死熔断') + '（点击手动解除熔断）') + '">⚡ 熔断 ' + mins + 'm</span>';
+    }
+    var u = unlockMap && unlockMap[nodeName];
+    if (!u || !u.checked_at) return html;
+    if (u.country || u.ip_grade) {
+      var sc = Number(u.ip_score || 0);
+      var qCls = sc >= 80 ? 'ok' : (sc >= 60 ? 'warn' : (sc > 0 ? 'bad' : ''));
+      var txt = [u.country || '', u.ip_grade ? (u.ip_grade + (sc > 0 ? (' ' + sc) : '')) : ''].filter(Boolean).join(' · ');
+      html += '<span class="wis-pill ' + qCls + '" title="' + esc('落地 IP: ' + (u.exit_ip || '--') + (u.ip_type ? (' · ' + u.ip_type) : '')) + '">' + esc(txt) + '</span>';
+    }
+    var svcs = u.services || {};
+    var shortMap = [
+      ['claude', 'Claude'], ['chatgpt', 'GPT'], ['gemini', 'Gemini'],
+      ['netflix', 'NF'], ['disney', 'D+'], ['youtube', 'YT'], ['tiktok', 'TT']
+    ];
+    shortMap.forEach(function (pair) {
+      var st = svcs[pair[0]];
+      if (st === 'unlocked') {
+        html += '<span class="wis-pill ok" style="font-size:10.5px;padding:1px 6px" title="' + esc(pair[1] + ' 已解锁') + '">' + pair[1] + '</span>';
+      } else if (st === 'partial') {
+        html += '<span class="wis-pill warn" style="font-size:10.5px;padding:1px 6px" title="' + esc(pair[1] + ' 仅自制剧/部分解锁') + '">' + pair[1] + '*</span>';
+      } else if (st === 'blocked' && (pair[0] === 'claude' || pair[0] === 'chatgpt')) {
+        html += '<span class="wis-pill bad" style="font-size:10.5px;padding:1px 6px;opacity:.75" title="' + esc(pair[1] + ' 地区受限/拦截') + '">' + pair[1] + '✕</span>';
+      }
+    });
+    return html;
+  }
+
+  function renderLeafList(gName, proxies, policy, unlockMap, breakers) {
     var g = proxies[gName]; if (!g) return '';
     var all = g.all || [], now = g.now || '';
     var gp = policy[gName] || { mode: 'manual', tolerance_ms: 50, disabled: {}, priority: {} };
@@ -3500,11 +3660,12 @@
       var p = proxies[n] || {}, d = getEffectiveDelay(proxies, n, 0), off = !!disabledMap[n], pr = prioMap[n] || 2, isSel = (n === now);
       var dCls = d <= 0 ? '' : (d < 120 ? 'ok' : (d < 250 ? 'warn' : 'bad'));
       return '<div class="wis-tile" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;' + (isSel ? 'border-color:var(--w-accent);background:var(--w-accent-soft);' : '') + (off ? 'opacity:.52;border-style:dashed;' : '') + '">' +
-        '<div style="display:flex;align-items:center;gap:8px;flex:1;min-width:170px;cursor:pointer" data-group="' + esc(gName) + '" data-node="' + esc(n) + '">' +
+        '<div style="display:flex;align-items:center;gap:6px;flex:1;min-width:170px;flex-wrap:wrap;cursor:pointer" data-group="' + esc(gName) + '" data-node="' + esc(n) + '">' +
           '<span style="font-weight:700;font-size:13px">' + esc(n) + '</span>' +
           (p.type ? '<span class="wis-pill">' + esc(p.type) + '</span>' : '') +
           (isSel ? '<span class="wis-pill ok">使用中</span>' : '') +
           (off ? '<span class="wis-pill warn">已停用</span>' : '') +
+          renderNodeUnlockBadges(n, unlockMap, breakers) +
         '</div>' +
         '<div class="wis-row">' +
           '<span class="wis-pill wis-mono ' + dCls + '">' + (d > 0 ? d + 'ms' : '--') + '</span>' +
@@ -3525,12 +3686,37 @@
     var loadToken = beginViewLoad();
     if (!root.innerHTML) root.innerHTML = '<div class="wis-card">加载节点组中…</div>';
     try {
-      var res = await Promise.all([api('/proxies'), api('/policy'), api('/rules/managed')]);
+      var res = await Promise.all([
+        api('/proxies'),
+        api('/policy'),
+        api('/rules/managed'),
+        api('/nodes/unlock').catch(function () { return { nodes: {}, scan: {}, breakers: {} }; })
+      ]);
       if (!isViewLoadCurrent(loadToken)) return;
       var proxies = res[0].proxies || {};
       var policy = (res[1].policy && res[1].policy.groups) || {};
       var savedOrder = (res[1].policy && Array.isArray(res[1].policy.group_order)) ? res[1].policy.group_order : [];
       var managedRules = (res[2] && res[2].items) || [];
+      var unlockMap = (res[3] && res[3].nodes) || {};
+      var scanState = (res[3] && res[3].scan) || {};
+      var breakers = (res[3] && res[3].breakers) || {};
+
+      var bScanTop = document.getElementById('wis-btn-unlock-scan');
+      if (bScanTop) {
+        if (scanState.running) {
+          bScanTop.disabled = true;
+          bScanTop.textContent = '🛡️ 扫描中 ' + (scanState.done || 0) + '/' + (scanState.total || 0);
+        } else {
+          bScanTop.disabled = false;
+          bScanTop.textContent = '🛡️ 扫描解锁矩阵';
+        }
+      }
+      if (unlockScanPollTimer) { clearTimeout(unlockScanPollTimer); unlockScanPollTimer = null; }
+      if (scanState.running) {
+        unlockScanPollTimer = setTimeout(function () {
+          if (curSection === 'outbound' && curTab === 'groups') loadGroups();
+        }, 2500);
+      }
       var rulesByTarget = {};
       managedRules.forEach(function (r) {
         if (!r.enabled || !r.target) return;
@@ -3596,11 +3782,21 @@
         '<span class="wis-muted">支持手选 / 故障转移 (60s 巡检) / 竞速，展开分组可调 P1 首选 / P2 常规 / P3 兜底与单节点启停</span>' +
       '</div></div>';
 
-      var cardsHtml = '<div id="wis-grp-list" style="display:flex;flex-direction:column;gap:12px">' + groups.map(function (gName, idx) {
+      var scanBanner = scanState.running
+        ? '<div class="wis-card" style="margin-bottom:12px;border-color:var(--w-accent);background:var(--w-accent-soft)"><div class="wis-row" style="justify-content:space-between"><span style="font-size:12.5px"><b>🛡️ 正在零打扰沙盒并发扫描节点解锁矩阵</b>：' + (scanState.done || 0) + ' / ' + (scanState.total || 0) + (scanState.current ? ('（当前：' + esc(scanState.current) + '）') : '') + '</span><span class="wis-muted" style="font-size:11.5px">不影响现网流量，完成后自动刷新</span></div></div>'
+        : '';
+
+      var cardsHtml = scanBanner + '<div id="wis-grp-list" style="display:flex;flex-direction:column;gap:12px">' + groups.map(function (gName, idx) {
         var g = proxies[gName], all = g.all || [], now = g.now || '', dly = getEffectiveDelay(proxies, gName, 0);
         var isCoreGrp = (gName === '🚀 默认代理' || gName === '🐟 漏网之鱼');
         var gp = policy[gName] || { mode: 'manual', disabled: {}, priority: {} };
         var gMode = (gp.mode === 'smart' || gp.mode === 'fallback') ? gp.mode : 'manual', dis = gp.disabled || {};
+        var hasGuard = (Array.isArray(gp.require_unlock) && gp.require_unlock.length > 0) || (Array.isArray(gp.allowed_regions) && gp.allowed_regions.length > 0) || Number(gp.min_ip_score || 0) > 0;
+        var guardLabel = [];
+        if (Array.isArray(gp.require_unlock) && gp.require_unlock.length) guardLabel.push(gp.require_unlock.map(function (s) { return s.toUpperCase(); }).join('·'));
+        if (Array.isArray(gp.allowed_regions) && gp.allowed_regions.length) guardLabel.push(gp.allowed_regions.join('/'));
+        if (Number(gp.min_ip_score || 0) > 0) guardLabel.push('≥' + gp.min_ip_score + '分');
+        if (gp.strict_fail_close && hasGuard) guardLabel.push('防封');
         var enCnt = all.filter(function (n) { return !dis[n]; }).length;
         var isOpen = !!inlineDrawer[gName];
         var br = rulesByTarget[gName] || [];
@@ -3613,6 +3809,7 @@
               '<span class="wis-pill">' + (isOpen ? '▾' : '▸') + '</span>' +
               '<span>' + esc(gName) + '</span>' +
               (isCoreGrp ? '<span class="wis-pill acc">核心组</span>' : '') +
+              (hasGuard ? '<span class="wis-pill ok" title="已开启解锁与防封护栏">🛡️ ' + esc(guardLabel.join(' · ')) + '</span>' : '') +
               '<span class="wis-pill ' + dCls + '">当前: ' + esc(fmtTarget(now)) + (dly > 0 ? (' · ' + dly + 'ms') : '') + '</span>' +
               '<span class="wis-pill">启用 ' + enCnt + '/' + all.length + '</span>' +
             '</div>' +
@@ -3624,6 +3821,7 @@
                 '<button type="button" class="wis-tab ' + (gMode === 'fallback' ? 'on' : '') + '" style="padding:4px 10px;font-size:12px" data-mg="' + esc(gName) + '" data-mv="fallback" title="按 P1→P2→P3 顺位稳定坚守当前在线节点，挂了 60s 自动切备选，高优恢复自动回切">故障转移</button>' +
                 '<button type="button" class="wis-tab ' + (gMode === 'smart' ? 'on' : '') + '" style="padding:4px 10px;font-size:12px" data-mg="' + esc(gName) + '" data-mv="smart" title="按 P1→P2→P3 及最低延迟每 3 分钟自动竞速优选">竞速</button>' +
               '</div>' +
+              '<button type="button" class="wis-btn sm ' + (hasGuard ? 'pri' : '') + '" data-guard-g="' + esc(gName) + '" title="配置本组 AI/流媒体解锁门槛、允许国家与 Claude 防封保护">🛡️ 门槛</button>' +
               '<button type="button" class="wis-btn sm" data-test-g="' + esc(gName) + '">测速</button>' +
               (isCoreGrp
                 ? '<button type="button" class="wis-btn sm" style="visibility:hidden;pointer-events:none" tabindex="-1" aria-hidden="true">删除</button>'
@@ -3637,7 +3835,7 @@
                 ? '<span class="wis-muted" style="font-size:11.5px">承接规则：</span><span class="wis-pill acc" style="cursor:pointer" data-go-rules="1">🌐 全局兜底 (MATCH)</span>'
                 : '<span class="wis-muted" style="font-size:11.5px">承接规则：暂未绑定分流规则</span>')) +
           '</div>' +
-          (isOpen ? renderLeafList(gName, proxies, policy) : '') +
+          (isOpen ? renderLeafList(gName, proxies, policy, unlockMap, breakers) : '') +
         '</div>';
       }).join('') + '</div>';
 
@@ -3684,6 +3882,23 @@
       root.querySelectorAll('[data-tg]').forEach(function (tb) {
         tb.onclick = async function () {
           try { await api('/policy/node', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group: tb.dataset.tg, node: tb.dataset.tn, disabled: tb.dataset.to === '1' }) }); toast(tb.dataset.tn + (tb.dataset.to === '1' ? ' 已停用' : ' 已启用')); loadGroups(); } catch (e) { toast(e.message, true); }
+        };
+      });
+      root.querySelectorAll('[data-guard-g]').forEach(function (gb) {
+        gb.onclick = function () {
+          var gn = gb.dataset.guardG;
+          openGroupGuardModal(gn, policy[gn] || { mode: 'manual' });
+        };
+      });
+      root.querySelectorAll('[data-brk-reset]').forEach(function (rb) {
+        rb.onclick = async function (e) {
+          e.stopPropagation();
+          var nn = rb.dataset.brkReset;
+          try {
+            await api('/nodes/breaker/reset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ node: nn }) });
+            toast('已手动解除 ' + nn + ' 熔断状态');
+            loadGroups();
+          } catch (err) { toast(err.message, true); }
         };
       });
       root.querySelectorAll('[data-test-g]').forEach(function (tb) {
