@@ -241,10 +241,26 @@ func doctorCheckDNSSplit() DoctorCheckItem {
 			break
 		}
 	}
+	fmtCompact := func(ips []string) string {
+		if len(ips) == 0 {
+			return "-"
+		}
+		first := ips[0]
+		for _, ip := range ips {
+			if p := net.ParseIP(ip); p != nil && p.To4() != nil {
+				first = ip
+				break
+			}
+		}
+		if len(ips) > 1 {
+			return fmt.Sprintf("%s (+%d)", first, len(ips)-1)
+		}
+		return first
+	}
 	return DoctorCheckItem{
 		ID: "dns_split", Name: "MosDNS 国内外分流解析", Category: "DNS", Status: "ok",
 		Summary:   fmt.Sprintf("国内直连解析正常 (%dms) · 海外 %s 解析正常 (%dms)", cnMs, ovType, ovMs),
-		Detail:    fmt.Sprintf("CN=%s | Overseas=%s", strings.Join(cnIPs, ","), strings.Join(ovIPs, ",")),
+		Detail:    fmt.Sprintf("国内 %s · 海外 %s", fmtCompact(cnIPs), fmtCompact(ovIPs)),
 		LatencyMs: ms,
 	}
 }

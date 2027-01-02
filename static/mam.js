@@ -229,6 +229,24 @@
   /* ==========================================================================
    * 3. Helpers
    * ========================================================================== */
+  function fmtCompactIPChips(ips, maxShow) {
+    if (!Array.isArray(ips) || !ips.length) return '<span class="wis-muted">-</span>';
+    var limit = maxShow || 2;
+    var v4 = [], v6 = [];
+    ips.forEach(function (ip) {
+      var s = String(ip || '').trim();
+      if (!s) return;
+      if (s.indexOf(':') === -1) v4.push(s); else v6.push(s);
+    });
+    var ordered = v4.concat(v6);
+    var shown = ordered.slice(0, limit);
+    var rest = ordered.length - shown.length;
+    var fullTip = ordered.join('\n');
+    return '<span style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;vertical-align:middle" title="' + esc(fullTip) + '">' +
+      shown.map(function (ip) { return '<span class="wis-pill wis-mono" style="font-size:11px;padding:1px 7px">' + esc(ip) + '</span>'; }).join('') +
+      (rest > 0 ? '<span class="wis-pill acc wis-mono" style="font-size:10.5px;padding:1px 6px">+' + rest + '</span>' : '') +
+    '</span>';
+  }
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
@@ -4567,8 +4585,8 @@
           var dnsHtml = '';
           if (r.dns_layer) {
             var dl = r.dns_layer;
-            var ipsStr = (dl.ips && dl.ips.length) ? dl.ips.join(', ') : (dl.error || '-');
-            dnsHtml += '<div class="wis-muted" style="margin-top:6px">① MosDNS 实测：<span class="wis-pill ' + (dl.is_fakeip ? 'acc' : 'ok') + '">' + esc(dl.verdict || '') + '</span> · IP <span class="wis-mono">' + esc(ipsStr) + '</span> · ' + esc(dl.latency_ms) + 'ms</div>';
+            var ipsHtml = (dl.ips && dl.ips.length) ? fmtCompactIPChips(dl.ips, 3) : ('<span class="wis-mono">' + esc(dl.error || '-') + '</span>');
+            dnsHtml += '<div class="wis-muted" style="margin-top:6px">① MosDNS 实测：<span class="wis-pill ' + (dl.is_fakeip ? 'acc' : 'ok') + '">' + esc(dl.verdict || '') + '</span> · IP ' + ipsHtml + ' · ' + esc(dl.latency_ms) + 'ms</div>';
           }
           if (r.chain && r.chain.length) {
             var dly = r.node_delay_ms ? (' (' + r.node_delay_ms + 'ms)') : '';
@@ -8224,8 +8242,8 @@
             '<b style="font-size:12.5px">' + esc(it.name) + '</b>' +
             '<span class="wis-pill ' + stCls + '" style="font-size:10.5px;padding:1px 7px">' + stLabel + (it.latency_ms ? ' · ' + it.latency_ms + 'ms' : '') + '</span>' +
           '</div>' +
-          '<div style="font-size:12px;color:#cbd5e1">' + esc(it.summary) + '</div>' +
-          (it.detail ? '<div class="wis-muted wis-mono" style="font-size:11px;word-break:break-all">' + esc(it.detail) + '</div>' : '') +
+          '<div style="font-size:12px;color:#cbd5e1;line-height:1.45">' + esc(it.summary) + '</div>' +
+          (it.detail ? '<div class="wis-muted wis-mono" title="' + esc(it.detail) + '" style="font-size:11px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word">' + esc(it.detail) + '</div>' : '') +
           (fixBtn ? '<div style="margin-top:4px">' + fixBtn + '</div>' : '') +
         '</div>';
       }).join('') + '</div>';
@@ -8958,7 +8976,7 @@
         out.innerHTML = '正在拨测…';
         try {
           var r = await api('/dns/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ domain: dom, qtype: qt }) });
-          var ips = (r.ips && r.ips.length) ? r.ips.join(', ') : (r.error || '无记录');
+          var ipsHtml = (r.ips && r.ips.length) ? fmtCompactIPChips(r.ips, 3) : ('<span class="wis-mono" style="color:var(--w-muted)">' + esc(r.error || '无记录') + '</span>');
           var badge = r.ok ? (r.is_fakeip ? '<span class="wis-pill acc">Fake-IP 代理</span>' : '<span class="wis-pill ok">直连 / 真实 IP</span>') : '<span class="wis-pill bad">拦截或失败</span>';
           out.innerHTML =
             '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:10px">' +
@@ -8967,7 +8985,7 @@
                 badge +
                 '<span class="wis-mono" style="color:var(--w-fg)">' + esc(r.domain) + ' (' + esc(r.qtype || qt) + ')</span>' +
               '</div>' +
-              '<div class="wis-mono" style="color:var(--w-fg);font-size:12.5px">' + esc(ips) + '</div>' +
+              '<div>' + ipsHtml + '</div>' +
             '</div>';
           if (mosLogTabMode === 'querylog') setTimeout(refreshDNSQueryLogTableOnly, 300);
         } catch (e) { out.innerHTML = '<span class="wis-pill bad">' + esc(e.message) + '</span>'; }
