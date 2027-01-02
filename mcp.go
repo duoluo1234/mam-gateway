@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -136,26 +138,67 @@ func allMCPTools() []mcpToolDef {
 		{
 			Name:        "mam_query_dns_logs",
 			Category:    "诊断查询",
-			Description: "按域名或客户端 IP 检索最近 DNS 解析审计日志（完整 IPv4 自动精确匹配，残缺网段模糊匹配）",
+			Description: "检索实时 DNS 查询明细（含客户端 IP、查询类型、完整 CNAME/A/AAAA 应答、Fake-IP 标记与 0.01ms 耗时），支持按域名/IP/类型/状态筛选",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"query": map[string]any{"type": "string", "description": "域名关键字或客户端 IP（可选）"},
-					"limit": map[string]any{"type": "integer", "description": "返回条数上限，默认 30，最大 150"},
+					"query":  map[string]any{"type": "string", "description": "域名、应答 IP 或客户端 IP 关键字（可选）"},
+					"client": map[string]any{"type": "string", "description": "按客户端 IP 筛选（可选）"},
+					"qtype":  map[string]any{"type": "string", "description": "按记录类型筛选：A / AAAA / HTTPS / OTHER（可选）"},
+					"status": map[string]any{"type": "string", "enum": []string{"", "ok", "fakeip", "error"}, "description": "按状态筛选（可选）"},
+					"limit":  map[string]any{"type": "integer", "description": "返回条数上限，默认 30，最大 150"},
 				},
 			},
 		},
 		{
 			Name:        "mam_get_dns_rankings",
 			Category:    "诊断查询",
-			Description: "获取 DNS 审计排行：热门域名(domain)、活跃设备(client) 或最慢查询(slowest)",
+			Description: "基于近期实时查询明细聚合 DNS 排行：热门域名(domain)、活跃设备(client)、最慢查询(slowest) 或 异常/NXDOMAIN(errors)",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"dim":   map[string]any{"type": "string", "enum": []string{"domain", "client", "slowest"}, "description": "排行维度，默认 domain"},
+					"dim":   map[string]any{"type": "string", "enum": []string{"domain", "client", "slowest", "errors"}, "description": "排行维度，默认 domain"},
 					"limit": map[string]any{"type": "integer", "description": "返回条数，默认 15，最大 50"},
 				},
 			},
+		},
+		{
+			Name:        "mam_dataplane_status",
+			Category:    "诊断查询",
+			Description: "查看数据面模式（TUN / TPROXY）、底层后端（nft / iptables）、内核 TPROXY 能力、端口监听与活跃代理核心",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "mam_dns_learner_status",
+			Category:    "诊断查询",
+			Description: "查询白盒 DNS 路由自动学习状态（记忆直连/代理/纠偏层条目数与命中明细），支持按域名检索排查误学习",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string", "description": "域名关键字（可选）"},
+					"limit": map[string]any{"type": "integer", "description": "返回条目上限，默认 30，最大 100"},
+				},
+			},
+		},
+		{
+			Name:        "mam_get_service_logs",
+			Category:    "诊断查询",
+			Description: "读取白名单核心服务最近日志（自动适配 systemd/OpenWrt procd 并脱敏），支持按关键字/告警过滤，用于 AI 定位断流或报错根因",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"service"},
+				"properties": map[string]any{
+					"service": map[string]any{"type": "string", "enum": []string{"mosdns", "mihomo", "sing-box", "mam-ecmp", "mam-panel"}, "description": "目标核心服务名"},
+					"lines":   map[string]any{"type": "integer", "description": "拉取末尾行数（10~200），默认 60"},
+					"filter":  map[string]any{"type": "string", "description": "可选关键字过滤（如 error / warn / timeout）"},
+				},
+			},
+		},
+		{
+			Name:        "mam_diagnose_bundle",
+			Category:    "诊断查询",
+			Description: "一键生成 AI 排障诊断包：聚合系统状态、核心服务健康、网络医生体检、数据面状态、近期 DNS 异常/慢查询与服务告警摘要，一次调用即可定位大多数网关故障",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
 			Name:        "mam_query_connections",
@@ -239,6 +282,26 @@ func allMCPTools() []mcpToolDef {
 				"properties": map[string]any{
 					"ip":     map[string]any{"type": "string", "description": "局域网设备 IPv4，如 192.168.0.24"},
 					"target": map[string]any{"type": "string", "description": "目标策略，如 DIRECT / 🇭🇰 香港节点；空字符串表示恢复默认分流"},
+				},
+			},
+		},
+		{
+			Name:        "mam_flush_dns_cache",
+			Category:    "受控操作",
+			WriteOp:     true,
+			Description: "清空 MosDNS 内存缓存（用于排查 DNS 污染或规则更新后残留旧记录）",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "mam_restart_core",
+			Category:    "受控操作",
+			WriteOp:     true,
+			Description: "安全重启指定白名单核心服务（仅允许 mosdns / mihomo / sing-box / mam-ecmp，禁止重启面板或系统服务）",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"service"},
+				"properties": map[string]any{
+					"service": map[string]any{"type": "string", "enum": []string{"mosdns", "mihomo", "sing-box", "mam-ecmp"}, "description": "要重启的核心服务"},
 				},
 			},
 		},
@@ -621,18 +684,106 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 		return res, false
 
 	case "mam_query_dns_logs", "ldm_query_dns_logs":
-		m := getMosDNSMetrics()
+		q := mcpArgString(args, "query")
+		client := mcpArgString(args, "client")
+		qtype := mcpArgString(args, "qtype")
+		status := mcpArgString(args, "status")
+		limit := mcpArgInt(args, "limit", 30, 1, 150)
+		globalDNSQueryLog.ensureConfigLoaded()
+		entries, total, avgMs, subMs := globalDNSQueryLog.snapshot(limit, q, client, status, qtype)
+		globalDNSQueryLog.mu.Lock()
+		snState := globalDNSQueryLog.snifferState
+		snErr := globalDNSQueryLog.snifferError
+		globalDNSQueryLog.mu.Unlock()
 		return map[string]any{
-			"engine":  "mosdns",
-			"active":  readMosDNSActiveCached() == "active",
-			"metrics": m,
+			"engine":        "mosdns",
+			"active":        readMosDNSActiveCached() == "active",
+			"enabled":       globalDNSQueryLog.enabled.Load(),
+			"sniffer_state": snState,
+			"sniffer_error": snErr,
+			"total":         total,
+			"avg_ms":        avgMs,
+			"sub_ms_count":  subMs,
+			"entries":       entries,
+			"metrics":       getMosDNSMetrics(),
 		}, false
 
 	case "mam_get_dns_rankings", "ldm_get_dns_rankings":
+		dim := strings.ToLower(mcpArgString(args, "dim"))
+		if dim == "" {
+			dim = "domain"
+		}
+		limit := mcpArgInt(args, "limit", 15, 1, 50)
+		globalDNSQueryLog.ensureConfigLoaded()
+		entries, total, avgMs, subMs := globalDNSQueryLog.snapshot(dnsQueryLogRingCap, "", "", "", "")
 		return map[string]any{
-			"engine":  "mosdns",
-			"metrics": getMosDNSMetrics(),
+			"engine":       "mosdns",
+			"dim":          dim,
+			"total":        total,
+			"avg_ms":       avgMs,
+			"sub_ms_count": subMs,
+			"ranking":      buildMCPDNSRanking(entries, dim, limit),
+			"metrics":      getMosDNSMetrics(),
 		}, false
+
+	case "mam_dataplane_status":
+		cfg := loadDataPlaneConfig()
+		cap := probeTProxyCapability()
+		return map[string]any{
+			"config":      cfg,
+			"capability":  cap,
+			"active_core": getBackendInfo().Active,
+		}, false
+
+	case "mam_dns_learner_status":
+		q := strings.ToLower(mcpArgString(args, "query"))
+		limit := mcpArgInt(args, "limit", 30, 1, 100)
+		dnsLearnerMu.Lock()
+		st := loadDNSLearnerStateLocked()
+		dnsLearnerMu.Unlock()
+		counts := map[string]int{"direct": 0, "proxy": 0, "override": 0}
+		matched := make([]*LearnedEntry, 0, limit)
+		for _, e := range st.Entries {
+			if e == nil {
+				continue
+			}
+			counts[e.Category]++
+			if q != "" && !strings.Contains(strings.ToLower(e.Domain), q) && !strings.Contains(strings.ToLower(e.Category), q) {
+				continue
+			}
+			matched = append(matched, e)
+		}
+		sort.Slice(matched, func(i, j int) bool { return matched[i].LastHit > matched[j].LastHit })
+		if len(matched) > limit {
+			matched = matched[:limit]
+		}
+		return map[string]any{
+			"counts":            counts,
+			"override_pending":  len(st.OverrideCandidates),
+			"seen_hashes":       len(st.SeenLogHashes),
+			"ttl_seconds":       st.TTLSeconds,
+			"max_entries":       st.MaxEntries,
+			"override_min_hits": st.OverrideMinHits,
+			"entries":           matched,
+		}, false
+
+	case "mam_get_service_logs":
+		svc := mcpArgString(args, "service")
+		lines := mcpArgInt(args, "lines", 60, 10, 200)
+		filter := mcpArgString(args, "filter")
+		logLines, err := readMCPServiceLogs(svc, lines, filter)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return map[string]any{
+			"service": svc,
+			"filter":  filter,
+			"count":   len(logLines),
+			"lines":   logLines,
+		}, false
+
+	case "mam_diagnose_bundle":
+		return buildMCPDiagnoseBundle(), false
 
 	case "mam_query_connections", "ldm_query_connections":
 		q := mcpArgString(args, "query")
@@ -822,7 +973,247 @@ func executeMCPTool(name string, args map[string]any, allowWrite bool) (any, boo
 		}
 		return map[string]any{"ok": true, "ip": ip, "policy": target}, false
 
+	case "mam_flush_dns_cache":
+		if !allowWrite {
+			return map[string]any{"error": "write operations are disabled in MCP config"}, true
+		}
+		resp, err := httpClient.Get(strings.TrimRight(*mosdnsAPI, "/") + "/plugins/lazy_cache/flush")
+		if err != nil {
+			return map[string]any{"error": fmt.Sprintf("flush mosdns cache failed: %v", err)}, true
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode >= 400 {
+			return map[string]any{"error": fmt.Sprintf("mosdns cache flush returned HTTP %d", resp.StatusCode)}, true
+		}
+		return map[string]any{"ok": true, "message": "MosDNS 缓存已清空"}, false
+
+	case "mam_restart_core":
+		if !allowWrite {
+			return map[string]any{"error": "write operations are disabled in MCP config"}, true
+		}
+		svc := mcpArgString(args, "service")
+		allowed := map[string]bool{"mosdns": true, "mihomo": true, "sing-box": true, "mam-ecmp": true}
+		if !allowed[svc] {
+			return map[string]any{"error": "invalid or forbidden service: " + svc}, true
+		}
+		out, err := systemctlTimeout(30*time.Second, "restart", svc+".service")
+		if err != nil {
+			return map[string]any{"error": fmt.Sprintf("restart %s failed: %v (%s)", svc, err, strings.TrimSpace(string(out)))}, true
+		}
+		return map[string]any{"ok": true, "service": svc, "restarted": true}, false
+
 	default:
 		return map[string]any{"error": "unknown tool: " + name}, true
+	}
+}
+
+func buildMCPDNSRanking(entries []DNSQueryLogEntry, dim string, limit int) []map[string]any {
+	type agg struct {
+		key   string
+		count int
+		maxMs float64
+		sumMs float64
+		msCnt int
+	}
+	switch dim {
+	case "slowest":
+		sorted := make([]DNSQueryLogEntry, 0, len(entries))
+		for _, e := range entries {
+			if e.ElapsedMs >= 0 {
+				sorted = append(sorted, e)
+			}
+		}
+		sort.Slice(sorted, func(i, j int) bool { return sorted[i].ElapsedMs > sorted[j].ElapsedMs })
+		if len(sorted) > limit {
+			sorted = sorted[:limit]
+		}
+		out := make([]map[string]any, 0, len(sorted))
+		for _, e := range sorted {
+			out = append(out, map[string]any{
+				"domain":      e.Domain,
+				"qtype":       e.QType,
+				"client_ip":   e.ClientIP,
+				"rcode":       e.RCode,
+				"answer_text": e.AnswerText,
+				"elapsed_ms":  e.ElapsedMs,
+			})
+		}
+		return out
+	case "errors":
+		m := map[string]*agg{}
+		for _, e := range entries {
+			if e.RCode == "NOERROR" {
+				continue
+			}
+			k := e.Domain + " [" + e.RCode + "]"
+			a := m[k]
+			if a == nil {
+				a = &agg{key: k}
+				m[k] = a
+			}
+			a.count++
+		}
+		arr := make([]*agg, 0, len(m))
+		for _, a := range m {
+			arr = append(arr, a)
+		}
+		sort.Slice(arr, func(i, j int) bool { return arr[i].count > arr[j].count })
+		if len(arr) > limit {
+			arr = arr[:limit]
+		}
+		out := make([]map[string]any, 0, len(arr))
+		for _, a := range arr {
+			out = append(out, map[string]any{"key": a.key, "count": a.count})
+		}
+		return out
+	default: // "domain" or "client"
+		m := map[string]*agg{}
+		for _, e := range entries {
+			k := e.Domain
+			if dim == "client" {
+				k = e.ClientIP
+			}
+			if k == "" {
+				continue
+			}
+			a := m[k]
+			if a == nil {
+				a = &agg{key: k}
+				m[k] = a
+			}
+			a.count++
+			if e.ElapsedMs >= 0 {
+				a.sumMs += e.ElapsedMs
+				a.msCnt++
+				if e.ElapsedMs > a.maxMs {
+					a.maxMs = e.ElapsedMs
+				}
+			}
+		}
+		arr := make([]*agg, 0, len(m))
+		for _, a := range m {
+			arr = append(arr, a)
+		}
+		sort.Slice(arr, func(i, j int) bool { return arr[i].count > arr[j].count })
+		if len(arr) > limit {
+			arr = arr[:limit]
+		}
+		out := make([]map[string]any, 0, len(arr))
+		for _, a := range arr {
+			avg := 0.0
+			if a.msCnt > 0 {
+				avg = float64(int((a.sumMs/float64(a.msCnt))*100)) / 100
+			}
+			out = append(out, map[string]any{"key": a.key, "count": a.count, "avg_ms": avg, "max_ms": a.maxMs})
+		}
+		return out
+	}
+}
+
+var mcpSecretRedactor = regexp.MustCompile(`(?i)(Bearer\s+[A-Za-z0-9._-]+|(?:password|secret|token|apikey|api_key)\s*[:=]\s*"?[^\s"',;]+)`)
+
+func readMCPServiceLogs(svc string, lines int, filter string) ([]string, error) {
+	allowed := map[string]bool{
+		"mosdns": true, "mihomo": true, "sing-box": true, "mam-ecmp": true, "mam-panel": true,
+	}
+	if !allowed[svc] {
+		return nil, fmt.Errorf("unsupported service: %s", svc)
+	}
+	if lines < 10 {
+		lines = 10
+	}
+	if lines > 200 {
+		lines = 200
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "journalctl", "-u", svc+".service", "-n", fmt.Sprintf("%d", lines), "--no-pager").CombinedOutput()
+	if err != nil {
+		// Fallback to OpenWrt/Docker log file
+		if b, ferr := os.ReadFile("/var/log/mam/" + svc + ".log"); ferr == nil {
+			out = b
+		} else {
+			return nil, fmt.Errorf("read %s logs failed: %v", svc, err)
+		}
+	}
+	rawLines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	if len(rawLines) > lines {
+		rawLines = rawLines[len(rawLines)-lines:]
+	}
+	fl := strings.ToLower(strings.TrimSpace(filter))
+	res := make([]string, 0, len(rawLines))
+	for _, ln := range rawLines {
+		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			continue
+		}
+		if fl != "" && !strings.Contains(strings.ToLower(ln), fl) {
+			continue
+		}
+		res = append(res, mcpSecretRedactor.ReplaceAllString(ln, "[REDACTED]"))
+	}
+	return res, nil
+}
+
+func buildMCPDiagnoseBundle() map[string]any {
+	totalMB, usedMB := readMemInfo()
+	load1, uptimeSec := readLoadAndUptime()
+	backend := getBackendInfo()
+	dpCfg := loadDataPlaneConfig()
+	dpCap := probeTProxyCapability()
+
+	svcs := map[string]string{}
+	for _, s := range []string{"mosdns", "mihomo", "sing-box", "mam-ecmp", "mam-panel"} {
+		out, err := systemctlTimeout(3*time.Second, "is-active", s+".service")
+		if err == nil {
+			svcs[s] = strings.TrimSpace(string(out))
+		} else {
+			svcs[s] = "inactive"
+		}
+	}
+
+	globalDNSQueryLog.ensureConfigLoaded()
+	errEntries, totalDNS, avgMs, subMs := globalDNSQueryLog.snapshot(15, "", "", "error", "")
+	allDNS, _, _, _ := globalDNSQueryLog.snapshot(dnsQueryLogRingCap, "", "", "", "")
+	slowDNS := buildMCPDNSRanking(allDNS, "slowest", 10)
+
+	recentWarns := map[string][]string{}
+	for _, s := range []string{"mosdns", "mihomo", "mam-ecmp"} {
+		if lns, err := readMCPServiceLogs(s, 80, "warn"); err == nil && len(lns) > 0 {
+			if len(lns) > 10 {
+				lns = lns[len(lns)-10:]
+			}
+			recentWarns[s] = lns
+		}
+	}
+
+	return map[string]any{
+		"generated_at": time.Now().Format(time.RFC3339),
+		"version":      panelVersion,
+		"system": map[string]any{
+			"cpus":         runtime.NumCPU(),
+			"mem_used_mb":  usedMB,
+			"mem_total_mb": totalMB,
+			"load1":        load1,
+			"uptime_sec":   uptimeSec,
+		},
+		"services":    svcs,
+		"active_core": backend.Active,
+		"dataplane": map[string]any{
+			"mode":       dpCfg.Mode,
+			"backend":    dpCap.Backend,
+			"supported":  dpCap.Supported,
+			"tproxy_port": dpCfg.TProxyPort,
+		},
+		"dns_summary": map[string]any{
+			"total_observed": totalDNS,
+			"avg_ms":         avgMs,
+			"sub_ms_count":   subMs,
+			"recent_errors":  errEntries,
+			"slowest_top10":  slowDNS,
+		},
+		"network_doctor": runNetworkDoctor(),
+		"recent_warns":   recentWarns,
 	}
 }

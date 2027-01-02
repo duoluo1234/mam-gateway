@@ -204,11 +204,13 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
   fi
   if command -v nft >/dev/null 2>&1; then
     nft delete table inet mam_tproxy >/dev/null 2>&1 || true
-    for ch in input forward; do
-      nft -a list chain inet fw4 "$ch" 2>/dev/null | awk '/mam-utun-/{print $NF}' | while read -r h; do
-        [[ -n "$h" ]] && nft delete rule inet fw4 "$ch" handle "$h" >/dev/null 2>&1 || true
+    if nft list table inet fw4 >/dev/null 2>&1; then
+      for ch in input forward; do
+        nft -a list chain inet fw4 "$ch" 2>/dev/null | awk '/mam-utun-/{print $NF}' | while read -r h; do
+          [[ -n "$h" ]] && nft delete rule inet fw4 "$ch" handle "$h" >/dev/null 2>&1 || true
+        done || true
       done
-    done
+    fi
   fi
   for ipt in iptables ip6tables; do
     command -v "$ipt" >/dev/null 2>&1 || continue
