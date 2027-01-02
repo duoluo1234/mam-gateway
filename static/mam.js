@@ -9610,10 +9610,19 @@
             '<div><div class="wis-sub" style="margin-bottom:6px">IPv6 (AAAA) 策略</div><select class="wis-inp" id="mc-v6" style="width:100%;box-sizing:border-box"><option value="drop_foreign" ' + (v6Policy === 'drop_foreign' ? 'selected' : '') + '>仅丢弃境外 AAAA（国内双栈 · 防 V6 抢跑 · 推荐）</option><option value="allow_all" ' + (v6Policy === 'allow_all' ? 'selected' : '') + '>全部放行 IPv6（国内外完整双栈）</option><option value="drop_all" ' + (v6Policy === 'drop_all' ? 'selected' : '') + '>全局丢弃所有 AAAA（纯 IPv4 模式）</option></select></div>' +
             '<div><div class="wis-sub" style="margin-bottom:6px">日志级别</div><select class="wis-inp" id="mc-log" style="width:100%;box-sizing:border-box"><option value="warn" ' + (cfg.log_level === 'warn' ? 'selected' : '') + '>仅告警（满血性能推荐）</option><option value="error" ' + (cfg.log_level === 'error' ? 'selected' : '') + '>仅错误（最精简）</option><option value="info" ' + (cfg.log_level === 'info' ? 'selected' : '') + '>常规运行日志</option><option value="debug" ' + (cfg.log_level === 'debug' ? 'selected' : '') + '>逐条调试日志（性能降低）</option></select></div>' +
           '</div>' +
-          '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px">' +
+          '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-bottom:14px">' +
             '<div><div class="wis-sub" style="margin-bottom:6px">缓存容量上限（条）</div><input class="wis-inp wis-mono" id="mc-csize" type="number" min="1000" max="500000" value="' + cfg.cache_size + '" style="width:100%;box-sizing:border-box"></div>' +
             '<div><div class="wis-sub" style="margin-bottom:6px">乐观缓存宽限（秒）</div><input class="wis-inp wis-mono" id="mc-lttl" type="number" min="0" max="604800" value="' + cfg.lazy_cache_ttl + '" style="width:100%;box-sizing:border-box"></div>' +
             '<div><div class="wis-sub" style="margin-bottom:6px">加密 DNS 引导地址</div><input class="wis-inp wis-mono" id="mc-boot" value="' + esc(cfg.bootstrap_dns || '223.5.5.5') + '" style="width:100%;box-sizing:border-box"></div>' +
+          '</div>' +
+          '<div class="wis-tile" style="padding:12px 14px">' +
+            '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px">' +
+              '<div><div style="font-size:13.5px;font-weight:600">源 IP 缓存隔离与代理范围 <span class="wis-pill ok" style="font-size:10.5px;margin-left:6px">物理双缓存零毒化</span></div><div class="wis-muted" style="font-size:12px;margin-top:2px">设为 DIRECT 的设备自动走独立国内缓存桶，绝不吃 Fake-IP、绝不串缓存；切为白名单模式后仅白名单设备走代理与海外缓存</div></div>' +
+              '<select class="wis-sel" id="mc-scope" style="min-width:210px"><option value="all" ' + (cfg.proxy_client_mode !== 'whitelist' ? 'selected' : '') + '>全屋模式（排除 DIRECT 设备 · 默认）</option><option value="whitelist" ' + (cfg.proxy_client_mode === 'whitelist' ? 'selected' : '') + '>白名单模式（仅指定 IP 走代理）</option></select>' +
+            '</div>' +
+            '<div id="mc-wl-wrap" style="display:' + (cfg.proxy_client_mode === 'whitelist' ? 'block' : 'none') + '">' +
+              '<input class="wis-inp wis-mono" id="mc-wl-ips" style="width:100%;box-sizing:border-box" value="' + esc((cfg.proxy_whitelist_ips || []).join(', ')) + '" placeholder="输入允许走代理的设备 IP 或 CIDR，逗号分隔（如 192.168.0.40, 192.168.0.100）">' +
+            '</div>' +
           '</div>' +
         '</div>' +
         '<div class="wis-card" id="mc-yaml-box" style="display:none"><div class="wis-h3" style="margin-bottom:8px">/etc/mosdns/config.yaml</div><pre class="wis-mono" id="mc-yaml-pre" style="margin:0;padding:10px;border-radius:10px;background:var(--w-fill);font-size:12px;max-height:420px;overflow:auto"></pre></div>';
@@ -9636,6 +9645,13 @@
           document.getElementById('mc-yaml-box').style.display = '';
         } catch (e) { toast(e.message, true); }
       };
+      var scopeSel = document.getElementById('mc-scope');
+      if (scopeSel) {
+        scopeSel.onchange = function () {
+          var wrap = document.getElementById('mc-wl-wrap');
+          if (wrap) wrap.style.display = scopeSel.value === 'whitelist' ? 'block' : 'none';
+        };
+      }
       document.getElementById('mc-save').onclick = async function () {
         cfg.mode = document.getElementById('mc-mode').value;
         cfg.ipv6_policy = document.getElementById('mc-v6').value;
@@ -9650,6 +9666,9 @@
         cfg.lazy_cache_ttl = Number(document.getElementById('mc-lttl').value);
         if (isNaN(cfg.lazy_cache_ttl) || cfg.lazy_cache_ttl < 0) cfg.lazy_cache_ttl = 86400;
         cfg.bootstrap_dns = (document.getElementById('mc-boot').value || '').trim() || '223.5.5.5';
+        cfg.proxy_client_mode = (document.getElementById('mc-scope') && document.getElementById('mc-scope').value === 'whitelist') ? 'whitelist' : 'all';
+        var rawWL = (document.getElementById('mc-wl-ips') && document.getElementById('mc-wl-ips').value) || '';
+        cfg.proxy_whitelist_ips = rawWL.split(/[\s,;]+/).map(function (s) { return s.trim(); }).filter(Boolean);
         try {
           var r = await api('/dns/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
           toast(r.message || 'MosDNS 配置已生效');

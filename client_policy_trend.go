@@ -247,6 +247,7 @@ func applyClientPoliciesToGateway(policies map[string]string) error {
 		affected = append(affected, ip)
 	}
 	go kickProxyConnectionsForIPs(affected)
+	go syncDirectClientsToMosDNS()
 	return nil
 }
 

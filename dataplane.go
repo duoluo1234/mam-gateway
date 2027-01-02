@@ -347,6 +347,23 @@ func probeTProxyCapability() DataPlaneCapability {
 	return cap
 }
 
+// splitTProxyWhitelistIPs splits active MosDNS proxy_whitelist_ips into IPv4 and IPv6
+// elements when proxy_client_mode == "whitelist". Empty when mode is "all".
+func splitTProxyWhitelistIPs() (v4, v6 []string) {
+	mcfg := loadMosDNSConfig()
+	if mcfg.ProxyClientMode != "whitelist" {
+		return nil, nil
+	}
+	for _, s := range normalizeClientIPList(mcfg.ProxyWhitelistIPs) {
+		if strings.Contains(s, ":") {
+			v6 = append(v6, s)
+		} else {
+			v4 = append(v4, s)
+		}
+	}
+	return v4, v6
+}
+
 // renderTProxyNftRules renders an idempotent, isolated `table inet mam_tproxy` nftables script.
 // Local/private/reserved subnets, DNS :53, SSH :22, panel port, and proxy outbound routing-mark
 // are bypassed; 198.18.0.0/15 (Fake-IP) and fc00::/18 (Fake-IPv6) remain routed into TPROXY.
@@ -396,6 +413,13 @@ func renderTProxyNftRules(cfg DataPlaneConfig, panelPort int) string {
     }
   }
 `)
+	wlV4, wlV6 := splitTProxyWhitelistIPs()
+	if len(wlV4) > 0 {
+		sb.WriteString("  set proxy_whitelist_v4 {\n    type ipv4_addr\n    flags interval\n    elements = { " + strings.Join(wlV4, ", ") + " }\n  }\n")
+	}
+	if len(wlV6) > 0 {
+		sb.WriteString("  set proxy_whitelist_v6 {\n    type ipv6_addr\n    flags interval\n    elements = { " + strings.Join(wlV6, ", ") + " }\n  }\n")
+	}
 
 	// Prerouting chain: intercepts forwarded LAN traffic into TPROXY without touching host-local processes (e.g. mam-ecmp)
 	sb.WriteString("\n  chain prerouting {\n")
@@ -407,6 +431,12 @@ func renderTProxyNftRules(cfg DataPlaneConfig, panelPort int) string {
 	fmt.Fprintf(&sb, "    tcp dport { %s } return\n", mgmtPorts)
 	sb.WriteString("    ip daddr @bypass_v4 return\n")
 	sb.WriteString("    ip6 daddr @bypass_v6 return\n")
+	if len(wlV4) > 0 {
+		sb.WriteString("    ip saddr != @proxy_whitelist_v4 return\n")
+	}
+	if len(wlV6) > 0 {
+		sb.WriteString("    ip6 saddr != @proxy_whitelist_v6 return\n")
+	}
 	if isProxyQUICBlockConfigured() {
 		// Let Fake-IP UDP/443 pass through to FORWARD chain REJECT (icmp-port-unreachable) for instant TCP fallback
 		sb.WriteString("    ip daddr 198.18.0.0/15 udp dport 443 return\n")

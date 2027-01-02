@@ -182,3 +182,31 @@ func TestCouplingFixesPortConflictAndBackupSkip(t *testing.T) {
 		}
 	}
 }
+
+func TestMosDNSClientCacheIsolationAndWhitelist(t *testing.T) {
+	cfg := defaultMosDNSConfig()
+	cfg.ProxyClientMode = "all"
+	yAll := renderMosDNSYAML(cfg)
+	if !strings.Contains(yAll, "tag: direct_clients") || !strings.Contains(yAll, "matches: client_ip $direct_clients") {
+		t.Fatalf("expected direct_clients cache isolation in MosDNS YAML:\n%s", yAll)
+	}
+	if strings.Contains(yAll, "proxy_whitelist") {
+		t.Fatalf("unexpected proxy_whitelist in all mode")
+	}
+
+	cfg.ProxyClientMode = "whitelist"
+	cfg.ProxyWhitelistIPs = []string{"192.168.0.40", "192.168.0.100/32", "bad-ip"}
+	yWL := renderMosDNSYAML(cfg)
+	for _, want := range []string{
+		"tag: proxy_whitelist",
+		`matches: "!client_ip $proxy_whitelist"`,
+	} {
+		if !strings.Contains(yWL, want) {
+			t.Fatalf("expected %q in whitelist MosDNS YAML:\n%s", want, yWL)
+		}
+	}
+	norm := normalizeClientIPList(cfg.ProxyWhitelistIPs)
+	if len(norm) != 2 || norm[0] != "192.168.0.100/32" || norm[1] != "192.168.0.40" {
+		t.Fatalf("unexpected normalized whitelist: %+v", norm)
+	}
+}

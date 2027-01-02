@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,8 +71,10 @@ type MosDNSConfig struct {
 	EnableNonCN        bool                  `json:"enable_non_cn"`         // 海外非国内代理
 	EnableAdBlock      bool                  `json:"enable_ad_block"`       // 广告拦截 (21万+)
 	EnablePCDNBlock    bool                  `json:"enable_pcdn_block"`     // PCDN 屏蔽
-	EnableAutoLearn    bool                  `json:"enable_auto_learn"`     // 国内域名自学习 (Real-IP 智能分流命中 CN IP 自动收录)
-	AutoUpdateGeo      bool                  `json:"auto_update_geo"`       // 定时自动更新 DNS 规则库开关
+	EnableAutoLearn    bool                  `json:"enable_auto_learn"`             // 国内域名自学习 (Real-IP 智能分流命中 CN IP 自动收录)
+	ProxyClientMode    string                `json:"proxy_client_mode,omitempty"`   // "all"(默认全屋，排除DIRECT设备) | "whitelist"(仅白名单IP走代理与海外缓存)
+	ProxyWhitelistIPs  []string              `json:"proxy_whitelist_ips,omitempty"` // 白名单设备 IP/CIDR 列表
+	AutoUpdateGeo      bool                  `json:"auto_update_geo"`               // 定时自动更新 DNS 规则库开关
 	AutoUpdateGeoHours int                   `json:"auto_update_geo_hours"` // 自动更新周期（小时，默认 168 = 1 星期）
 	LastGeoUpdateAt    int64                 `json:"last_geo_update_at,omitempty"`
 	RuleURLs           map[string]string     `json:"rule_urls,omitempty"` // 自定义覆盖内置规则集的获取链接
@@ -289,6 +292,8 @@ func ensureMosDNSRuleFiles() {
 		"learned_cn.txt",
 		"learned_proxy.txt",
 		"learned_override.txt",
+		"direct_clients.txt",
+		"proxy_whitelist.txt",
 		"hosts.txt",
 		"geosite_cn.txt",
 		"geosite_non_cn.txt",
@@ -305,6 +310,84 @@ func ensureMosDNSRuleFiles() {
 	}
 }
 
+// normalizeClientIPList cleans, validates, deduplicates, and sorts IP/CIDR entries
+// for MosDNS ip_set and nftables/iptables whitelist sets.
+func normalizeClientIPList(raw []string) []string {
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		for _, tok := range strings.FieldsFunc(entry, func(r rune) bool {
+			return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+		}) {
+			s := strings.TrimSpace(tok)
+			if s == "" {
+				continue
+			}
+			var norm string
+			if strings.Contains(s, "/") {
+				if _, ipNet, err := net.ParseCIDR(s); err == nil && ipNet != nil {
+					norm = ipNet.String()
+				}
+			} else if ip := net.ParseIP(s); ip != nil {
+				norm = ip.String()
+			}
+			if norm != "" && !seen[norm] {
+				seen[norm] = true
+				out = append(out, norm)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// collectDirectClientIPs extracts all client IPs currently routed to DIRECT
+// (from manual client-policies.json + MAC device groups) so MosDNS routes them
+// straight to local cache without touching Fake-IP or remote_cache.
+func collectDirectClientIPs() []string {
+	merged := collectEffectiveClientPoliciesForSingBox()
+	if len(merged) == 0 {
+		return nil
+	}
+	var raw []string
+	for ip, tgt := range merged {
+		if strings.EqualFold(strings.TrimSpace(tgt), "DIRECT") {
+			raw = append(raw, ip)
+		}
+	}
+	return normalizeClientIPList(raw)
+}
+
+func writeMosDNSClientScopeFiles(cfg MosDNSConfig) bool {
+	_ = os.MkdirAll(mosdnsRulesDir, 0o755)
+	changed := false
+	writeIfChanged := func(path string, lines []string) {
+		want := ""
+		if len(lines) > 0 {
+			want = strings.Join(lines, "\n") + "\n"
+		}
+		if cur, err := os.ReadFile(path); err == nil && string(cur) == want {
+			return
+		}
+		if atomicWriteFile(path, []byte(want), 0o644) == nil {
+			changed = true
+		}
+	}
+	writeIfChanged(filepath.Join(mosdnsRulesDir, "direct_clients.txt"), collectDirectClientIPs())
+	writeIfChanged(filepath.Join(mosdnsRulesDir, "proxy_whitelist.txt"), normalizeClientIPList(cfg.ProxyWhitelistIPs))
+	return changed
+}
+
+// syncDirectClientsToMosDNS keeps /etc/mosdns/rules/direct_clients.txt aligned
+// with client DIRECT policies and reloads MosDNS only when the IP set changes.
+func syncDirectClientsToMosDNS() {
+	cfg := loadMosDNSConfig()
+	if !writeMosDNSClientScopeFiles(cfg) {
+		return
+	}
+	_ = saveAndApplyMosDNSConfig(cfg, true)
+}
+
 // renderMosDNSYAML 根据结构化配置生成标准 MosDNS v5 config.yaml
 func renderMosDNSYAML(cfg MosDNSConfig) string {
 	var b strings.Builder
@@ -313,7 +396,7 @@ func renderMosDNSYAML(cfg MosDNSConfig) string {
 
 	b.WriteString("log:\n")
 	effLogLevel := cfg.LogLevel
-	if cfg.EnableAutoLearn && effLogLevel == "warn" {
+	if cfg.EnableAutoLearn && (effLogLevel == "warn" || effLogLevel == "error" || effLogLevel == "") {
 		// 自学习模式下仅对未知域名探测与纠偏分支输出 query_summary 摘要（常规命中零日志，不影响 QPS）
 		effLogLevel = "info"
 	}
@@ -363,6 +446,21 @@ func renderMosDNSYAML(cfg MosDNSConfig) string {
 	b.WriteString("    args:\n")
 	b.WriteString("      files:\n")
 	b.WriteString("        - \"/etc/mosdns/rules/geoip_cn.txt\"\n\n")
+
+	b.WriteString("  - tag: direct_clients\n")
+	b.WriteString("    type: ip_set\n")
+	b.WriteString("    args:\n")
+	b.WriteString("      files:\n")
+	b.WriteString("        - \"/etc/mosdns/rules/direct_clients.txt\"\n\n")
+
+	whitelistActive := cfg.ProxyClientMode == "whitelist" && len(normalizeClientIPList(cfg.ProxyWhitelistIPs)) > 0
+	if whitelistActive {
+		b.WriteString("  - tag: proxy_whitelist\n")
+		b.WriteString("    type: ip_set\n")
+		b.WriteString("    args:\n")
+		b.WriteString("      files:\n")
+		b.WriteString("        - \"/etc/mosdns/rules/proxy_whitelist.txt\"\n\n")
+	}
 
 	writeDomainSet("direct_domains", "direct_domains.txt")
 	writeDomainSet("proxy_domains", "proxy_domains.txt")
@@ -591,6 +689,14 @@ func renderMosDNSYAML(cfg MosDNSConfig) string {
 		b.WriteString("      - matches: qname $ad_block\n")
 		b.WriteString("        exec: reject 3\n")
 	}
+	// 按源 IP 物理缓存隔离：直连设备（及白名单模式下的非白名单设备）直走本地 lazy_cache，
+	// 绝不触碰 remote_cache / Fake-IP，双向零毒化且国内解析秒回。
+	b.WriteString("      - matches: client_ip $direct_clients\n")
+	b.WriteString("        exec: goto query_local\n")
+	if whitelistActive {
+		b.WriteString("      - matches: \"!client_ip $proxy_whitelist\"\n")
+		b.WriteString("        exec: goto query_local\n")
+	}
 	b.WriteString("      - matches: qname $direct_domains\n")
 	b.WriteString("        exec: goto query_local\n")
 	b.WriteString("      - matches: qname $realip_domains\n")
@@ -700,6 +806,11 @@ func saveAndApplyMosDNSConfig(cfg MosDNSConfig, restart bool) error {
 	defer mosdnsMu.Unlock()
 
 	ensureMosDNSRuleFiles()
+	if cfg.ProxyClientMode != "whitelist" {
+		cfg.ProxyClientMode = "all"
+	}
+	cfg.ProxyWhitelistIPs = normalizeClientIPList(cfg.ProxyWhitelistIPs)
+	writeMosDNSClientScopeFiles(cfg)
 	for _, cr := range cfg.CustomRuleSets {
 		p := filepath.Join(mosdnsRulesDir, "custom_"+sanitizeMosRuleID(cr.ID)+".txt")
 		if _, err := os.Stat(p); err != nil {
@@ -779,6 +890,10 @@ func saveAndApplyMosDNSConfig(cfg MosDNSConfig, restart bool) error {
 		mosdnsProbeCache.mu.Lock()
 		mosdnsProbeCache.at = time.Time{}
 		mosdnsProbeCache.mu.Unlock()
+	}
+	// Keep TPROXY kernel whitelist rules aligned when proxy_client_mode/whitelist changes
+	if dpCfg := loadDataPlaneConfig(); dpCfg.Mode == "tproxy" {
+		_ = applyTProxyNetRules(dpCfg)
 	}
 	return nil
 }
