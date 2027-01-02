@@ -8240,7 +8240,7 @@
         return '<div class="rd-doc-item ' + esc(it.status) + '">' +
           '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px">' +
             '<b style="font-size:12.5px">' + esc(it.name) + '</b>' +
-            '<span class="wis-pill ' + stCls + '" style="font-size:10.5px;padding:1px 7px" title="该体检项执行耗时">' + stLabel + (it.latency_ms ? ' · 耗时 ' + it.latency_ms + 'ms' : '') + '</span>' +
+            '<span class="wis-pill ' + stCls + '" style="font-size:10.5px;padding:1px 7px"' + (it.latency_ms ? ' title="检测耗时 ' + it.latency_ms + 'ms"' : '') + '>' + stLabel + '</span>' +
           '</div>' +
           '<div style="font-size:12px;color:#cbd5e1;line-height:1.45">' + esc(it.summary) + '</div>' +
           (it.detail ? '<div class="wis-muted wis-mono" title="' + esc(it.detail) + '" style="font-size:11px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word">' + esc(it.detail) + '</div>' : '') +
