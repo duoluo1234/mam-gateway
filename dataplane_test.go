@@ -81,9 +81,12 @@ func TestRenderTProxyNftRules(t *testing.T) {
 	if strings.Contains(rules, "hook output") {
 		t.Fatalf("output hook must not hijack host-local daemons like mam-ecmp:\n%s", rules)
 	}
-	// Fake-IP 198.18.0.0/15 must NOT be in bypass_v4
-	if strings.Contains(rules, "198.18.") {
-		t.Fatalf("Fake-IP range must not be bypassed:\n%s", rules)
+	// Fake-IP 198.18.0.0/15 must NOT be in bypass_v4 (only UDP/443 QUIC block return is permitted)
+	if idx := strings.Index(rules, "set bypass_v4"); idx >= 0 {
+		end := strings.Index(rules[idx:], "}")
+		if end > 0 && strings.Contains(rules[idx:idx+end], "198.18.") {
+			t.Fatalf("Fake-IP range must not be in bypass_v4:\n%s", rules)
+		}
 	}
 	// Disable IPv6 should omit ip6 tproxy rule
 	cfg.EnableIPv6 = false
@@ -141,7 +144,7 @@ func TestRenderIptablesTProxyCmds(t *testing.T) {
 			t.Fatalf("iptables cmds missing %q:\n%s", want, joined)
 		}
 	}
-	if strings.Contains(joined, "198.18.0.0") {
-		t.Fatalf("fake-ip range must not be bypassed:\n%s", joined)
+	if strings.Contains(joined, "-d 198.18.0.0/15 -j RETURN") {
+		t.Fatalf("fake-ip TCP range must not be unconditionally bypassed:\n%s", joined)
 	}
 }

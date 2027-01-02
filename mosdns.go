@@ -638,16 +638,21 @@ func renderMosDNSYAML(cfg MosDNSConfig) string {
 	if cfg.EnableCN {
 		b.WriteString("      - matches: qname $geosite_cn\n")
 		if cfg.EnableAutoLearn {
-			// 国内名单查本地；若返回 NXDOMAIN(rcode 3) 则尝试海外纠偏并记录 learn_override
+			// 国内名单查本地；仅当 A 记录(qtype 1)返回 NXDOMAIN(rcode 3) 时才用海外复核，
+			// 且仅在海外确实返回有效非国内 IP 时才收录 learn_override，避免误把国内站点拉走代理
 			b.WriteString("        exec: $query_local\n")
 			b.WriteString("      - matches:\n")
 			b.WriteString("          - qname $geosite_cn\n")
 			b.WriteString("          - rcode 3\n")
-			b.WriteString("        exec: query_summary learn_override\n")
+			b.WriteString("          - qtype 1\n")
+			b.WriteString("        exec: $forward_remote\n")
 			b.WriteString("      - matches:\n")
 			b.WriteString("          - qname $geosite_cn\n")
-			b.WriteString("          - rcode 3\n")
-			b.WriteString("        exec: goto query_foreign\n")
+			b.WriteString("          - qtype 1\n")
+			b.WriteString("          - has_resp\n")
+			b.WriteString("          - \"!rcode 3\"\n")
+			b.WriteString("          - \"!resp_ip $geoip_cn\"\n")
+			b.WriteString("        exec: query_summary learn_override\n")
 			b.WriteString("      - matches: qname $geosite_cn\n")
 			b.WriteString("        exec: accept\n")
 		} else {

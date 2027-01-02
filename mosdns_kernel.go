@@ -634,6 +634,9 @@ func applyProxyQUICBlock(enable bool) error {
 	if err := syncQUICBlockToProxyConfig(enable, dnsCfg.Mode); err != nil {
 		return err
 	}
+	if dpCfg := loadDataPlaneConfig(); dpCfg.Mode == "tproxy" {
+		_ = applyTProxyNetRules(dpCfg)
+	}
 	return nil
 }
 

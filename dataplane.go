@@ -355,6 +355,10 @@ func renderTProxyNftRules(cfg DataPlaneConfig, panelPort int) string {
 	fmt.Fprintf(&sb, "    tcp dport { %s } return\n", mgmtPorts)
 	sb.WriteString("    ip daddr @bypass_v4 return\n")
 	sb.WriteString("    ip6 daddr @bypass_v6 return\n")
+	if isProxyQUICBlockConfigured() {
+		// Let Fake-IP UDP/443 pass through to FORWARD chain REJECT (icmp-port-unreachable) for instant TCP fallback
+		sb.WriteString("    ip daddr 198.18.0.0/15 udp dport 443 return\n")
+	}
 	fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } tproxy ip to :%d meta mark set 0x%x accept\n", cfg.TProxyPort, cfg.TProxyMark)
 	if cfg.EnableIPv6 {
 		fmt.Fprintf(&sb, "    meta l4proto { tcp, udp } tproxy ip6 to :%d meta mark set 0x%x accept\n", cfg.TProxyPort, cfg.TProxyMark)
@@ -487,6 +491,9 @@ func renderIptablesTProxyCmds(cfg DataPlaneConfig, panelPort int, v6 bool) [][]s
 	}
 	for _, cidr := range bypass {
 		add("-t", "mangle", "-A", iptTProxyChain, "-d", cidr, "-j", "RETURN")
+	}
+	if !v6 && isProxyQUICBlockConfigured() {
+		add("-t", "mangle", "-A", iptTProxyChain, "-d", "198.18.0.0/15", "-p", "udp", "--dport", "443", "-j", "RETURN")
 	}
 	for _, proto := range []string{"tcp", "udp"} {
 		add("-t", "mangle", "-A", iptTProxyChain, "-p", proto, "-j", "TPROXY", "--on-port", port, "--tproxy-mark", mark+"/"+mark)
