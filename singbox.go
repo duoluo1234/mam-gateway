@@ -1133,6 +1133,20 @@ func compileSingBoxConfig() ([]byte, SingBoxCompileReport, error) {
 				}
 			case "NETWORK":
 				r["network"] = strings.ToLower(val)
+			case "IN-NAME":
+				inbTag := val
+				if strings.EqualFold(val, "mixed") || strings.EqualFold(val, "mixed-in") {
+					inbTag = "mixed-in"
+				} else if !strings.HasPrefix(val, "home-") {
+					for _, cib := range loadInboundsState().Items {
+						sk := sanitizeKey(cib.ID)
+						if strings.EqualFold(val, sk) || strings.EqualFold(val, cib.ID) || strings.EqualFold(val, cib.Name) {
+							inbTag = "home-" + sk
+							break
+						}
+					}
+				}
+				r["inbound"] = []string{inbTag}
 			default:
 				continue
 			}

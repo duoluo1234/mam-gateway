@@ -27,25 +27,125 @@ var inboundsStatePath = flag.String("inbounds-state", "/etc/mihomo/inbounds-stat
 const inboundCertDir = "/etc/mihomo/certs"
 
 type InboundItem struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Protocol   string `json:"protocol"` // "shadowsocks" | "trojan" | "vless" | "vless-ws" | "vless-reality" | "mixed"
-	Listen     string `json:"listen"`   // "0.0.0.0" | "::" | "127.0.0.1"
-	Port       int    `json:"port"`
-	Cipher     string `json:"cipher,omitempty"` // for shadowsocks
-	Username   string `json:"username,omitempty"`
-	Secret     string `json:"secret,omitempty"` // password or UUID (masked in list response)
-	SNI        string `json:"sni,omitempty"`
-	WSPath     string `json:"ws_path,omitempty"`
-	TLS        bool   `json:"tls,omitempty"`
-	CertPath   string `json:"cert_path,omitempty"`
-	KeyPath    string `json:"key_path,omitempty"`
-	PrivateKey string `json:"private_key,omitempty"` // REALITY X25519 private key (masked in list response)
-	PublicKey  string `json:"public_key,omitempty"`  // REALITY X25519 public key
-	ShortID    string `json:"short_id,omitempty"`    // REALITY short-id (hex)
-	Flow       string `json:"flow,omitempty"`        // e.g. xtls-rprx-vision
-	Dest       string `json:"dest,omitempty"`        // REALITY handshake dest, e.g. www.apple.com:443
-	Enabled    bool   `json:"enabled"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Protocol       string `json:"protocol"` // "shadowsocks" | "trojan" | "vless" | "vless-ws" | "vless-reality" | "anytls" | "mixed"
+	Listen         string `json:"listen"`   // "0.0.0.0" | "::" | "127.0.0.1"
+	Port           int    `json:"port"`
+	Cipher         string `json:"cipher,omitempty"` // for shadowsocks
+	Username       string `json:"username,omitempty"`
+	Secret         string `json:"secret,omitempty"` // password or UUID (masked in list response)
+	SNI            string `json:"sni,omitempty"`
+	WSPath         string `json:"ws_path,omitempty"`
+	TLS            bool   `json:"tls,omitempty"`
+	CertPath       string `json:"cert_path,omitempty"`
+	KeyPath        string `json:"key_path,omitempty"`
+	PrivateKey     string `json:"private_key,omitempty"` // REALITY X25519 private key (masked in list response)
+	PublicKey      string `json:"public_key,omitempty"`  // REALITY X25519 public key
+	ShortID        string `json:"short_id,omitempty"`    // REALITY short-id (hex)
+	Flow           string `json:"flow,omitempty"`        // e.g. xtls-rprx-vision
+	Dest           string `json:"dest,omitempty"`        // REALITY handshake dest, e.g. www.apple.com:443
+	MuxEnabled     bool   `json:"mux_enabled,omitempty"`
+	BrutalEnabled  bool   `json:"brutal_enabled,omitempty"`
+	BrutalUpMbps   int    `json:"brutal_up_mbps,omitempty"`
+	BrutalDownMbps int    `json:"brutal_down_mbps,omitempty"`
+	Enabled        bool   `json:"enabled"`
+}
+
+type InboundLinkedRule struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Target  string `json:"target"`
+	Key     string `json:"key"`
+	Enabled bool   `json:"enabled"`
+	Pinned  bool   `json:"pinned,omitempty"`
+}
+
+func inboundSupportsMux(protocol string) bool {
+	switch protocol {
+	case "shadowsocks", "trojan", "vless", "vless-ws", "vless-reality":
+		return true
+	}
+	return false
+}
+
+func normalizeBrutalRates(up, down int) (int, int) {
+	if up <= 0 {
+		up = 100
+	}
+	if up > 10000 {
+		up = 10000
+	}
+	if down <= 0 {
+		down = 100
+	}
+	if down > 10000 {
+		down = 10000
+	}
+	return up, down
+}
+
+var detectKernelTCPBrutal = func() (bool, string) {
+	if b, err := os.ReadFile("/proc/sys/net/ipv4/tcp_available_congestion_control"); err == nil {
+		raw := strings.TrimSpace(string(b))
+		for _, f := range strings.Fields(raw) {
+			if f == "brutal" {
+				return true, "内核已加载 tcp-brutal 模块（可用算法：" + raw + "）"
+			}
+		}
+		if _, err := os.Stat("/sys/module/brutal"); err == nil {
+			return true, "内核已加载 brutal 模块"
+		}
+		return false, "当前内核未加载 tcp-brutal（当前可用：" + raw + "）"
+	}
+	if _, err := os.Stat("/sys/module/brutal"); err == nil {
+		return true, "内核已加载 brutal 模块"
+	}
+	return false, "当前系统未检测到 tcp-brutal 内核模块"
+}
+
+func collectInboundLinkedRules(items []InboundItem, rs RulesState) map[string][]InboundLinkedRule {
+	out := make(map[string][]InboundLinkedRule, len(items))
+	if len(items) == 0 || len(rs.Items) == 0 {
+		return out
+	}
+	aliasToID := make(map[string]string, len(items)*4)
+	for _, it := range items {
+		k := sanitizeKey(it.ID)
+		if k != "" {
+			aliasToID[strings.ToLower(k)] = it.ID
+			aliasToID[strings.ToLower("home-"+k)] = it.ID
+		}
+		aliasToID[strings.ToLower(strings.TrimSpace(it.ID))] = it.ID
+		aliasToID[strings.ToLower("home-"+strings.TrimSpace(it.ID))] = it.ID
+		if nm := strings.ToLower(strings.TrimSpace(it.Name)); nm != "" {
+			aliasToID[nm] = it.ID
+		}
+	}
+	for _, r := range rs.Items {
+		if r.Kind != "custom" {
+			continue
+		}
+		parts := strings.Split(r.Key, ",")
+		if len(parts) < 2 {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(parts[0]), "IN-NAME") {
+			continue
+		}
+		val := strings.ToLower(strings.TrimSpace(parts[1]))
+		if inbID, ok := aliasToID[val]; ok {
+			out[inbID] = append(out[inbID], InboundLinkedRule{
+				ID:      r.ID,
+				Name:    r.Name,
+				Target:  r.Target,
+				Key:     r.Key,
+				Enabled: r.Enabled,
+				Pinned:  r.Pinned,
+			})
+		}
+	}
+	return out
 }
 
 type InboundsState struct {
@@ -266,12 +366,19 @@ func buildMihomoListenersYAML(st InboundsState) string {
 			}
 			hHost, hPort := parseRealityHandshake(sni, it.Dest)
 			flow := strings.TrimSpace(it.Flow)
-			if flow == "" {
+			if flow == "" && !it.MuxEnabled {
 				flow = "xtls-rprx-vision"
+			}
+			if it.MuxEnabled {
+				flow = ""
 			}
 			b.WriteString("    type: vless\n")
 			b.WriteString("    users:\n")
-			b.WriteString(fmt.Sprintf("      - username: home\n        uuid: %q\n        flow: %q\n", it.Secret, flow))
+			if flow != "" {
+				b.WriteString(fmt.Sprintf("      - username: home\n        uuid: %q\n        flow: %q\n", it.Secret, flow))
+			} else {
+				b.WriteString(fmt.Sprintf("      - username: home\n        uuid: %q\n", it.Secret))
+			}
 			b.WriteString("    reality-config:\n")
 			b.WriteString(fmt.Sprintf("      dest: %q\n", fmt.Sprintf("%s:%d", hHost, hPort)))
 			b.WriteString(fmt.Sprintf("      private-key: %q\n", it.PrivateKey))
@@ -279,12 +386,30 @@ func buildMihomoListenersYAML(st InboundsState) string {
 			b.WriteString(fmt.Sprintf("        - %q\n", it.ShortID))
 			b.WriteString("      server-names:\n")
 			b.WriteString(fmt.Sprintf("        - %q\n", sni))
+		case "anytls":
+			b.WriteString("    users:\n")
+			b.WriteString(fmt.Sprintf("      home: %q\n", it.Secret))
+			b.WriteString(fmt.Sprintf("    certificate: %q\n", it.CertPath))
+			b.WriteString(fmt.Sprintf("    private-key: %q\n", it.KeyPath))
 		case "mixed":
 			if !mixedNoCred {
 				b.WriteString("    users:\n")
 				b.WriteString(fmt.Sprintf("      - username: %q\n        password: %q\n", it.Username, it.Secret))
 			}
 			// mixedNoCred 时不写 users，listen 已在头部收紧为 127.0.0.1
+		}
+		if it.MuxEnabled && inboundSupportsMux(it.Protocol) {
+			b.WriteString("    smux:\n")
+			b.WriteString("      enabled: true\n")
+			if it.BrutalEnabled {
+				if ok, _ := detectKernelTCPBrutal(); ok {
+					up, down := normalizeBrutalRates(it.BrutalUpMbps, it.BrutalDownMbps)
+					b.WriteString("      brutal-opts:\n")
+					b.WriteString("        enabled: true\n")
+					b.WriteString(fmt.Sprintf("        up: %d\n", up))
+					b.WriteString(fmt.Sprintf("        down: %d\n", down))
+				}
+			}
 		}
 	}
 	return b.String()
@@ -358,22 +483,44 @@ func buildSingBoxCustomInbounds() []map[string]any {
 			listen = "0.0.0.0"
 		}
 		tag := "home-" + sanitizeKey(it.ID)
+		attachSingBoxMux := func(inb map[string]any) {
+			if !it.MuxEnabled || !inboundSupportsMux(it.Protocol) {
+				return
+			}
+			mux := map[string]any{
+				"enabled": true,
+				"padding": true,
+			}
+			if it.BrutalEnabled {
+				if ok, _ := detectKernelTCPBrutal(); ok {
+					up, down := normalizeBrutalRates(it.BrutalUpMbps, it.BrutalDownMbps)
+					mux["brutal"] = map[string]any{
+						"enabled":   true,
+						"up_mbps":   up,
+						"down_mbps": down,
+					}
+				}
+			}
+			inb["multiplex"] = mux
+		}
 		switch it.Protocol {
 		case "shadowsocks":
 			cipher := it.Cipher
 			if cipher == "" {
 				cipher = "aes-256-gcm"
 			}
-			out = append(out, map[string]any{
+			inb := map[string]any{
 				"type":        "shadowsocks",
 				"tag":         tag,
 				"listen":      listen,
 				"listen_port": it.Port,
 				"method":      cipher,
 				"password":    it.Secret,
-			})
+			}
+			attachSingBoxMux(inb)
+			out = append(out, inb)
 		case "trojan":
-			out = append(out, map[string]any{
+			inb := map[string]any{
 				"type":        "trojan",
 				"tag":         tag,
 				"listen":      listen,
@@ -385,9 +532,11 @@ func buildSingBoxCustomInbounds() []map[string]any {
 					"certificate_path": it.CertPath,
 					"key_path":         it.KeyPath,
 				},
-			})
+			}
+			attachSingBoxMux(inb)
+			out = append(out, inb)
 		case "vless":
-			out = append(out, map[string]any{
+			inb := map[string]any{
 				"type":        "vless",
 				"tag":         tag,
 				"listen":      listen,
@@ -399,7 +548,9 @@ func buildSingBoxCustomInbounds() []map[string]any {
 					"certificate_path": it.CertPath,
 					"key_path":         it.KeyPath,
 				},
-			})
+			}
+			attachSingBoxMux(inb)
+			out = append(out, inb)
 		case "vless-ws":
 			wsPath := it.WSPath
 			if wsPath == "" {
@@ -421,6 +572,7 @@ func buildSingBoxCustomInbounds() []map[string]any {
 					"key_path":         it.KeyPath,
 				}
 			}
+			attachSingBoxMux(inb)
 			out = append(out, inb)
 		case "vless-reality":
 			sni := strings.TrimSpace(it.SNI)
@@ -429,15 +581,22 @@ func buildSingBoxCustomInbounds() []map[string]any {
 			}
 			hHost, hPort := parseRealityHandshake(sni, it.Dest)
 			flow := strings.TrimSpace(it.Flow)
-			if flow == "" {
+			if flow == "" && !it.MuxEnabled {
 				flow = "xtls-rprx-vision"
 			}
-			out = append(out, map[string]any{
+			if it.MuxEnabled {
+				flow = ""
+			}
+			userObj := map[string]any{"name": "home", "uuid": it.Secret}
+			if flow != "" {
+				userObj["flow"] = flow
+			}
+			inb := map[string]any{
 				"type":        "vless",
 				"tag":         tag,
 				"listen":      listen,
 				"listen_port": it.Port,
-				"users":       []map[string]any{{"name": "home", "uuid": it.Secret, "flow": flow}},
+				"users":       []map[string]any{userObj},
 				"tls": map[string]any{
 					"enabled":     true,
 					"server_name": sni,
@@ -447,6 +606,22 @@ func buildSingBoxCustomInbounds() []map[string]any {
 						"private_key": it.PrivateKey,
 						"short_id":    []string{it.ShortID},
 					},
+				},
+			}
+			attachSingBoxMux(inb)
+			out = append(out, inb)
+		case "anytls":
+			out = append(out, map[string]any{
+				"type":        "anytls",
+				"tag":         tag,
+				"listen":      listen,
+				"listen_port": it.Port,
+				"users":       []map[string]any{{"name": "home", "password": it.Secret}},
+				"tls": map[string]any{
+					"enabled":          true,
+					"server_name":      it.SNI,
+					"certificate_path": it.CertPath,
+					"key_path":         it.KeyPath,
 				},
 			})
 		case "mixed":
@@ -565,9 +740,16 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 			cp.PrivateKey = maskSecret(it.PrivateKey)
 			masked = append(masked, cp)
 		}
+		brutalAvail, brutalDetail := detectKernelTCPBrutal()
+		linkedRules := collectInboundLinkedRules(st.Items, loadRulesState())
 		writeJSON(w, 200, map[string]any{
-			"ok":    true,
-			"items": masked,
+			"ok":           true,
+			"items":        masked,
+			"linked_rules": linkedRules,
+			"tcp_brutal": map[string]any{
+				"available": brutalAvail,
+				"detail":    brutalDetail,
+			},
 			"native": []map[string]any{
 				{"name": "透明网关 TUN", "protocol": "tun", "listen": "utun", "port": 0, "desc": "接管 198.18.0.0/15 Fake-IP · MTU " + readUtunMTU()},
 				{"name": "MosDNS 服务", "protocol": "dns", "listen": "[::]", "port": 53, "desc": "全屋主 DNS 入口"},
@@ -589,9 +771,24 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 		if body.Name == "" {
 			body.Name = "回家通道"
 		}
-		if body.Protocol != "shadowsocks" && body.Protocol != "trojan" && body.Protocol != "vless" && body.Protocol != "vless-ws" && body.Protocol != "vless-reality" && body.Protocol != "mixed" {
+		if body.Protocol != "shadowsocks" && body.Protocol != "trojan" && body.Protocol != "vless" && body.Protocol != "vless-ws" && body.Protocol != "vless-reality" && body.Protocol != "anytls" && body.Protocol != "mixed" {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "不支持的协议类型"})
 			return
+		}
+		if !inboundSupportsMux(body.Protocol) {
+			body.MuxEnabled = false
+			body.BrutalEnabled = false
+		}
+		if body.BrutalEnabled {
+			body.MuxEnabled = true
+			if ok, detail := detectKernelTCPBrutal(); !ok {
+				writeJSON(w, 400, map[string]any{"ok": false, "error": "无法启用 TCP Brutal：" + detail + "。请先在宿主机安装并加载 tcp-brutal 内核模块"})
+				return
+			}
+			body.BrutalUpMbps, body.BrutalDownMbps = normalizeBrutalRates(body.BrutalUpMbps, body.BrutalDownMbps)
+		} else {
+			body.BrutalUpMbps = 0
+			body.BrutalDownMbps = 0
 		}
 		if body.Port < 1 || body.Port > 65535 {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "端口需在 1–65535 之间"})
@@ -646,7 +843,9 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 				body.SNI = "www.apple.com"
 			}
 			body.Flow = strings.TrimSpace(body.Flow)
-			if body.Flow == "" {
+			if body.MuxEnabled {
+				body.Flow = ""
+			} else if body.Flow == "" {
 				body.Flow = "xtls-rprx-vision"
 			}
 			hHost, hPort := parseRealityHandshake(body.SNI, body.Dest)
@@ -664,7 +863,7 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 				body.ShortID = generateRealityShortID()
 			}
 		}
-		if body.Protocol == "trojan" || body.Protocol == "vless" || (body.Protocol == "vless-ws" && body.TLS) {
+		if body.Protocol == "trojan" || body.Protocol == "vless" || body.Protocol == "anytls" || (body.Protocol == "vless-ws" && body.TLS) {
 			if body.CertPath == "" || body.KeyPath == "" {
 				c, k, err := ensureSelfSignedCert(body.ID, body.SNI)
 				if err != nil {
@@ -880,6 +1079,34 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 				old.ShortID = generateRealityShortID()
 			}
 		}
+		if old.Protocol == "anytls" && (old.CertPath == "" || old.KeyPath == "") {
+			if c, k, err := ensureSelfSignedCert(old.ID, old.SNI); err == nil {
+				old.CertPath, old.KeyPath = c, k
+			}
+		}
+		if inboundSupportsMux(old.Protocol) {
+			old.MuxEnabled = body.MuxEnabled
+			old.BrutalEnabled = body.BrutalEnabled
+			if old.BrutalEnabled {
+				old.MuxEnabled = true
+				if ok, detail := detectKernelTCPBrutal(); !ok {
+					writeJSON(w, 400, map[string]any{"ok": false, "error": "无法启用 TCP Brutal：" + detail + "。请先在宿主机安装并加载 tcp-brutal 内核模块"})
+					return
+				}
+				old.BrutalUpMbps, old.BrutalDownMbps = normalizeBrutalRates(body.BrutalUpMbps, body.BrutalDownMbps)
+			} else {
+				old.BrutalUpMbps = 0
+				old.BrutalDownMbps = 0
+			}
+			if old.Protocol == "vless-reality" && old.MuxEnabled {
+				old.Flow = ""
+			}
+		} else {
+			old.MuxEnabled = false
+			old.BrutalEnabled = false
+			old.BrutalUpMbps = 0
+			old.BrutalDownMbps = 0
+		}
 		old.Enabled = body.Enabled
 		st.Items[idx] = old
 		if err := applyInboundsAndSave(st); err != nil {
@@ -987,19 +1214,26 @@ func buildHomeExportConfigs(it InboundItem, host string, port int, homeCIDR, mod
 			rSNI = "www.apple.com"
 		}
 		flow := strings.TrimSpace(it.Flow)
-		if flow == "" {
+		if it.MuxEnabled {
+			flow = ""
+		} else if flow == "" {
 			flow = "xtls-rprx-vision"
 		}
-		shareURI = fmt.Sprintf("vless://%s@%s:%d?encryption=none&flow=%s&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp#%s",
-			it.Secret, host, port, url.QueryEscape(flow), url.QueryEscape(rSNI), url.QueryEscape(it.PublicKey), url.QueryEscape(it.ShortID), label)
-		clashProxy = fmt.Sprintf("  - name: %q\n    type: vless\n    server: %q\n    port: %d\n    uuid: %q\n    network: tcp\n    tls: true\n    udp: true\n    flow: %q\n    servername: %q\n    client-fingerprint: chrome\n    reality-opts:\n      public-key: %q\n      short-id: %q", "🏠 "+it.Name, host, port, it.Secret, flow, rSNI, it.PublicKey, it.ShortID)
+		flowParam := ""
+		flowLine := ""
+		if flow != "" {
+			flowParam = "&flow=" + url.QueryEscape(flow)
+			flowLine = fmt.Sprintf("    flow: %q\n", flow)
+		}
+		shareURI = fmt.Sprintf("vless://%s@%s:%d?encryption=none%s&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp#%s",
+			it.Secret, host, port, flowParam, url.QueryEscape(rSNI), url.QueryEscape(it.PublicKey), url.QueryEscape(it.ShortID), label)
+		clashProxy = fmt.Sprintf("  - name: %q\n    type: vless\n    server: %q\n    port: %d\n    uuid: %q\n    network: tcp\n    tls: true\n    udp: true\n%s    servername: %q\n    client-fingerprint: chrome\n    reality-opts:\n      public-key: %q\n      short-id: %q", "🏠 "+it.Name, host, port, it.Secret, flowLine, rSNI, it.PublicKey, it.ShortID)
 		sbOut = map[string]any{
 			"type":        "vless",
 			"tag":         "home-gw",
 			"server":      host,
 			"server_port": port,
 			"uuid":        it.Secret,
-			"flow":        flow,
 			"tls": map[string]any{
 				"enabled":     true,
 				"server_name": rSNI,
@@ -1011,6 +1245,16 @@ func buildHomeExportConfigs(it InboundItem, host string, port int, homeCIDR, mod
 				},
 			},
 		}
+		if flow != "" {
+			sbOut["flow"] = flow
+		}
+	case "anytls":
+		shareURI = fmt.Sprintf("anytls://%s@%s:%d/?sni=%s&insecure=1#%s", url.QueryEscape(it.Secret), host, port, url.QueryEscape(sni), label)
+		clashProxy = fmt.Sprintf("  - name: %q\n    type: anytls\n    server: %q\n    port: %d\n    password: %q\n    sni: %q\n    skip-cert-verify: true\n    udp: true", "🏠 "+it.Name, host, port, it.Secret, sni)
+		sbOut = map[string]any{
+			"type": "anytls", "tag": "home-gw", "server": host, "server_port": port, "password": it.Secret,
+			"tls": map[string]any{"enabled": true, "server_name": sni, "insecure": true},
+		}
 	default: // mixed
 		authPart := ""
 		if it.Username != "" {
@@ -1021,6 +1265,17 @@ func buildHomeExportConfigs(it InboundItem, host string, port int, homeCIDR, mod
 		sbOut = map[string]any{
 			"type": "socks", "tag": "home-gw", "server": host, "server_port": port, "username": it.Username, "password": it.Secret,
 		}
+	}
+
+	if it.MuxEnabled && inboundSupportsMux(it.Protocol) {
+		clashProxy += "\n    smux:\n      enabled: true\n      protocol: h2mux\n      padding: true"
+		sbMux := map[string]any{"enabled": true, "protocol": "h2mux", "padding": true}
+		if it.BrutalEnabled {
+			up, down := normalizeBrutalRates(it.BrutalUpMbps, it.BrutalDownMbps)
+			clashProxy += fmt.Sprintf("\n      brutal-opts:\n        enabled: true\n        up: %d\n        down: %d", up, down)
+			sbMux["brutal"] = map[string]any{"enabled": true, "up_mbps": up, "down_mbps": down}
+		}
+		sbOut["multiplex"] = sbMux
 	}
 
 	finalRule := "DIRECT"

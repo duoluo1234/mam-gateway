@@ -1,0 +1,168 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAnyTLSAndMuxBrutalRendering(t *testing.T) {
+	origDetect := detectKernelTCPBrutal
+	defer func() { detectKernelTCPBrutal = origDetect }()
+
+	tmp := t.TempDir()
+	origInbPath := *inboundsStatePath
+	*inboundsStatePath = filepath.Join(tmp, "inbounds-state.json")
+	defer func() { *inboundsStatePath = origInbPath }()
+
+	st := InboundsState{
+		Items: []InboundItem{
+			{
+				ID:       "inb-any1",
+				Name:     "回家-AnyTLS",
+				Protocol: "anytls",
+				Listen:   "::",
+				Port:     10448,
+				Secret:   "anytls-pass-123",
+				SNI:      "home.example.com",
+				CertPath: "/etc/mihomo/certs/inb-any1.crt",
+				KeyPath:  "/etc/mihomo/certs/inb-any1.key",
+				Enabled:  true,
+			},
+			{
+				ID:             "inb-ss1",
+				Name:           "回家-SS-Brutal",
+				Protocol:       "shadowsocks",
+				Listen:         "0.0.0.0",
+				Port:           10443,
+				Cipher:         "aes-256-gcm",
+				Secret:         "ss-pass-123",
+				MuxEnabled:     true,
+				BrutalEnabled:  true,
+				BrutalUpMbps:   150,
+				BrutalDownMbps: 300,
+				Enabled:        true,
+			},
+			{
+				ID:         "inb-real1",
+				Name:       "回家-REALITY-Mux",
+				Protocol:   "vless-reality",
+				Listen:     "::",
+				Port:       55556,
+				Secret:     "11111111-1111-4111-8111-111111111111",
+				SNI:        "www.apple.com",
+				Dest:       "www.apple.com:443",
+				PrivateKey: "privkey",
+				PublicKey:  "pubkey",
+				ShortID:    "a1b2c3d4",
+				Flow:       "xtls-rprx-vision",
+				MuxEnabled: true,
+				Enabled:    true,
+			},
+		},
+	}
+	if err := saveInboundsStateFile(st); err != nil {
+		t.Fatalf("saveInboundsStateFile: %v", err)
+	}
+
+	// Case 1: kernel supports tcp-brutal
+	detectKernelTCPBrutal = func() (bool, string) { return true, "ok" }
+	yamlOut := buildMihomoListenersYAML(st)
+	for _, want := range []string{
+		`type: "anytls"`,
+		`home: "anytls-pass-123"`,
+		`certificate: "/etc/mihomo/certs/inb-any1.crt"`,
+		`smux:`,
+		`brutal-opts:`,
+		`up: 150`,
+		`down: 300`,
+	} {
+		if !strings.Contains(yamlOut, want) {
+			t.Fatalf("Mihomo listeners YAML missing %q:\n%s", want, yamlOut)
+		}
+	}
+	// vless-reality with mux enabled must omit xtls-rprx-vision flow
+	if strings.Contains(yamlOut, `flow: "xtls-rprx-vision"`) {
+		t.Fatalf("vless-reality with mux enabled should omit flow:\n%s", yamlOut)
+	}
+
+	sbInbs := buildSingBoxCustomInbounds()
+	sbBytes, _ := json.Marshal(sbInbs)
+	sbStr := string(sbBytes)
+	for _, want := range []string{
+		`"type":"anytls"`,
+		`"tag":"home-inb-any1"`,
+		`"multiplex":{"brutal":{"down_mbps":300,"enabled":true,"up_mbps":150},"enabled":true,"padding":true}`,
+	} {
+		if !strings.Contains(sbStr, want) {
+			t.Fatalf("sing-box inbounds JSON missing %q:\n%s", want, sbStr)
+		}
+	}
+
+	// Case 2: kernel lacks tcp-brutal -> brutal block omitted safely, mux still rendered
+	detectKernelTCPBrutal = func() (bool, string) { return false, "missing" }
+	yamlNoBrutal := buildMihomoListenersYAML(st)
+	if strings.Contains(yamlNoBrutal, "brutal-opts:") {
+		t.Fatalf("brutal-opts should be omitted when kernel lacks tcp-brutal:\n%s", yamlNoBrutal)
+	}
+	if !strings.Contains(yamlNoBrutal, "smux:") {
+		t.Fatalf("smux should still be emitted when mux_enabled=true")
+	}
+
+	// Case 3: AnyTLS & Mux export configs
+	uri, clash, sing := buildHomeExportConfigs(st.Items[0], "home.example.com", 10448, "192.168.0.0/24", "home_only")
+	if !strings.HasPrefix(uri, "anytls://anytls-pass-123@home.example.com:10448/") || !strings.Contains(uri, "insecure=1") {
+		t.Fatalf("unexpected AnyTLS share URI: %s", uri)
+	}
+	if !strings.Contains(clash, "type: anytls") || !strings.Contains(sing, `"type": "anytls"`) {
+		t.Fatalf("unexpected AnyTLS export configs:\nclash=%s\nsing=%s", clash, sing)
+	}
+
+	_, ssClash, ssSing := buildHomeExportConfigs(st.Items[1], "home.example.com", 10443, "192.168.0.0/24", "home_proxy")
+	if !strings.Contains(ssClash, "brutal-opts:") || !strings.Contains(ssSing, `"up_mbps": 150`) {
+		t.Fatalf("expected mux+brutal in SS export:\nclash=%s\nsing=%s", ssClash, ssSing)
+	}
+}
+
+func TestInboundLinkedRulesAndPinnedRuleOrder(t *testing.T) {
+	items := []InboundItem{
+		{ID: "inb-a1", Name: "回家-AnyTLS", Protocol: "anytls", Port: 10448, Enabled: true},
+		{ID: "inb-b2", Name: "回家-SS", Protocol: "shadowsocks", Port: 10443, Enabled: true},
+	}
+	rs := RulesState{
+		Items: []RuleItem{
+			{ID: "r1", Name: "普通IP", Kind: "mrs_ipcidr", Key: "mrs-cn-ip", Target: "DIRECT", Enabled: true},
+			{ID: "r2", Name: "AnyTLS 走直连", Kind: "custom", Key: "IN-NAME,inb-a1", Target: "DIRECT", Enabled: true, Pinned: true},
+			{ID: "r3", Name: "普通域名", Kind: "mrs_domain", Key: "mrs-google", Target: "🚀 默认代理", Enabled: true},
+			{ID: "r4", Name: "置顶铁律", Kind: "custom", Key: "DOMAIN-SUFFIX,corp.internal", Target: "DIRECT", Enabled: true, Pinned: true},
+		},
+	}
+
+	linked := collectInboundLinkedRules(items, rs)
+	if len(linked["inb-a1"]) != 1 || linked["inb-a1"][0].ID != "r2" || !linked["inb-a1"][0].Pinned {
+		t.Fatalf("unexpected linked rules for inb-a1: %+v", linked["inb-a1"])
+	}
+	if len(linked["inb-b2"]) != 0 {
+		t.Fatalf("expected 0 linked rules for inb-b2, got %+v", linked["inb-b2"])
+	}
+
+	enforced := enforcePinnedRuleOrder(rs.Items)
+	if enforced[0].ID != "r2" || enforced[1].ID != "r4" || enforced[2].ID != "r1" || enforced[3].ID != "r3" {
+		t.Fatalf("enforcePinnedRuleOrder wrong order: %+v", []string{enforced[0].ID, enforced[1].ID, enforced[2].ID, enforced[3].ID})
+	}
+
+	changed := normalizeRulesStateOrder(&rs)
+	if !changed {
+		t.Fatalf("expected normalizeRulesStateOrder to report change")
+	}
+	if rs.Items[0].ID != "r2" || rs.Items[1].ID != "r4" || rs.Items[2].ID != "r3" || rs.Items[3].ID != "r1" {
+		t.Fatalf("normalizeRulesStateOrder must keep pinned first and sort normal L1->L5: %+v", []string{rs.Items[0].ID, rs.Items[1].ID, rs.Items[2].ID, rs.Items[3].ID})
+	}
+
+	// Verify rules_subs.go file exists (sanity)
+	if _, err := os.Stat("rules_subs.go"); err != nil {
+		t.Fatalf("rules_subs.go stat: %v", err)
+	}
+}

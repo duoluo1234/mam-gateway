@@ -29,6 +29,7 @@ type RuleItem struct {
 	URL     string `json:"url"`              // remote ruleset url
 	Target  string `json:"target"`           // outbound group / DIRECT / REJECT
 	Enabled bool   `json:"enabled"`
+	Pinned  bool   `json:"pinned,omitempty"`
 	Desc    string `json:"desc"`
 }
 
@@ -378,7 +379,27 @@ func ruleLayerRank(it RuleItem) int {
 	return 22
 }
 
-// normalizeRulesStateOrder 按 L1→L5 拓扑权重做稳定排序（同层保持原顺序），返回是否发生了顺序调整。
+// enforcePinnedRuleOrder 将所有置顶规则稳定保持在列表最上方，不改变置顶区与普通区各自的相对顺序。
+func enforcePinnedRuleOrder(items []RuleItem) []RuleItem {
+	if len(items) <= 1 {
+		return items
+	}
+	pinned := make([]RuleItem, 0, len(items))
+	normal := make([]RuleItem, 0, len(items))
+	for _, it := range items {
+		if it.Pinned {
+			pinned = append(pinned, it)
+		} else {
+			normal = append(normal, it)
+		}
+	}
+	if len(pinned) == 0 || len(normal) == 0 {
+		return items
+	}
+	return append(pinned, normal...)
+}
+
+// normalizeRulesStateOrder 按 L1→L5 拓扑权重做稳定排序（置顶规则始终锁定最上方，同层保持原顺序），返回是否发生了顺序调整。
 func normalizeRulesStateOrder(st *RulesState) bool {
 	if st == nil || len(st.Items) <= 1 {
 		return false
@@ -388,6 +409,12 @@ func normalizeRulesStateOrder(st *RulesState) bool {
 		before[i] = it.ID + "|" + it.Key
 	}
 	sort.SliceStable(st.Items, func(i, j int) bool {
+		if st.Items[i].Pinned != st.Items[j].Pinned {
+			return st.Items[i].Pinned
+		}
+		if st.Items[i].Pinned {
+			return false
+		}
 		return ruleLayerRank(st.Items[i]) < ruleLayerRank(st.Items[j])
 	})
 	for i, it := range st.Items {
@@ -2115,7 +2142,7 @@ func handleManagedRulesSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, map[string]any{"ok": false, "code": "revision_conflict", "error": "规则配置已被其他页面修改，请刷新后重试"})
 		return
 	}
-	body := RulesState{Items: payload.Items}
+	body := RulesState{Items: enforcePinnedRuleOrder(payload.Items)}
 	body.Items, _ = repairKnownGhostRules(body.Items)
 	raw, err := os.ReadFile(*mihomoCfgPath)
 	if err != nil {

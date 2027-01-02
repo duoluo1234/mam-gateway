@@ -197,6 +197,7 @@
   var curSection = 'overview';
   var curTab = 'main';
   var pendingDryRunHost = '';
+  var pendingInboundRuleDraft = null;
   var pollTimer = null;
   var connAutoTimer = null;
   var connPrevSample = null;
@@ -4270,9 +4271,41 @@
     }
     return { rank: 22, label: 'L2 细分业务', cls: 'acc' };
   }
+  function countPinnedRules(list) {
+    var n = 0;
+    for (var i = 0; i < list.length; i++) { if (list[i] && list[i].pinned) n++; else break; }
+    return n;
+  }
+  function enforcePinnedRulesDraft(list) {
+    var pinned = [], normal = [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].pinned) pinned.push(list[i]);
+      else normal.push(list[i]);
+    }
+    list.length = 0;
+    pinned.forEach(function (x) { list.push(x); });
+    normal.forEach(function (x) { list.push(x); });
+  }
+  function sortRulesRespectPinned(list) {
+    var pinned = [], normal = [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].pinned) pinned.push(list[i]);
+      else normal.push(list[i]);
+    }
+    normal.sort(function (a, b) { return ruleLayerInfo(a).rank - ruleLayerInfo(b).rank; });
+    list.length = 0;
+    pinned.forEach(function (x) { list.push(x); });
+    normal.forEach(function (x) { list.push(x); });
+  }
   function insertRuleSmart(list, item) {
+    enforcePinnedRulesDraft(list);
+    var pinCount = countPinnedRules(list);
+    if (item && item.pinned) {
+      list.splice(pinCount, 0, item);
+      return;
+    }
     var r = ruleLayerInfo(item).rank, pos = list.length;
-    for (var i = 0; i < list.length; i++) { if (ruleLayerInfo(list[i]).rank > r) { pos = i; break; } }
+    for (var i = pinCount; i < list.length; i++) { if (ruleLayerInfo(list[i]).rank > r) { pos = i; break; } }
     list.splice(pos, 0, item);
   }
 
@@ -4412,10 +4445,12 @@
         var pct = totalHits > 0 ? (hits * 100 / totalHits) : 0;
         var pctStr = pct > 0 ? (pct >= 10 ? pct.toFixed(1) : (pct >= 0.1 ? pct.toFixed(1) : '<0.1')) + '%' : '0%';
         var tgtCls = it.target === 'DIRECT' ? 'is-dir' : (it.target === 'REJECT' ? 'is-rej' : 'is-prx');
-        return '<div class="rl-row' + (it.enabled ? '' : ' is-off') + '" draggable="true" data-r-idx="' + idx + '">' +
+        var pinStyle = it.pinned ? ' style="border-left:3px solid var(--w-accent);background:rgba(56,189,248,.045)"' : '';
+        return '<div class="rl-row' + (it.enabled ? '' : ' is-off') + '" draggable="true" data-r-idx="' + idx + '"' + pinStyle + '>' +
           '<div class="rl-col-idx" title="拖拽调整优先级"><span class="rl-drag">⋮⋮</span><span class="wis-mono">' + (idx + 1) + '</span></div>' +
           '<div class="rl-col-main">' +
             '<div class="rl-name-line">' +
+              (it.pinned ? '<span class="wis-pill acc" style="font-size:10px;padding:1px 6px" title="已置顶：固定在列表最上方，不会被新规则挤下去">📌 置顶</span>' : '') +
               '<span class="rl-name">' + esc(it.name) + '</span>' +
               '<span class="wis-pill ' + layer.cls + '" style="font-size:10px;padding:1px 6px">' + layer.label + '</span>' +
               '<span class="rl-live-wrap" data-r-live-node="' + idx + '">' + renderRuleLiveProxyBadge(it.target) + renderRuleRegionHint(it) + '</span>' +
@@ -4430,6 +4465,7 @@
           '<div class="rl-col-act"><select class="wis-sel rl-sel ' + tgtCls + '" data-r-t="' + idx + '">' + opts + '</select></div>' +
           '<div class="rl-col-en"><button type="button" class="rl-switch' + (it.enabled ? ' on' : '') + '" data-r-tog="' + idx + '" role="switch" aria-checked="' + (it.enabled ? 'true' : 'false') + '" title="' + (it.enabled ? '已启用，点击停用' : '已停用，点击启用') + '"><i></i></button></div>' +
           '<div class="rl-col-ops">' +
+            '<button type="button" class="rl-ico-btn' + (it.pinned ? ' pri' : '') + '" data-r-pin="' + idx + '" title="' + (it.pinned ? '取消置顶' : '置顶此规则（锁定在最上方）') + '" style="' + (it.pinned ? 'color:var(--w-accent);border-color:var(--w-accent)' : '') + '">📌</button>' +
             '<button type="button" class="rl-ico-btn" data-r-up="' + idx + '" ' + (idx === 0 ? 'disabled' : '') + ' title="上移">↑</button>' +
             '<button type="button" class="rl-ico-btn" data-r-dn="' + idx + '" ' + (idx === managedRulesDraft.length - 1 ? 'disabled' : '') + ' title="下移">↓</button>' +
             '<button type="button" class="rl-ico-btn danger" data-r-del="' + idx + '" title="删除">🗑</button>' +
@@ -4582,6 +4618,22 @@
       document.getElementById('r-repo-tog').onclick = function () { var b = document.getElementById('r-repo-box'); b.style.display = b.style.display === 'none' ? 'block' : 'none'; };
       document.getElementById('r-cat-tog').onclick = function () { var b = document.getElementById('r-cat-box'); b.style.display = b.style.display === 'none' ? 'block' : 'none'; };
       document.getElementById('r-cus-tog').onclick = function () { var b = document.getElementById('r-cus-box'); b.style.display = b.style.display === 'none' ? 'block' : 'none'; };
+      if (pendingInboundRuleDraft) {
+        var draftInb = pendingInboundRuleDraft;
+        pendingInboundRuleDraft = null;
+        var cusBox = document.getElementById('r-cus-box');
+        if (cusBox) cusBox.style.display = 'block';
+        var crName = document.getElementById('cr-name');
+        var crKind = document.getElementById('cr-kind');
+        var crKey = document.getElementById('cr-key');
+        if (crName) crName.value = draftInb.name || ('入站 ' + draftInb.inboundId);
+        if (crKind) crKind.value = 'custom';
+        if (crKey) {
+          crKey.value = 'IN-NAME,' + draftInb.inboundId;
+          setTimeout(function () { try { crKey.focus(); cusBox.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {} }, 60);
+        }
+        toast('已按入站「' + (draftInb.inboundName || draftInb.inboundId) + '」预填规则条件，选好出口点击「加入」即可生效');
+      }
 
       var lastRepoItems = [];
       async function scanCustomRepo() {
@@ -4701,9 +4753,9 @@
           var fixBtn = document.getElementById('r-autofix-sort');
           if (fixBtn) {
             fixBtn.onclick = function () {
-              managedRulesDraft.sort(function (a, b) { return ruleLayerInfo(a).rank - ruleLayerInfo(b).rank; });
+              sortRulesRespectPinned(managedRulesDraft);
               loadRulesPage(true);
-              autoSaveManagedRules('已按 L1→L5 拓扑一键修复排序', false);
+              autoSaveManagedRules('已按 L1→L5 拓扑一键修复排序（置顶规则保持最上方）', false);
             };
           }
         } catch (e) {}
@@ -4765,9 +4817,9 @@
       }
 
       document.getElementById('r-sort').onclick = function () {
-        managedRulesDraft.sort(function (a, b) { return ruleLayerInfo(a).rank - ruleLayerInfo(b).rank; });
+        sortRulesRespectPinned(managedRulesDraft);
         loadRulesPage(true);
-        autoSaveManagedRules('已按 L1→L5 排序并生效', false);
+        autoSaveManagedRules('已按 L1→L5 排序并生效（置顶规则保持最上方）', false);
       };
       document.getElementById('r-add-p').onclick = function () {
         var pid = document.getElementById('r-preset').value, found = presetRulesCache.find(function (p) { return p.id === pid; });
@@ -4802,10 +4854,33 @@
       root.querySelectorAll('[data-r-go-group]').forEach(function (el) {
         el.onclick = function (e) { e.stopPropagation(); navigate('outbound', 'groups'); };
       });
+      root.querySelectorAll('[data-r-pin]').forEach(function (b) {
+        b.onclick = function () {
+          var i = Number(b.dataset.rPin);
+          var it = managedRulesDraft[i];
+          if (!it) return;
+          var nextPinned = !it.pinned;
+          it.pinned = nextPinned;
+          managedRulesDraft.splice(i, 1);
+          enforcePinnedRulesDraft(managedRulesDraft);
+          var pinCount = countPinnedRules(managedRulesDraft);
+          if (nextPinned) {
+            managedRulesDraft.splice(pinCount, 0, it);
+          } else {
+            managedRulesDraft.splice(pinCount, 0, it);
+          }
+          loadRulesPage(true);
+          autoSaveManagedRules((nextPinned ? '已置顶 ' : '已取消置顶 ') + it.name, false);
+        };
+      });
       root.querySelectorAll('[data-r-up]').forEach(function (b) {
         b.onclick = function () {
           var i = Number(b.dataset.rUp);
           if (i > 0) {
+            if (!!managedRulesDraft[i - 1].pinned !== !!managedRulesDraft[i].pinned) {
+              toast('普通规则不能越过置顶规则上方，如需置顶请点击 📌', true);
+              return;
+            }
             var t = managedRulesDraft[i - 1]; managedRulesDraft[i - 1] = managedRulesDraft[i]; managedRulesDraft[i] = t;
             loadRulesPage(true);
             autoSaveManagedRules('已调整规则优先级', false);
@@ -4816,6 +4891,10 @@
         b.onclick = function () {
           var i = Number(b.dataset.rDn);
           if (i < managedRulesDraft.length - 1) {
+            if (!!managedRulesDraft[i + 1].pinned !== !!managedRulesDraft[i].pinned) {
+              toast('置顶规则固定在顶部区域，如需下移请先取消置顶', true);
+              return;
+            }
             var t = managedRulesDraft[i + 1]; managedRulesDraft[i + 1] = managedRulesDraft[i]; managedRulesDraft[i] = t;
             loadRulesPage(true);
             autoSaveManagedRules('已调整规则优先级', false);
@@ -4854,6 +4933,7 @@
           if (dragFrom >= 0 && to >= 0 && dragFrom !== to) {
             var m = managedRulesDraft.splice(dragFrom, 1)[0];
             managedRulesDraft.splice(to, 0, m);
+            enforcePinnedRulesDraft(managedRulesDraft);
             loadRulesPage(true);
             autoSaveManagedRules('已保存拖拽排序', false);
           }
@@ -5923,7 +6003,9 @@
       if (!isViewLoadCurrent(loadToken)) return;
       var nativeList = d.native || [];
       var items = d.items || [];
-      var protoLabel = { 'vless-reality': 'VLESS + REALITY', shadowsocks: 'Shadowsocks', trojan: 'Trojan TLS', vless: 'VLESS TLS', 'vless-ws': 'VLESS + WS', mixed: 'Mixed 代理' };
+      var linkedRulesMap = d.linked_rules || {};
+      var tcpBrutalInfo = d.tcp_brutal || { available: false, detail: '未检测到 tcp-brutal 内核模块' };
+      var protoLabel = { 'vless-reality': 'VLESS + REALITY', anytls: 'AnyTLS', shadowsocks: 'Shadowsocks', trojan: 'Trojan TLS', vless: 'VLESS TLS', 'vless-ws': 'VLESS + WS', mixed: 'Mixed 代理' };
 
       root.innerHTML =
         '<div class="wis-card" style="margin-bottom:14px">' +
@@ -5953,14 +6035,16 @@
           '<div class="wis-row" style="margin-bottom:12px;flex-wrap:wrap;gap:6px">' +
             '<span class="wis-muted" style="font-size:12px;font-weight:700">⚡ 一键生成协议模板：</span>' +
             '<button type="button" class="wis-btn sm pri" data-inb-tpl="vless-reality">VLESS + REALITY</button>' +
+            '<button type="button" class="wis-btn sm pri" data-inb-tpl="anytls">AnyTLS</button>' +
             '<button type="button" class="wis-btn sm" data-inb-tpl="shadowsocks">Shadowsocks</button>' +
             '<button type="button" class="wis-btn sm" data-inb-tpl="trojan">Trojan TLS</button>' +
             '<button type="button" class="wis-btn sm" data-inb-tpl="vless">VLESS TLS</button>' +
             '<button type="button" class="wis-btn sm" data-inb-tpl="vless-ws">VLESS + WS</button>' +
             '<button type="button" class="wis-btn sm" data-inb-tpl="mixed">Mixed 代理</button>' +
+            '<span class="wis-pill ' + (tcpBrutalInfo.available ? 'ok' : '') + '" style="margin-left:auto;font-size:11px" title="' + esc(tcpBrutalInfo.detail || '') + '">' + (tcpBrutalInfo.available ? '⚡ 内核已支持 tcp-brutal' : 'tcp-brutal 未加载') + '</span>' +
           '</div>' +
           (items.length ? (
-            '<div class="wis-tbl-wrap"><table class="wis-tbl"><thead><tr><th>名称</th><th>协议</th><th>监听端口</th><th>凭证 / 证书</th><th>状态</th><th style="text-align:right">操作</th></tr></thead><tbody>' +
+            '<div class="wis-tbl-wrap"><table class="wis-tbl"><thead><tr><th>名称</th><th>协议</th><th>监听端口</th><th>凭证 / 证书</th><th>关联规则</th><th>状态</th><th style="text-align:right">操作</th></tr></thead><tbody>' +
             items.map(function (it, idx) {
               var cred = it.protocol === 'vless-reality'
                 ? ('REALITY · SNI ' + (it.sni || 'www.apple.com') + ' · sid ' + (it.short_id || '-') + (it.public_key ? (' · pbk ' + it.public_key.slice(0, 10) + '…') : ''))
@@ -5968,14 +6052,30 @@
                 : (it.protocol === 'vless-ws' ? ('WS ' + (it.ws_path || '/ws') + (it.tls ? ' · TLS' : ' · 明文反代') + ' · ' + (it.secret || '••••'))
                 : (it.protocol === 'mixed' ? ((it.username ? (it.username + ' : ') : '') + (it.secret || '无密码'))
                 : ((it.secret || '••••') + (it.cert_path ? ' · 自签 TLS' : '')))));
+              var muxBadges = '';
+              if (it.mux_enabled) {
+                muxBadges += ' <span class="wis-pill" style="font-size:10px;padding:1px 6px">Mux</span>';
+                if (it.brutal_enabled) {
+                  muxBadges += ' <span class="wis-pill warn" style="font-size:10px;padding:1px 6px" title="TCP Brutal ' + (it.brutal_up_mbps || 100) + '/' + (it.brutal_down_mbps || 100) + ' Mbps">Brutal ' + (it.brutal_up_mbps || 100) + 'M</span>';
+                }
+              }
+              var lRules = linkedRulesMap[it.id] || [];
+              var linkedHtml = lRules.length
+                ? ('<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center">' + lRules.map(function (lr) {
+                    var cls = lr.target === 'DIRECT' ? 'ok' : (lr.target === 'REJECT' ? 'warn' : 'acc');
+                    return '<span class="wis-pill ' + cls + '" data-inb-go-rules="1" style="font-size:10.5px;padding:1px 7px;cursor:pointer' + (lr.enabled ? '' : ';opacity:.45') + '" title="' + esc(lr.key + ' → ' + lr.target + (lr.enabled ? '' : '（已停用）')) + '">' + (lr.pinned ? '📌 ' : '') + esc(lr.name) + ' → ' + esc(fmtTarget(lr.target)) + '</span>';
+                  }).join('') + '</div>')
+                : '<span class="wis-muted" style="font-size:11.5px">默认分流</span>';
               return '<tr>' +
                 '<td><b>' + esc(it.name) + '</b><div class="wis-muted wis-mono" style="font-size:11px">' + esc(it.id) + '</div></td>' +
-                '<td><span class="wis-pill acc">' + esc(protoLabel[it.protocol] || it.protocol) + '</span></td>' +
+                '<td><span class="wis-pill acc">' + esc(protoLabel[it.protocol] || it.protocol) + '</span>' + muxBadges + '</td>' +
                 '<td class="wis-mono">' + esc((it.listen || '0.0.0.0') + ':' + it.port) + '</td>' +
                 '<td class="wis-mono wis-muted" style="font-size:11.5px">' + esc(cred) + '</td>' +
+                '<td>' + linkedHtml + '</td>' +
                 '<td>' + (it.enabled ? '<span class="wis-pill ok">监听中</span>' : '<span class="wis-pill">已停用</span>') + ' <span class="wis-pill" data-inb-live-badge="' + esc(it.id) + '" style="display:none"></span></td>' +
                 '<td style="text-align:right"><div class="wis-row" style="justify-content:flex-end;gap:6px;flex-wrap:wrap">' +
                   '<button type="button" class="wis-btn sm pri" data-inb-exp="' + idx + '">扫码 / 导出</button>' +
+                  '<button type="button" class="wis-btn sm" data-inb-mk-rule="' + idx + '" title="按此入站快速创建一条 IN-NAME 分流规则">＋ 规则</button>' +
                   (it.enabled ? '<button type="button" class="wis-btn sm" data-inb-ros-sync="' + idx + '" style="display:none" title="自动在主路由写入带规范中文注释的 NAT 与 WAN 放行规则">同步 ROS</button>' : '') +
                   '<button type="button" class="wis-btn sm" data-inb-tog="' + idx + '">' + (it.enabled ? '停用' : '启用') + '</button>' +
                   '<button type="button" class="wis-btn sm" data-inb-edit="' + idx + '">编辑</button>' +
@@ -6035,7 +6135,7 @@
       function buildInboundTemplate(proto) {
         var usedPorts = {};
         items.forEach(function (x) { if (x.port) usedPorts[Number(x.port)] = true; });
-        var baseMap = { 'vless-reality': 55556, shadowsocks: 10443, trojan: 10444, vless: 10445, 'vless-ws': 10446, mixed: 10447 };
+        var baseMap = { 'vless-reality': 55556, anytls: 10448, shadowsocks: 10443, trojan: 10444, vless: 10445, 'vless-ws': 10446, mixed: 10447 };
         var port = baseMap[proto] || 10443;
         while (usedPorts[port] && port < 65000) port++;
 
@@ -6073,6 +6173,9 @@
         }
         if (proto === 'vless-reality') {
           return { name: '回家-REALITY-' + port, protocol: 'vless-reality', listen: '::', port: port, cipher: 'aes-256-gcm', username: '', secret: randUUID(), sni: 'www.apple.com', ws_path: '/ws', tls: true, short_id: randHex(8), flow: 'xtls-rprx-vision', enabled: true };
+        }
+        if (proto === 'anytls') {
+          return { name: '回家-AnyTLS-' + port, protocol: 'anytls', listen: '::', port: port, cipher: 'aes-256-gcm', username: '', secret: randStr(24), sni: '', ws_path: '/ws', tls: true, enabled: true };
         }
         if (proto === 'shadowsocks') {
           return { name: '回家-SS-' + port, protocol: 'shadowsocks', listen: '::', port: port, cipher: 'aes-256-gcm', username: '', secret: randStr(24), sni: '', ws_path: '/ws', tls: false, enabled: true };
@@ -6215,15 +6318,26 @@
         }
         refreshInboundActivity();
       }, 5000);
-      document.getElementById('inb-add').onclick = function () { openInboundEditModal(null, buildInboundTemplate); };
+      document.getElementById('inb-add').onclick = function () { openInboundEditModal(null, buildInboundTemplate, false, tcpBrutalInfo); };
       root.querySelectorAll('[data-inb-tpl]').forEach(function (b) {
         b.onclick = function () {
           var tpl = buildInboundTemplate(b.dataset.inbTpl);
-          openInboundEditModal(tpl, buildInboundTemplate, true);
+          openInboundEditModal(tpl, buildInboundTemplate, true, tcpBrutalInfo);
         };
       });
       root.querySelectorAll('[data-inb-exp]').forEach(function (b) {
         b.onclick = function () { openInboundExportModal(items[Number(b.dataset.inbExp)]); };
+      });
+      root.querySelectorAll('[data-inb-go-rules]').forEach(function (el) {
+        el.onclick = function () { navigate('outbound', 'rules'); };
+      });
+      root.querySelectorAll('[data-inb-mk-rule]').forEach(function (b) {
+        b.onclick = function () {
+          var it = items[Number(b.dataset.inbMkRule)];
+          if (!it) return;
+          pendingInboundRuleDraft = { inboundId: it.id, inboundName: it.name, name: '入站 · ' + it.name };
+          navigate('outbound', 'rules');
+        };
       });
       (async function () {
         try {
@@ -6245,7 +6359,7 @@
         };
       });
       root.querySelectorAll('[data-inb-edit]').forEach(function (b) {
-        b.onclick = function () { openInboundEditModal(items[Number(b.dataset.inbEdit)]); };
+        b.onclick = function () { openInboundEditModal(items[Number(b.dataset.inbEdit)], null, false, tcpBrutalInfo); };
       });
       root.querySelectorAll('[data-inb-tog]').forEach(function (b) {
         b.onclick = async function () {
@@ -6280,9 +6394,10 @@
     }
   }
 
-  function openInboundEditModal(item, tplBuilder, isTemplate) {
+  function openInboundEditModal(item, tplBuilder, isTemplate, tcpBrutalInfo) {
     var isEdit = !!item && !isTemplate;
-    var cur = item || { name: '回家通道', protocol: 'shadowsocks', listen: '0.0.0.0', port: 10443, cipher: 'aes-256-gcm', username: '', secret: '', sni: '', ws_path: '/ws', tls: false, enabled: true };
+    var brutalMeta = tcpBrutalInfo || { available: false, detail: '当前系统未检测到 tcp-brutal 内核模块' };
+    var cur = item || { name: '回家通道', protocol: 'shadowsocks', listen: '0.0.0.0', port: 10443, cipher: 'aes-256-gcm', username: '', secret: '', sni: '', ws_path: '/ws', tls: false, mux_enabled: false, brutal_enabled: false, brutal_up_mbps: 100, brutal_down_mbps: 100, enabled: true };
     var body =
       '<div style="display:flex;flex-direction:column;gap:12px">' +
         '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
@@ -6290,6 +6405,7 @@
           '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">入站协议</div>' +
             '<select class="wis-sel" id="ie-proto" style="width:100%" ' + (isEdit ? 'disabled' : '') + '>' +
               '<option value="vless-reality" ' + (cur.protocol === 'vless-reality' ? 'selected' : '') + '>VLESS + REALITY（推荐 · 伪装 SNI 抗封锁 · 免证书）</option>' +
+              '<option value="anytls" ' + (cur.protocol === 'anytls' ? 'selected' : '') + '>AnyTLS（轻量抗指纹 TLS · 自动自签证书）</option>' +
               '<option value="shadowsocks" ' + (cur.protocol === 'shadowsocks' ? 'selected' : '') + '>Shadowsocks（轻量高速）</option>' +
               '<option value="vless-ws" ' + (cur.protocol === 'vless-ws' ? 'selected' : '') + '>VLESS + WS（WebSocket · 适配 Lucky / Nginx / CDN 反代）</option>' +
               '<option value="trojan" ' + (cur.protocol === 'trojan' ? 'selected' : '') + '>Trojan（TLS 伪装 · 自动自签证书）</option>' +
@@ -6334,6 +6450,23 @@
             '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">REALITY PublicKey（服务端自动生成）</div><input class="wis-inp wis-mono" id="ie-pbk" readonly style="width:100%;box-sizing:border-box;opacity:.85" value="' + esc(cur.public_key || '') + '" placeholder="创建后自动生成标准 X25519 公私钥对" /></div>' +
           '</div>' +
         '</div>' +
+        '<div id="ie-mux-box" class="wis-tile" style="display:flex;flex-direction:column;gap:8px;margin:0">' +
+          '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:6px">' +
+            '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px"><input type="checkbox" id="ie-mux" ' + (cur.mux_enabled ? 'checked' : '') + ' /><b>启用多路复用 (Mux / smux)</b></label>' +
+            '<span class="wis-pill ' + (brutalMeta.available ? 'ok' : '') + '" style="font-size:10.5px" title="' + esc(brutalMeta.detail || '') + '">' + (brutalMeta.available ? '✓ 内核支持 tcp-brutal' : '内核未加载 tcp-brutal') + '</span>' +
+          '</div>' +
+          '<div id="ie-mux-hint" class="wis-muted" style="font-size:11px">多条连接复用单一 TCP 隧道，降低移动端回连握手延迟（导出配置自动附带客户端 Mux 参数）</div>' +
+          '<div id="ie-brutal-wrap" style="display:none;flex-direction:column;gap:8px;padding-top:6px;border-top:1px solid var(--w-line)">' +
+            '<label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:' + (brutalMeta.available ? 'pointer' : 'not-allowed') + ';font-size:12.5px">' +
+              '<span><b>启用 TCP Brutal 拥塞控制</b><div class="wis-muted" style="font-size:11px">' + (brutalMeta.available ? '高丢包弱网回连加速（按设定带宽恒定发包）' : esc(brutalMeta.detail || '请先在宿主机安装 tcp-brutal 内核模块')) + '</div></span>' +
+              '<input type="checkbox" id="ie-brutal" ' + (cur.brutal_enabled && brutalMeta.available ? 'checked' : '') + ' ' + (brutalMeta.available ? '' : 'disabled') + ' />' +
+            '</label>' +
+            '<div id="ie-brutal-rates" style="display:none;grid-template-columns:1fr 1fr;gap:10px">' +
+              '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700;font-size:11.5px">上行带宽 (Mbps)</div><input class="wis-inp" id="ie-brutal-up" type="number" min="1" max="10000" style="width:100%;box-sizing:border-box" value="' + esc(cur.brutal_up_mbps || 100) + '" /></div>' +
+              '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700;font-size:11.5px">下行带宽 (Mbps)</div><input class="wis-inp" id="ie-brutal-down" type="number" min="1" max="10000" style="width:100%;box-sizing:border-box" value="' + esc(cur.brutal_down_mbps || 100) + '" /></div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
         '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700" id="ie-sec-lbl">密码 / UUID</div><input class="wis-inp wis-mono" id="ie-secret" style="width:100%;box-sizing:border-box" value="' + esc(isTemplate ? (cur.secret || '') : '') + '" placeholder="' + (isEdit ? '留空表示保持原密钥不变' : '留空将自动生成高强度随机密码 / UUID') + '" /></div>' +
         '<label class="wis-tile" style="display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;margin:0"><span style="font-size:13px;font-weight:600">保存后立即启用并热重载当前代理内核</span><input type="checkbox" id="ie-en" ' + (cur.enabled ? 'checked' : '') + ' /></label>' +
       '</div>';
@@ -6344,16 +6477,29 @@
 
     function syncFields() {
       var p = document.getElementById('ie-proto').value;
+      var supportsMux = (p === 'shadowsocks' || p === 'trojan' || p === 'vless' || p === 'vless-ws' || p === 'vless-reality');
       document.getElementById('ie-ss-box').style.display = p === 'shadowsocks' ? '' : 'none';
       document.getElementById('ie-mixed-box').style.display = p === 'mixed' ? '' : 'none';
       document.getElementById('ie-ws-box').style.display = p === 'vless-ws' ? 'flex' : 'none';
-      document.getElementById('ie-tls-box').style.display = (p === 'trojan' || p === 'vless' || p === 'vless-ws' || p === 'vless-reality') ? '' : 'none';
+      document.getElementById('ie-tls-box').style.display = (p === 'trojan' || p === 'vless' || p === 'vless-ws' || p === 'vless-reality' || p === 'anytls') ? '' : 'none';
       document.getElementById('ie-reality-box').style.display = p === 'vless-reality' ? 'flex' : 'none';
+      document.getElementById('ie-mux-box').style.display = supportsMux ? 'flex' : 'none';
       document.getElementById('ie-sni-lbl').textContent = p === 'vless-reality' ? 'REALITY 伪装目标域名 (SNI，免证书借用真实站点)' : 'TLS / WS 伪装域名 (Host / SNI，可选)';
       document.getElementById('ie-sec-lbl').textContent = (p === 'vless' || p === 'vless-ws' || p === 'vless-reality') ? 'UUID（留空自动生成标准 v4 UUID）' : '连接密码（留空自动生成高强度随机密钥）';
+      var muxOn = supportsMux && document.getElementById('ie-mux').checked;
+      document.getElementById('ie-brutal-wrap').style.display = muxOn ? 'flex' : 'none';
+      document.getElementById('ie-brutal-rates').style.display = (muxOn && document.getElementById('ie-brutal').checked) ? 'grid' : 'none';
+      var muxHint = document.getElementById('ie-mux-hint');
+      if (muxHint) {
+        muxHint.textContent = (p === 'vless-reality' && muxOn)
+          ? '注意：VLESS-REALITY 开启 Mux 时将自动关闭 xtls-rprx-vision 流控（两者互斥）'
+          : '多条连接复用单一 TCP 隧道，降低移动端回连握手延迟（导出配置自动附带客户端 Mux 参数）';
+      }
     }
     syncFields();
     document.getElementById('ie-proto').onchange = syncFields;
+    document.getElementById('ie-mux').onchange = syncFields;
+    document.getElementById('ie-brutal').onchange = syncFields;
     document.querySelectorAll('[data-rsni]').forEach(function (b) {
       b.onclick = function () { document.getElementById('ie-sni').value = b.dataset.rsni; };
     });
@@ -6371,6 +6517,8 @@
         document.getElementById('ie-sni').value = t.sni || '';
         document.getElementById('ie-sid').value = t.short_id || '';
         document.getElementById('ie-secret').value = t.secret || '';
+        document.getElementById('ie-mux').checked = false;
+        document.getElementById('ie-brutal').checked = false;
         document.getElementById('ie-en').checked = true;
         syncFields();
         toast('已按当前协议自动生成模板（端口 :' + t.port + '）');
@@ -6379,19 +6527,27 @@
     document.getElementById('ie-cancel').onclick = closeModal;
     document.getElementById('ie-save').onclick = async function () {
       var btn = this;
+      var proto = document.getElementById('ie-proto').value;
+      var supportsMux = (proto === 'shadowsocks' || proto === 'trojan' || proto === 'vless' || proto === 'vless-ws' || proto === 'vless-reality');
+      var muxEnabled = supportsMux && document.getElementById('ie-mux').checked;
+      var brutalEnabled = muxEnabled && !document.getElementById('ie-brutal').disabled && document.getElementById('ie-brutal').checked;
       var payload = {
         name: (document.getElementById('ie-name').value || '').trim() || '回家通道',
-        protocol: document.getElementById('ie-proto').value,
+        protocol: proto,
         listen: document.getElementById('ie-listen').value,
         port: parseInt(document.getElementById('ie-port').value, 10) || 0,
         cipher: document.getElementById('ie-cipher').value,
         username: (document.getElementById('ie-user').value || '').trim(),
         sni: (document.getElementById('ie-sni').value || '').trim(),
         short_id: (document.getElementById('ie-sid').value || '').trim(),
-        flow: document.getElementById('ie-proto').value === 'vless-reality' ? 'xtls-rprx-vision' : '',
+        flow: (proto === 'vless-reality' && !muxEnabled) ? 'xtls-rprx-vision' : '',
         ws_path: (document.getElementById('ie-wspath').value || '').trim() || '/ws',
         tls: document.getElementById('ie-wstls').checked,
         secret: (document.getElementById('ie-secret').value || '').trim(),
+        mux_enabled: muxEnabled,
+        brutal_enabled: brutalEnabled,
+        brutal_up_mbps: brutalEnabled ? (parseInt(document.getElementById('ie-brutal-up').value, 10) || 100) : 0,
+        brutal_down_mbps: brutalEnabled ? (parseInt(document.getElementById('ie-brutal-down').value, 10) || 100) : 0,
         enabled: document.getElementById('ie-en').checked
       };
       if (payload.port < 1 || payload.port > 65535) { toast('请输入有效端口 (1-65535)', true); return; }
