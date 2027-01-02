@@ -45,7 +45,7 @@ jobs:
           # install.sh carries hardcoded copies of the same pins; refuse drift.
           for kv in "MOSDNS_VERSION=$MOSDNS_VERSION" "MIHOMO_VERSION=$MIHOMO_VERSION" "SINGBOX_VERSION=$SINGBOX_VERSION" \
                     "$MOSDNS_AMD64_SHA256" "$MOSDNS_ARM64_SHA256" "$MIHOMO_AMD64_SHA256" "$MIHOMO_ARM64_SHA256" \
-                    "$SINGBOX_AMD64_SHA256" "$SINGBOX_ARM64_SHA256" "$GEOIP_SHA256"; do
+                    "$SINGBOX_AMD64_SHA256" "$SINGBOX_ARM64_SHA256" "$GEOIP_SHA256" "$GEOSITE_SHA256"; do
             grep -qF "$kv" install.sh || { echo "install.sh pin drift: $kv" >&2; exit 1; }
           done
           mkdir -p "cores/linux-${ARCH}" /tmp/dl
@@ -68,6 +68,7 @@ jobs:
           cp "/tmp/dl/${SB_NAME}/sing-box" "cores/linux-${ARCH}/sing-box"
           chmod +x "cores/linux-${ARCH}/"*
           fetch "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb" rules/geoip.metadb "$GEOIP_SHA256"
+          fetch "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat" rules/geosite.dat "$GEOSITE_SHA256"
 
       - name: Build & Package offline tarball
         env:
@@ -130,6 +131,9 @@ jobs:
             install -m 0755 "${TOP}/bin/mam-panel" "dist/mam-panel-linux-${arch}"
             for core in mosdns mihomo sing-box; do
               install -m 0755 "${TOP}/bin/${core}" "cores/linux-${arch}/${core}"
+            done
+            for rf in geoip.metadb geosite.dat; do
+              [ -f "${TOP}/rules/${rf}" ] && cp -f "${TOP}/rules/${rf}" "rules/${rf}"
             done
             docker buildx build --platform "linux/${arch}" --build-arg "TARGETARCH=${arch}" \
               --file docker/Dockerfile --tag "mam-gateway:${VERSION}-${arch}" \

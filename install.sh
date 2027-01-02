@@ -146,8 +146,8 @@ GEOIP_SHA256=2eb256a50ab3b696bd4d7ebb8f3b5be3a5f7926de0d2db4687f5230a92366eb6
 GEOSITE_SHA256=7089e70d6c21999e7b307a088e2a53c44bdffedda82f2fd6b82c8746246c40ff
 # Anti-downgrade floor: a replayed old signed tarball below this is refused
 # unless MAM_ALLOW_DOWNGRADE=1 is set explicitly.
-INSTALL_SH_VERSION="v1.9.5"
-MAM_VERSION_FLOOR="v1.9.5"
+INSTALL_SH_VERSION="v1.9.6"
+MAM_VERSION_FLOOR="v1.9.6"
 
 ver_lt() { # ver_lt A B -> true if A < B (vX.Y.Z)
   local a="${1#v}" b="${2#v}" i x y
@@ -1330,7 +1330,8 @@ if [[ "$INIT_SYSTEM" == "systemd" || "$INIT_SYSTEM" == "procd" ]]; then
   if [[ "$INIT_SYSTEM" == "systemd" ]]; then
     systemctl restart mosdns.service || true
   else
-    /etc/init.d/mosdns restart || true
+    /etc/init.d/mosdns stop >/dev/null 2>&1 || true
+    /etc/init.d/mosdns start || true
   fi
   verify_mosdns_or_rollback
   if [[ "$INIT_SYSTEM" == "systemd" ]]; then
@@ -1338,9 +1339,10 @@ if [[ "$INIT_SYSTEM" == "systemd" || "$INIT_SYSTEM" == "procd" ]]; then
     systemctl restart mam-ecmp.service
     systemctl restart mam-panel.service
   else
-    "/etc/init.d/${ACTIVE_PROXY}" restart
-    /etc/init.d/mam-ecmp restart
-    /etc/init.d/mam-panel restart
+    for svc in "$ACTIVE_PROXY" mam-ecmp mam-panel; do
+      "/etc/init.d/${svc}" stop >/dev/null 2>&1 || true
+      "/etc/init.d/${svc}" start
+    done
   fi
   sleep 2
   BOOT_TOKEN=""

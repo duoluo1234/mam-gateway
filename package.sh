@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
 ARCH="${ARCH:-amd64}"
-VER="${VER:-v1.9.5}"
+VER="${VER:-v1.9.6}"
 OUT_DIR="$ROOT/dist"
 PKG_NAME="mam-gateway-${VER}-linux-${ARCH}"
 STAGE="$OUT_DIR/${PKG_NAME}"
@@ -587,7 +587,8 @@ elif [[ "$INIT_SYSTEM" == "procd" ]]; then
       echo "    dnsmasq 已迁至 :5353（DHCP 保留），:53 交 MosDNS"
     fi
   fi
-  /etc/init.d/mosdns restart || true
+  /etc/init.d/mosdns stop >/dev/null 2>&1 || true
+  /etc/init.d/mosdns start || true
   if [[ "$DNSMASQ_CHANGED" == "1" ]]; then
     ok=0
     for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -604,9 +605,10 @@ elif [[ "$INIT_SYSTEM" == "procd" ]]; then
     echo "    ✅ MosDNS 已接管 :53"
   fi
   /etc/init.d/sing-box stop >/dev/null 2>&1 || true
-  /etc/init.d/mihomo restart
-  /etc/init.d/mam-ecmp restart
-  /etc/init.d/mam-panel restart
+  for svc in mihomo mam-ecmp mam-panel; do
+    "/etc/init.d/${svc}" stop >/dev/null 2>&1 || true
+    "/etc/init.d/${svc}" start
+  done
 else
   echo "    未检测到 systemd/procd，自动安装轻量 systemctl/journalctl 兼容层 (无自启，仅当前会话守护)..."
   cp -f "$DIR/docker/systemctl" /usr/local/bin/systemctl && chmod 0755 /usr/local/bin/systemctl
@@ -618,7 +620,7 @@ else
   systemctl restart mam-panel.service
 fi
 
-LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || ip -4 route get 223.5.5.5 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || true)"
 echo "=============================================================="
 echo "  m@m Gateway 安装完成！"
 echo "  控制台地址: http://${LAN_IP:-127.0.0.1}:${MAM_PORT}/"
