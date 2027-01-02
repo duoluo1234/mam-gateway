@@ -414,22 +414,22 @@ platform_label() {
 }
 
 backup_openwrt_preinstall() {
-  # 仅在 OpenWrt 首次安装前备份原始网络配置（dhcp/firewall/network/resolv.conf），
-  # 已有基线时不覆盖，保证卸载时能精准还原且不冲掉用户后续改的 Wi-Fi/系统密码。
+  # 仅在 OpenWrt 首次安装前全量备份 /etc/config 与 /etc/resolv.conf，
+  # 已有基线时不覆盖，保证卸载或安装失败时能完整还原。
   [[ -f /etc/openwrt_release ]] || return 0
   if [[ -f "$OPENWRT_PREINSTALL_BACKUP" ]]; then
     echo "   ℹ️ 已存在安装前 OpenWrt 配置备份: ${OPENWRT_PREINSTALL_BACKUP}（保留原始基线不覆盖）"
     return 0
   fi
   local targets=()
-  for f in etc/config/dhcp etc/config/firewall etc/config/network etc/resolv.conf; do
+  for f in etc/config etc/resolv.conf; do
     [[ -e "/$f" ]] && targets+=("$f")
   done
   if [[ ${#targets[@]} -gt 0 ]]; then
     if tar -czf "${OPENWRT_PREINSTALL_BACKUP}.tmp" -C / "${targets[@]}" 2>/dev/null; then
       chmod 0600 "${OPENWRT_PREINSTALL_BACKUP}.tmp"
       mv -f "${OPENWRT_PREINSTALL_BACKUP}.tmp" "$OPENWRT_PREINSTALL_BACKUP"
-      echo "   ✅ 已备份安装前 OpenWrt 配置 -> ${OPENWRT_PREINSTALL_BACKUP}（卸载时自动还原）"
+      echo "   ✅ 已全量备份安装前 OpenWrt 配置 (/etc/config) -> ${OPENWRT_PREINSTALL_BACKUP}（卸载或失败时自动还原）"
     else
       rm -f "${OPENWRT_PREINSTALL_BACKUP}.tmp"
     fi
@@ -442,8 +442,9 @@ restore_openwrt_preinstall() {
     if tar -xzf "$OPENWRT_PREINSTALL_BACKUP" -C / 2>/dev/null; then
       /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
       /etc/init.d/firewall reload >/dev/null 2>&1 || true
-      echo "   ✅ 已从 ${OPENWRT_PREINSTALL_BACKUP} 还原安装前 OpenWrt 配置（dnsmasq / firewall / network）"
-      [[ "$PURGE" -eq 1 ]] && rm -f "$OPENWRT_PREINSTALL_BACKUP"
+      /etc/init.d/uhttpd reload >/dev/null 2>&1 || true
+      echo "   ✅ 已从 ${OPENWRT_PREINSTALL_BACKUP} 还原安装前 OpenWrt 全量配置（/etc/config）"
+      [[ "${PURGE:-0}" -eq 1 ]] && rm -f "$OPENWRT_PREINSTALL_BACKUP"
       return 0
     fi
   fi
@@ -547,14 +548,26 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
   exit 0
 fi
 
-# OpenWrt 安装前自动快照原始配置（dhcp/firewall/network/resolv.conf）
+# OpenWrt 安装前自动全量快照原始配置（/etc/config + /etc/resolv.conf）
 backup_openwrt_preinstall
+INSTALL_SUCCEEDED=0
 
 ARCH="$(detect_arch)"
 PLATFORM="$(detect_platform)"
 PLAT_LABEL="$(platform_label "$PLATFORM")"
 TMP_DIR="$(mktemp -d /tmp/mam-install.XXXXXX)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+on_install_exit() {
+  local rc=$?
+  rm -rf "$TMP_DIR"
+  if [[ "$rc" -ne 0 && "${INSTALL_SUCCEEDED:-0}" -ne 1 && -f /etc/openwrt_release ]]; then
+    echo "⚠️ 安装异常中断（exit=${rc}），正在自动还原 OpenWrt 安装前配置..." >&2
+    for _svc in mam-panel mihomo sing-box mosdns mam-ecmp; do
+      [[ -x "/etc/init.d/${_svc}" ]] && "/etc/init.d/${_svc}" stop >/dev/null 2>&1 || true
+    done
+    restore_openwrt_preinstall
+  fi
+}
+trap on_install_exit EXIT
 
 echo "=============================================================="
 echo "  m@m Gateway 一键在线安装 / 无损升级"
@@ -1380,3 +1393,4 @@ else
   echo "     curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sudo bash -s -- --docker"
   echo "=============================================================="
 fi
+INSTALL_SUCCEEDED=1

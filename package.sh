@@ -95,12 +95,6 @@ port_in_use() {
   hex="$(printf '%04X' "$1")"
   grep -qiE "^[ ]*[0-9]+:[ ]+[0-9A-F]+:${hex}[ ]+" /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 2>/dev/null
 }
-if [[ -z "$MAM_PORT_EXPLICIT" ]] && port_in_use 80; then
-  for cand in 8080 8081 8082 8083 8084 8085 8086 8087 8088 8089 18080; do
-    if ! port_in_use "$cand"; then MAM_PORT="$cand"; break; fi
-  done
-  echo "-> :80 已被占用（OpenWrt LuCI？），面板自动让至 :${MAM_PORT}"
-fi
 INIT_SYSTEM="none"
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   INIT_SYSTEM="systemd"
@@ -125,14 +119,14 @@ backup_openwrt_preinstall() {
     return 0
   fi
   local targets=()
-  for f in etc/config/dhcp etc/config/firewall etc/config/network etc/resolv.conf; do
+  for f in etc/config etc/resolv.conf; do
     [[ -e "/$f" ]] && targets+=("$f")
   done
   if [[ ${#targets[@]} -gt 0 ]]; then
     if tar -czf "${OPENWRT_PREINSTALL_BACKUP}.tmp" -C / "${targets[@]}" 2>/dev/null; then
       chmod 0600 "${OPENWRT_PREINSTALL_BACKUP}.tmp"
       mv -f "${OPENWRT_PREINSTALL_BACKUP}.tmp" "$OPENWRT_PREINSTALL_BACKUP"
-      echo "   ✅ 已备份安装前 OpenWrt 配置 -> ${OPENWRT_PREINSTALL_BACKUP}（卸载时自动还原）"
+      echo "   ✅ 已全量备份安装前 OpenWrt 配置 (/etc/config) -> ${OPENWRT_PREINSTALL_BACKUP}（卸载或失败时自动还原）"
     else
       rm -f "${OPENWRT_PREINSTALL_BACKUP}.tmp"
     fi
@@ -145,8 +139,9 @@ restore_openwrt_preinstall() {
     if tar -xzf "$OPENWRT_PREINSTALL_BACKUP" -C / 2>/dev/null; then
       /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
       /etc/init.d/firewall reload >/dev/null 2>&1 || true
-      echo "   ✅ 已从 ${OPENWRT_PREINSTALL_BACKUP} 还原安装前 OpenWrt 配置（dnsmasq / firewall / network）"
-      [[ "$PURGE" -eq 1 ]] && rm -f "$OPENWRT_PREINSTALL_BACKUP"
+      /etc/init.d/uhttpd reload >/dev/null 2>&1 || true
+      echo "   ✅ 已从 ${OPENWRT_PREINSTALL_BACKUP} 还原安装前 OpenWrt 全量配置（/etc/config）"
+      [[ "${PURGE:-0}" -eq 1 ]] && rm -f "$OPENWRT_PREINSTALL_BACKUP"
       return 0
     fi
   fi
@@ -236,7 +231,26 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
   exit 0
 fi
 
+if [[ -z "$MAM_PORT_EXPLICIT" ]] && port_in_use 80; then
+  for cand in 8080 8081 8082 8083 8084 8085 8086 8087 8088 8089 18080; do
+    if ! port_in_use "$cand"; then MAM_PORT="$cand"; break; fi
+  done
+  echo "-> :80 已被占用（OpenWrt LuCI？），面板自动让至 :${MAM_PORT}"
+fi
+
 backup_openwrt_preinstall
+INSTALL_SUCCEEDED=0
+on_install_exit() {
+  local rc=$?
+  if [[ "$rc" -ne 0 && "${INSTALL_SUCCEEDED:-0}" -ne 1 && -f /etc/openwrt_release ]]; then
+    echo "⚠️ 安装异常中断（exit=${rc}），正在自动还原 OpenWrt 安装前配置..." >&2
+    for _svc in mam-panel mihomo sing-box mosdns mam-ecmp; do
+      [[ -x "/etc/init.d/${_svc}" ]] && "/etc/init.d/${_svc}" stop >/dev/null 2>&1 || true
+    done
+    restore_openwrt_preinstall
+  fi
+}
+trap on_install_exit EXIT
 
 echo "=============================================================="
 echo "  m@m Gateway 全平台离线一体化安装 / 无损升级脚本"
@@ -628,6 +642,7 @@ echo "  m@m Gateway 安装完成！"
 echo "  控制台地址: http://${LAN_IP:-127.0.0.1}:${MAM_PORT}/"
 echo "  DNS 入口  : ${LAN_IP:-127.0.0.1}:53 (MosDNS v5)"
 echo "=============================================================="
+INSTALL_SUCCEEDED=1
 EOF
 chmod +x "$STAGE/install.sh"
 

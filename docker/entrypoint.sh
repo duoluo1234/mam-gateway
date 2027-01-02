@@ -67,7 +67,7 @@ ensure_internal_ports
 
 mkdir -p /run/mam /var/log/mam /var/lib/mam /etc/mam /etc/mam/bin /etc/mosdns/rules /etc/mihomo/rules /etc/sing-box /etc/wireguard
 
-for f in direct_domains.txt proxy_domains.txt realip_domains.txt block_domains.txt pcdn_domains.txt hosts.txt; do
+for f in direct_domains.txt proxy_domains.txt realip_domains.txt block_domains.txt pcdn_domains.txt direct_clients.txt proxy_whitelist.txt hosts.txt; do
   [[ -f "/etc/mosdns/rules/$f" ]] || touch "/etc/mosdns/rules/$f"
 done
 for f in custom-direct.yaml custom-proxy.yaml cf-auto-direct.yaml; do
