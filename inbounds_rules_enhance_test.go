@@ -8,10 +8,7 @@ import (
 	"testing"
 )
 
-func TestAnyTLSAndMuxBrutalRendering(t *testing.T) {
-	origDetect := detectKernelTCPBrutal
-	defer func() { detectKernelTCPBrutal = origDetect }()
-
+func TestAnyTLSAndMuxRendering(t *testing.T) {
 	tmp := t.TempDir()
 	origInbPath := *inboundsStatePath
 	*inboundsStatePath = filepath.Join(tmp, "inbounds-state.json")
@@ -32,18 +29,15 @@ func TestAnyTLSAndMuxBrutalRendering(t *testing.T) {
 				Enabled:  true,
 			},
 			{
-				ID:             "inb-ss1",
-				Name:           "回家-SS-Brutal",
-				Protocol:       "shadowsocks",
-				Listen:         "0.0.0.0",
-				Port:           10443,
-				Cipher:         "aes-256-gcm",
-				Secret:         "ss-pass-123",
-				MuxEnabled:     true,
-				BrutalEnabled:  true,
-				BrutalUpMbps:   150,
-				BrutalDownMbps: 300,
-				Enabled:        true,
+				ID:         "inb-ss1",
+				Name:       "回家-SS-Mux",
+				Protocol:   "shadowsocks",
+				Listen:     "0.0.0.0",
+				Port:       10443,
+				Cipher:     "aes-256-gcm",
+				Secret:     "ss-pass-123",
+				MuxEnabled: true,
+				Enabled:    true,
 			},
 			{
 				ID:         "inb-real1",
@@ -67,23 +61,17 @@ func TestAnyTLSAndMuxBrutalRendering(t *testing.T) {
 		t.Fatalf("saveInboundsStateFile: %v", err)
 	}
 
-	// Case 1: kernel supports tcp-brutal
-	detectKernelTCPBrutal = func() (bool, string) { return true, "ok" }
 	yamlOut := buildMihomoListenersYAML(st)
 	for _, want := range []string{
 		`type: "anytls"`,
 		`home: "anytls-pass-123"`,
 		`certificate: "/etc/mihomo/certs/inb-any1.crt"`,
 		`smux:`,
-		`brutal-opts:`,
-		`up: 150`,
-		`down: 300`,
 	} {
 		if !strings.Contains(yamlOut, want) {
 			t.Fatalf("Mihomo listeners YAML missing %q:\n%s", want, yamlOut)
 		}
 	}
-	// vless-reality with mux enabled must omit xtls-rprx-vision flow
 	if strings.Contains(yamlOut, `flow: "xtls-rprx-vision"`) {
 		t.Fatalf("vless-reality with mux enabled should omit flow:\n%s", yamlOut)
 	}
@@ -94,24 +82,13 @@ func TestAnyTLSAndMuxBrutalRendering(t *testing.T) {
 	for _, want := range []string{
 		`"type":"anytls"`,
 		`"tag":"home-inb-any1"`,
-		`"multiplex":{"brutal":{"down_mbps":300,"enabled":true,"up_mbps":150},"enabled":true,"padding":true}`,
+		`"multiplex":{"enabled":true,"padding":true}`,
 	} {
 		if !strings.Contains(sbStr, want) {
 			t.Fatalf("sing-box inbounds JSON missing %q:\n%s", want, sbStr)
 		}
 	}
 
-	// Case 2: kernel lacks tcp-brutal -> brutal block omitted safely, mux still rendered
-	detectKernelTCPBrutal = func() (bool, string) { return false, "missing" }
-	yamlNoBrutal := buildMihomoListenersYAML(st)
-	if strings.Contains(yamlNoBrutal, "brutal-opts:") {
-		t.Fatalf("brutal-opts should be omitted when kernel lacks tcp-brutal:\n%s", yamlNoBrutal)
-	}
-	if !strings.Contains(yamlNoBrutal, "smux:") {
-		t.Fatalf("smux should still be emitted when mux_enabled=true")
-	}
-
-	// Case 3: AnyTLS & Mux export configs
 	uri, clash, sing := buildHomeExportConfigs(st.Items[0], "home.example.com", 10448, "192.168.0.0/24", "home_only")
 	if !strings.HasPrefix(uri, "anytls://anytls-pass-123@home.example.com:10448/") || !strings.Contains(uri, "insecure=1") {
 		t.Fatalf("unexpected AnyTLS share URI: %s", uri)
@@ -121,8 +98,8 @@ func TestAnyTLSAndMuxBrutalRendering(t *testing.T) {
 	}
 
 	_, ssClash, ssSing := buildHomeExportConfigs(st.Items[1], "home.example.com", 10443, "192.168.0.0/24", "home_proxy")
-	if !strings.Contains(ssClash, "brutal-opts:") || !strings.Contains(ssSing, `"up_mbps": 150`) {
-		t.Fatalf("expected mux+brutal in SS export:\nclash=%s\nsing=%s", ssClash, ssSing)
+	if !strings.Contains(ssClash, "smux:") || !strings.Contains(ssSing, `"protocol": "h2mux"`) {
+		t.Fatalf("expected mux in SS export:\nclash=%s\nsing=%s", ssClash, ssSing)
 	}
 }
 

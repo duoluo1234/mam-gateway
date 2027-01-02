@@ -43,13 +43,10 @@ type InboundItem struct {
 	PrivateKey     string `json:"private_key,omitempty"` // REALITY X25519 private key (masked in list response)
 	PublicKey      string `json:"public_key,omitempty"`  // REALITY X25519 public key
 	ShortID        string `json:"short_id,omitempty"`    // REALITY short-id (hex)
-	Flow           string `json:"flow,omitempty"`        // e.g. xtls-rprx-vision
-	Dest           string `json:"dest,omitempty"`        // REALITY handshake dest, e.g. www.apple.com:443
-	MuxEnabled     bool   `json:"mux_enabled,omitempty"`
-	BrutalEnabled  bool   `json:"brutal_enabled,omitempty"`
-	BrutalUpMbps   int    `json:"brutal_up_mbps,omitempty"`
-	BrutalDownMbps int    `json:"brutal_down_mbps,omitempty"`
-	Enabled        bool   `json:"enabled"`
+	Flow       string `json:"flow,omitempty"`        // e.g. xtls-rprx-vision
+	Dest       string `json:"dest,omitempty"`        // REALITY handshake dest, e.g. www.apple.com:443
+	MuxEnabled bool   `json:"mux_enabled,omitempty"`
+	Enabled    bool   `json:"enabled"`
 }
 
 type InboundLinkedRule struct {
@@ -67,41 +64,6 @@ func inboundSupportsMux(protocol string) bool {
 		return true
 	}
 	return false
-}
-
-func normalizeBrutalRates(up, down int) (int, int) {
-	if up <= 0 {
-		up = 100
-	}
-	if up > 10000 {
-		up = 10000
-	}
-	if down <= 0 {
-		down = 100
-	}
-	if down > 10000 {
-		down = 10000
-	}
-	return up, down
-}
-
-var detectKernelTCPBrutal = func() (bool, string) {
-	if b, err := os.ReadFile("/proc/sys/net/ipv4/tcp_available_congestion_control"); err == nil {
-		raw := strings.TrimSpace(string(b))
-		for _, f := range strings.Fields(raw) {
-			if f == "brutal" {
-				return true, "内核已加载 tcp-brutal 模块（可用算法：" + raw + "）"
-			}
-		}
-		if _, err := os.Stat("/sys/module/brutal"); err == nil {
-			return true, "内核已加载 brutal 模块"
-		}
-		return false, "当前内核未加载 tcp-brutal（当前可用：" + raw + "）"
-	}
-	if _, err := os.Stat("/sys/module/brutal"); err == nil {
-		return true, "内核已加载 brutal 模块"
-	}
-	return false, "当前系统未检测到 tcp-brutal 内核模块"
 }
 
 func collectInboundLinkedRules(items []InboundItem, rs RulesState) map[string][]InboundLinkedRule {
@@ -404,15 +366,6 @@ func buildMihomoListenersYAML(st InboundsState) string {
 		if it.MuxEnabled && inboundSupportsMux(it.Protocol) {
 			b.WriteString("    smux:\n")
 			b.WriteString("      enabled: true\n")
-			if it.BrutalEnabled {
-				if ok, _ := detectKernelTCPBrutal(); ok {
-					up, down := normalizeBrutalRates(it.BrutalUpMbps, it.BrutalDownMbps)
-					b.WriteString("      brutal-opts:\n")
-					b.WriteString("        enabled: true\n")
-					b.WriteString(fmt.Sprintf("        up: %d\n", up))
-					b.WriteString(fmt.Sprintf("        down: %d\n", down))
-				}
-			}
 		}
 	}
 	return b.String()
@@ -490,21 +443,10 @@ func buildSingBoxCustomInbounds() []map[string]any {
 			if !it.MuxEnabled || !inboundSupportsMux(it.Protocol) {
 				return
 			}
-			mux := map[string]any{
+			inb["multiplex"] = map[string]any{
 				"enabled": true,
 				"padding": true,
 			}
-			if it.BrutalEnabled {
-				if ok, _ := detectKernelTCPBrutal(); ok {
-					up, down := normalizeBrutalRates(it.BrutalUpMbps, it.BrutalDownMbps)
-					mux["brutal"] = map[string]any{
-						"enabled":   true,
-						"up_mbps":   up,
-						"down_mbps": down,
-					}
-				}
-			}
-			inb["multiplex"] = mux
 		}
 		switch it.Protocol {
 		case "shadowsocks":
@@ -766,16 +708,11 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 			cp.PrivateKey = maskSecret(it.PrivateKey)
 			masked = append(masked, cp)
 		}
-		brutalAvail, brutalDetail := detectKernelTCPBrutal()
 		linkedRules := collectInboundLinkedRules(st.Items, loadRulesState())
 		writeJSON(w, 200, map[string]any{
 			"ok":           true,
 			"items":        masked,
 			"linked_rules": linkedRules,
-			"tcp_brutal": map[string]any{
-				"available": brutalAvail,
-				"detail":    brutalDetail,
-			},
 			"native": []map[string]any{
 				{"name": "透明网关 TUN", "protocol": "tun", "listen": "utun", "port": 0, "desc": "接管 198.18.0.0/15 Fake-IP · MTU " + readUtunMTU()},
 				{"name": "MosDNS 服务", "protocol": "dns", "listen": "[::]", "port": 53, "desc": "全屋主 DNS 入口"},
@@ -803,18 +740,6 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 		}
 		if !inboundSupportsMux(body.Protocol) {
 			body.MuxEnabled = false
-			body.BrutalEnabled = false
-		}
-		if body.BrutalEnabled {
-			body.MuxEnabled = true
-			if ok, detail := detectKernelTCPBrutal(); !ok {
-				writeJSON(w, 400, map[string]any{"ok": false, "error": "无法启用 TCP Brutal：" + detail + "。请先在宿主机安装并加载 tcp-brutal 内核模块"})
-				return
-			}
-			body.BrutalUpMbps, body.BrutalDownMbps = normalizeBrutalRates(body.BrutalUpMbps, body.BrutalDownMbps)
-		} else {
-			body.BrutalUpMbps = 0
-			body.BrutalDownMbps = 0
 		}
 		if body.Port < 1 || body.Port > 65535 {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "端口需在 1–65535 之间"})
@@ -1117,28 +1042,11 @@ func handleInbounds(w http.ResponseWriter, r *http.Request) {
 		}
 		if inboundSupportsMux(old.Protocol) {
 			old.MuxEnabled = body.MuxEnabled
-			old.BrutalEnabled = body.BrutalEnabled
-			if old.BrutalEnabled {
-				old.MuxEnabled = true
-				if body.Enabled {
-					if ok, detail := detectKernelTCPBrutal(); !ok {
-						writeJSON(w, 400, map[string]any{"ok": false, "error": "无法启用 TCP Brutal：" + detail + "。请先在宿主机安装并加载 tcp-brutal 内核模块"})
-						return
-					}
-				}
-				old.BrutalUpMbps, old.BrutalDownMbps = normalizeBrutalRates(body.BrutalUpMbps, body.BrutalDownMbps)
-			} else {
-				old.BrutalUpMbps = 0
-				old.BrutalDownMbps = 0
-			}
 			if old.Protocol == "vless-reality" && old.MuxEnabled {
 				old.Flow = ""
 			}
 		} else {
 			old.MuxEnabled = false
-			old.BrutalEnabled = false
-			old.BrutalUpMbps = 0
-			old.BrutalDownMbps = 0
 		}
 		old.Enabled = body.Enabled
 		st.Items[idx] = old
@@ -1333,13 +1241,7 @@ func buildHomeExportConfigs(it InboundItem, host string, port int, homeCIDR, mod
 
 	if it.MuxEnabled && inboundSupportsMux(it.Protocol) {
 		clashProxy += "\n    smux:\n      enabled: true\n      protocol: h2mux\n      padding: true"
-		sbMux := map[string]any{"enabled": true, "protocol": "h2mux", "padding": true}
-		if it.BrutalEnabled {
-			up, down := normalizeBrutalRates(it.BrutalUpMbps, it.BrutalDownMbps)
-			clashProxy += fmt.Sprintf("\n      brutal-opts:\n        enabled: true\n        up: %d\n        down: %d", up, down)
-			sbMux["brutal"] = map[string]any{"enabled": true, "up_mbps": up, "down_mbps": down}
-		}
-		sbOut["multiplex"] = sbMux
+		sbOut["multiplex"] = map[string]any{"enabled": true, "protocol": "h2mux", "padding": true}
 	}
 
 	finalRule := "DIRECT"

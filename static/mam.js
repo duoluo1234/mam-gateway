@@ -6013,7 +6013,6 @@
       var nativeList = d.native || [];
       var items = d.items || [];
       var linkedRulesMap = d.linked_rules || {};
-      var tcpBrutalInfo = d.tcp_brutal || { available: false, detail: '未检测到 tcp-brutal 内核模块' };
       var protoLabel = { 'vless-reality': 'VLESS + REALITY', anytls: 'AnyTLS', shadowsocks: 'Shadowsocks', trojan: 'Trojan TLS', vless: 'VLESS TLS', 'vless-ws': 'VLESS + WS', mixed: 'Mixed 代理' };
 
       root.innerHTML =
@@ -6050,7 +6049,6 @@
             '<button type="button" class="wis-btn sm" data-inb-tpl="vless">VLESS TLS</button>' +
             '<button type="button" class="wis-btn sm" data-inb-tpl="vless-ws">VLESS + WS</button>' +
             '<button type="button" class="wis-btn sm" data-inb-tpl="mixed">Mixed 代理</button>' +
-            '<span class="wis-pill ' + (tcpBrutalInfo.available ? 'ok' : '') + '" style="margin-left:auto;font-size:11px" title="' + esc(tcpBrutalInfo.detail || '') + '">' + (tcpBrutalInfo.available ? '⚡ 内核已支持 tcp-brutal' : 'tcp-brutal 未加载') + '</span>' +
           '</div>' +
           (items.length ? (
             '<div class="wis-tbl-wrap"><table class="wis-tbl"><thead><tr><th>名称</th><th>协议</th><th>监听端口</th><th>凭证 / 证书</th><th>关联规则</th><th>状态</th><th style="text-align:right">操作</th></tr></thead><tbody>' +
@@ -6061,13 +6059,7 @@
                 : (it.protocol === 'vless-ws' ? ('WS ' + (it.ws_path || '/ws') + (it.tls ? ' · TLS' : ' · 明文反代') + ' · ' + (it.secret || '••••'))
                 : (it.protocol === 'mixed' ? ((it.username ? (it.username + ' : ') : '') + (it.secret || '无密码'))
                 : ((it.secret || '••••') + (it.cert_path ? ' · 自签 TLS' : '')))));
-              var muxBadges = '';
-              if (it.mux_enabled) {
-                muxBadges += ' <span class="wis-pill" style="font-size:10px;padding:1px 6px">Mux</span>';
-                if (it.brutal_enabled) {
-                  muxBadges += ' <span class="wis-pill warn" style="font-size:10px;padding:1px 6px" title="TCP Brutal ' + (it.brutal_up_mbps || 100) + '/' + (it.brutal_down_mbps || 100) + ' Mbps">Brutal ' + (it.brutal_up_mbps || 100) + 'M</span>';
-                }
-              }
+              var muxBadges = it.mux_enabled ? ' <span class="wis-pill" style="font-size:10px;padding:1px 6px">Mux</span>' : '';
               var lRules = linkedRulesMap[it.id] || [];
               var linkedHtml = lRules.length
                 ? ('<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center">' + lRules.map(function (lr) {
@@ -6327,11 +6319,11 @@
         }
         refreshInboundActivity();
       }, 5000);
-      document.getElementById('inb-add').onclick = function () { openInboundEditModal(null, buildInboundTemplate, false, tcpBrutalInfo); };
+      document.getElementById('inb-add').onclick = function () { openInboundEditModal(null, buildInboundTemplate, false); };
       root.querySelectorAll('[data-inb-tpl]').forEach(function (b) {
         b.onclick = function () {
           var tpl = buildInboundTemplate(b.dataset.inbTpl);
-          openInboundEditModal(tpl, buildInboundTemplate, true, tcpBrutalInfo);
+          openInboundEditModal(tpl, buildInboundTemplate, true);
         };
       });
       root.querySelectorAll('[data-inb-exp]').forEach(function (b) {
@@ -6368,7 +6360,7 @@
         };
       });
       root.querySelectorAll('[data-inb-edit]').forEach(function (b) {
-        b.onclick = function () { openInboundEditModal(items[Number(b.dataset.inbEdit)], null, false, tcpBrutalInfo); };
+        b.onclick = function () { openInboundEditModal(items[Number(b.dataset.inbEdit)], null, false); };
       });
       root.querySelectorAll('[data-inb-tog]').forEach(function (b) {
         b.onclick = async function () {
@@ -6403,10 +6395,9 @@
     }
   }
 
-  function openInboundEditModal(item, tplBuilder, isTemplate, tcpBrutalInfo) {
+  function openInboundEditModal(item, tplBuilder, isTemplate) {
     var isEdit = !!item && !isTemplate;
-    var brutalMeta = tcpBrutalInfo || { available: false, detail: '当前系统未检测到 tcp-brutal 内核模块' };
-    var cur = item || { name: '回家通道', protocol: 'shadowsocks', listen: '0.0.0.0', port: 10443, cipher: 'aes-256-gcm', username: '', secret: '', sni: '', ws_path: '/ws', tls: false, mux_enabled: false, brutal_enabled: false, brutal_up_mbps: 100, brutal_down_mbps: 100, enabled: true };
+    var cur = item || { name: '回家通道', protocol: 'shadowsocks', listen: '0.0.0.0', port: 10443, cipher: 'aes-256-gcm', username: '', secret: '', sni: '', ws_path: '/ws', tls: false, mux_enabled: false, enabled: true };
     var body =
       '<div style="display:flex;flex-direction:column;gap:12px">' +
         '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
@@ -6459,22 +6450,9 @@
             '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700">REALITY PublicKey（服务端自动生成）</div><input class="wis-inp wis-mono" id="ie-pbk" readonly style="width:100%;box-sizing:border-box;opacity:.85" value="' + esc(cur.public_key || '') + '" placeholder="创建后自动生成标准 X25519 公私钥对" /></div>' +
           '</div>' +
         '</div>' +
-        '<div id="ie-mux-box" class="wis-tile" style="display:flex;flex-direction:column;gap:8px;margin:0">' +
-          '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:6px">' +
-            '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px"><input type="checkbox" id="ie-mux" ' + (cur.mux_enabled ? 'checked' : '') + ' /><b>启用多路复用 (Mux / smux)</b></label>' +
-            '<span class="wis-pill ' + (brutalMeta.available ? 'ok' : '') + '" style="font-size:10.5px" title="' + esc(brutalMeta.detail || '') + '">' + (brutalMeta.available ? '✓ 内核支持 tcp-brutal' : '内核未加载 tcp-brutal') + '</span>' +
-          '</div>' +
+        '<div id="ie-mux-box" class="wis-tile" style="display:flex;flex-direction:column;gap:6px;margin:0">' +
+          '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px"><input type="checkbox" id="ie-mux" ' + (cur.mux_enabled ? 'checked' : '') + ' /><b>启用多路复用 (Mux / smux)</b></label>' +
           '<div id="ie-mux-hint" class="wis-muted" style="font-size:11px">多条连接复用单一 TCP 隧道，降低移动端回连握手延迟（导出配置自动附带客户端 Mux 参数）</div>' +
-          '<div id="ie-brutal-wrap" style="display:none;flex-direction:column;gap:8px;padding-top:6px;border-top:1px solid var(--w-line)">' +
-            '<label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:' + (brutalMeta.available ? 'pointer' : 'not-allowed') + ';font-size:12.5px">' +
-              '<span><b>启用 TCP Brutal 拥塞控制</b><div class="wis-muted" style="font-size:11px">' + (brutalMeta.available ? '高丢包弱网回连加速（按设定带宽恒定发包）' : esc(brutalMeta.detail || '请先在宿主机安装 tcp-brutal 内核模块')) + '</div></span>' +
-              '<input type="checkbox" id="ie-brutal" ' + (cur.brutal_enabled && brutalMeta.available ? 'checked' : '') + ' ' + (brutalMeta.available ? '' : 'disabled') + ' />' +
-            '</label>' +
-            '<div id="ie-brutal-rates" style="display:none;grid-template-columns:1fr 1fr;gap:10px">' +
-              '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700;font-size:11.5px">上行带宽 (Mbps)</div><input class="wis-inp" id="ie-brutal-up" type="number" min="1" max="10000" style="width:100%;box-sizing:border-box" value="' + esc(cur.brutal_up_mbps || 100) + '" /></div>' +
-              '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700;font-size:11.5px">下行带宽 (Mbps)</div><input class="wis-inp" id="ie-brutal-down" type="number" min="1" max="10000" style="width:100%;box-sizing:border-box" value="' + esc(cur.brutal_down_mbps || 100) + '" /></div>' +
-            '</div>' +
-          '</div>' +
         '</div>' +
         '<div><div class="wis-muted" style="margin-bottom:4px;font-weight:700" id="ie-sec-lbl">密码 / UUID</div><input class="wis-inp wis-mono" id="ie-secret" style="width:100%;box-sizing:border-box" value="' + esc(isTemplate ? (cur.secret || '') : '') + '" placeholder="' + (isEdit ? '留空表示保持原密钥不变' : '留空将自动生成高强度随机密码 / UUID') + '" /></div>' +
         '<label class="wis-tile" style="display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;margin:0"><span style="font-size:13px;font-weight:600">保存后立即启用并热重载当前代理内核</span><input type="checkbox" id="ie-en" ' + (cur.enabled ? 'checked' : '') + ' /></label>' +
@@ -6496,8 +6474,6 @@
       document.getElementById('ie-sni-lbl').textContent = p === 'vless-reality' ? 'REALITY 伪装目标域名 (SNI，免证书借用真实站点)' : 'TLS / WS 伪装域名 (Host / SNI，可选)';
       document.getElementById('ie-sec-lbl').textContent = (p === 'vless' || p === 'vless-ws' || p === 'vless-reality') ? 'UUID（留空自动生成标准 v4 UUID）' : '连接密码（留空自动生成高强度随机密钥）';
       var muxOn = supportsMux && document.getElementById('ie-mux').checked;
-      document.getElementById('ie-brutal-wrap').style.display = muxOn ? 'flex' : 'none';
-      document.getElementById('ie-brutal-rates').style.display = (muxOn && document.getElementById('ie-brutal').checked) ? 'grid' : 'none';
       var muxHint = document.getElementById('ie-mux-hint');
       if (muxHint) {
         muxHint.textContent = (p === 'vless-reality' && muxOn)
@@ -6508,7 +6484,6 @@
     syncFields();
     document.getElementById('ie-proto').onchange = syncFields;
     document.getElementById('ie-mux').onchange = syncFields;
-    document.getElementById('ie-brutal').onchange = syncFields;
     document.querySelectorAll('[data-rsni]').forEach(function (b) {
       b.onclick = function () { document.getElementById('ie-sni').value = b.dataset.rsni; };
     });
@@ -6527,7 +6502,6 @@
         document.getElementById('ie-sid').value = t.short_id || '';
         document.getElementById('ie-secret').value = t.secret || '';
         document.getElementById('ie-mux').checked = false;
-        document.getElementById('ie-brutal').checked = false;
         document.getElementById('ie-en').checked = true;
         syncFields();
         toast('已按当前协议自动生成模板（端口 :' + t.port + '）');
@@ -6539,7 +6513,6 @@
       var proto = document.getElementById('ie-proto').value;
       var supportsMux = (proto === 'shadowsocks' || proto === 'trojan' || proto === 'vless' || proto === 'vless-ws' || proto === 'vless-reality');
       var muxEnabled = supportsMux && document.getElementById('ie-mux').checked;
-      var brutalEnabled = muxEnabled && !document.getElementById('ie-brutal').disabled && document.getElementById('ie-brutal').checked;
       var payload = {
         name: (document.getElementById('ie-name').value || '').trim() || '回家通道',
         protocol: proto,
@@ -6554,9 +6527,6 @@
         tls: document.getElementById('ie-wstls').checked,
         secret: (document.getElementById('ie-secret').value || '').trim(),
         mux_enabled: muxEnabled,
-        brutal_enabled: brutalEnabled,
-        brutal_up_mbps: brutalEnabled ? (parseInt(document.getElementById('ie-brutal-up').value, 10) || 100) : 0,
-        brutal_down_mbps: brutalEnabled ? (parseInt(document.getElementById('ie-brutal-down').value, 10) || 100) : 0,
         enabled: document.getElementById('ie-en').checked
       };
       if (payload.port < 1 || payload.port > 65535) { toast('请输入有效端口 (1-65535)', true); return; }
