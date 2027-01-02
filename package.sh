@@ -260,9 +260,16 @@ elif command -v opkg >/dev/null 2>&1; then
     opkg install "$pkg" >/dev/null 2>&1 || echo "   ⚠️ 依赖 ${pkg} 安装失败（源无此包？），相关功能可能不可用，方向：opkg update 后手动 opkg install ${pkg}"
   done
 elif command -v apk >/dev/null 2>&1; then
-  for pkg in bash curl ca-certificates openssl coreutils iproute2 iptables nftables util-linux ethtool wireguard-tools qrencode kmod-tun kmod-nft-tproxy kmod-nft-socket kmod-ipt-tproxy iptables-mod-tproxy; do
-    apk add --no-cache "$pkg" >/dev/null 2>&1 || echo "   ⚠️ 依赖 ${pkg} 安装失败（源无此包？），相关功能可能不可用，方向：手动 apk add ${pkg}"
-  done
+  if [[ -f /etc/openwrt_release ]]; then
+    apk update >/dev/null 2>&1 || true
+    for pkg in bash curl ca-bundle openssl-util coreutils-sha256sum ip-full ethtool wireguard-tools qrencode kmod-tun kmod-nft-tproxy kmod-nft-socket; do
+      apk add --no-cache "$pkg" >/dev/null 2>&1 || echo "   ⚠️ 依赖 ${pkg} 安装失败（源无此包？），相关功能可能不可用，方向：手动 apk add ${pkg}"
+    done
+  else
+    for pkg in bash curl ca-certificates openssl coreutils iproute2 iptables nftables util-linux ethtool wireguard-tools qrencode; do
+      apk add --no-cache "$pkg" >/dev/null 2>&1 || echo "   ⚠️ 依赖 ${pkg} 安装失败（源无此包？），相关功能可能不可用，方向：手动 apk add ${pkg}"
+    done
+  fi
 fi
 
 echo "[2/7] 释放 :53 端口（如存在 systemd-resolved 冲突）..."
@@ -275,6 +282,7 @@ if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
 fi
 
 echo "[3/7] 安装核心二进制到 /usr/local/bin/..."
+mkdir -p /usr/local/bin
 cp -f "$DIR/bin/mosdns" /usr/local/bin/mosdns && chmod 0755 /usr/local/bin/mosdns
 cp -f "$DIR/bin/mihomo" /usr/local/bin/mihomo && chmod 0755 /usr/local/bin/mihomo
 cp -f "$DIR/bin/sing-box" /usr/local/bin/sing-box && chmod 0755 /usr/local/bin/sing-box
