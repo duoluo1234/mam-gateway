@@ -1560,6 +1560,7 @@ func main() {
 	mux.HandleFunc("/api/mam/dns/cache/flush", handleMosDNSCacheFlush)
 	mux.HandleFunc("/api/mam/dns/yaml", handleMosDNSYAML)
 	mux.HandleFunc("/api/mam/dns/test", handleMosDNSTest)
+	mux.HandleFunc("/api/mam/dns/leak-test", handleDNSLeakTest)
 	mux.HandleFunc("/api/mam/dns/upstreams-health", handleDNSUpstreamsHealth)
 	mux.HandleFunc("/api/mam/dns/debug-capture", handleMosDNSDebugCapture)
 	mux.HandleFunc("/api/mam/dns/learn/sync", handleMosDNSLearnSync)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -85,5 +86,24 @@ func TestHandleNetworkDoctorTraceValidation(t *testing.T) {
 	handleNetworkDoctorTrace(rec2, req2)
 	if rec2.Code != 400 {
 		t.Fatalf("expected 400 for invalid client_ip, got %d", rec2.Code)
+	}
+}
+
+func TestParseDNSLeakTXTAndCNCheck(t *testing.T) {
+	gIP, gECS := parseDNSLeakTXT("Google", []string{"172.64.212.11"})
+	if gIP != "172.64.212.11" || gECS != "" {
+		t.Fatalf("unexpected Google TXT parse: ip=%q ecs=%q", gIP, gECS)
+	}
+	aIP, aECS := parseDNSLeakTXT("Akamai", []string{`"ns" "172.64.212.61"`, `"ecs" "45.129.8.0/24/24"`, `"ip" "45.129.8.163"`})
+	if aIP != "172.64.212.61" || aECS != "45.129.8.0/24" {
+		t.Fatalf("unexpected Akamai TXT parse: ip=%q ecs=%q", aIP, aECS)
+	}
+	_, cnNet, _ := net.ParseCIDR("122.192.0.0/16")
+	nets := []*net.IPNet{cnNet}
+	if !isCNIPInNets("122.192.18.214", nets) {
+		t.Fatal("expected 122.192.18.214 to match CN net")
+	}
+	if isCNIPInNets("172.64.212.11", nets) {
+		t.Fatal("expected 172.64.212.11 not to match CN net")
 	}
 }

@@ -8883,6 +8883,7 @@
             '<input id="mos-log-dom" class="wis-inp" style="flex:1;min-width:180px;box-sizing:border-box" value="www.google.com" placeholder="输入域名，例如 www.google.com 或 cn.bing.com">' +
             '<select id="mos-log-qt" class="wis-inp" style="width:120px;flex:0 0 120px"><option value="A">A (IPv4)</option><option value="AAAA">AAAA (IPv6)</option></select>' +
             '<button class="wis-btn sm pri" id="mos-log-run">拨测</button>' +
+            '<button class="wis-btn sm" id="mos-leak-run" title="通过 Google / Akamai 权威 DNS 实测海外递归出口 IP 是否落入国内（零外部 API 依赖）">🛡️ DNS 泄漏检测</button>' +
           '</div>' +
           '<div id="mos-log-res" style="padding:10px 14px;border-radius:10px;background:var(--w-fill);font-size:13px;color:var(--w-muted)">点击「拨测」查看实时解析延迟与返回 IP</div>' +
         '</div>' +
@@ -8969,6 +8970,41 @@
         };
       }
 
+      var leakBtn = document.getElementById('mos-leak-run');
+      if (leakBtn) {
+        leakBtn.onclick = async function () {
+          var out = document.getElementById('mos-log-res');
+          leakBtn.disabled = true;
+          out.innerHTML = '正在通过 Google / Akamai 权威 DNS 实测海外递归出口与 ECS…';
+          try {
+            var r = await api('/dns/leak-test');
+            var stCls = r.status === 'clean' ? 'ok' : (r.status === 'leak' ? 'bad' : 'warn');
+            var stIcon = r.status === 'clean' ? '✅ ' : (r.status === 'leak' ? '❌ ' : '⚠️ ');
+            var resChips = (r.resolvers || []).map(function (it) {
+              if (it.error) return '<span class="wis-pill warn" style="font-size:11px">' + esc(it.source) + ': 超时</span>';
+              var cCls = it.is_cn ? 'bad' : 'ok';
+              var txt = it.source + ' ' + (it.ip || '-') + (it.ecs ? (' · ECS ' + it.ecs) : '') + (it.isp ? (' · ' + it.isp) : '') + (it.is_cn ? ' (国内泄漏)' : ' (海外)');
+              return '<span class="wis-pill ' + cCls + ' wis-mono" style="font-size:11px">' + esc(txt) + '</span>';
+            }).join(' ');
+            var pr = r.protection || {};
+            var protHtml =
+              '<span class="wis-pill ' + (pr.encrypted_foreign ? 'ok' : 'warn') + '" style="font-size:10.5px">' + (pr.encrypted_foreign ? '海外加密上游' : '明文上游') + '</span> ' +
+              '<span class="wis-pill ' + (pr.block_svcb ? 'ok' : '') + '" style="font-size:10.5px">' + (pr.block_svcb ? '已屏蔽 HTTPS/SVCB' : '未屏蔽 SVCB') + '</span>';
+            out.innerHTML =
+              '<div style="display:flex;flex-direction:column;gap:8px">' +
+                '<div class="wis-row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">' +
+                  '<div class="wis-row" style="gap:8px"><span class="wis-pill ' + stCls + '" style="font-weight:700">' + stIcon + esc(r.verdict || '') + '</span><span style="color:var(--w-fg)">' + esc(r.summary || '') + '</span></div>' +
+                  '<div class="wis-row" style="gap:6px">' + protHtml + '</div>' +
+                '</div>' +
+                '<div class="wis-row" style="flex-wrap:wrap;gap:6px">' + resChips + '</div>' +
+              '</div>';
+          } catch (e) {
+            out.innerHTML = '<span class="wis-pill bad">检测失败：' + esc(e.message) + '</span>';
+          } finally {
+            leakBtn.disabled = false;
+          }
+        };
+      }
       document.getElementById('mos-log-run').onclick = async function () {
         var dom = (document.getElementById('mos-log-dom').value || '').trim();
         var qt = document.getElementById('mos-log-qt').value;

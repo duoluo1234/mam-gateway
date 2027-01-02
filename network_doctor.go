@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -263,6 +264,280 @@ func doctorCheckDNSSplit() DoctorCheckItem {
 		Detail:    fmt.Sprintf("国内 %s · 海外 %s", fmtCompact(cnIPs), fmtCompact(ovIPs)),
 		LatencyMs: ms,
 	}
+}
+
+type DNSLeakResolver struct {
+	Source string `json:"source"`
+	IP     string `json:"ip,omitempty"`
+	ECS    string `json:"ecs,omitempty"`
+	IsCN   bool   `json:"is_cn"`
+	ISP    string `json:"isp,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+type DNSLeakReport struct {
+	OK         bool              `json:"ok"`
+	Leaked     bool              `json:"leaked"`
+	Status     string            `json:"status"` // "clean" | "leak" | "warn"
+	Verdict    string            `json:"verdict"`
+	Summary    string            `json:"summary"`
+	Resolvers  []DNSLeakResolver `json:"resolvers"`
+	Protection map[string]any    `json:"protection"`
+	DurationMs int64             `json:"duration_ms"`
+}
+
+var (
+	cnGeoIPCacheMu    sync.Mutex
+	cnGeoIPCacheMtime time.Time
+	cnGeoIPNets       []*net.IPNet
+)
+
+func loadCNGeoIPNetsCached() []*net.IPNet {
+	p := filepath.Join(mosdnsRulesDir, "geoip_cn.txt")
+	fi, err := os.Stat(p)
+	if err != nil {
+		return nil
+	}
+	cnGeoIPCacheMu.Lock()
+	defer cnGeoIPCacheMu.Unlock()
+	if len(cnGeoIPNets) > 0 && fi.ModTime().Equal(cnGeoIPCacheMtime) {
+		return cnGeoIPNets
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return cnGeoIPNets
+	}
+	var nets []*net.IPNet
+	for _, line := range strings.Split(string(b), "\n") {
+		s := strings.TrimSpace(line)
+		if s == "" || strings.HasPrefix(s, "#") {
+			continue
+		}
+		if _, ipn, err := net.ParseCIDR(s); err == nil && ipn != nil {
+			nets = append(nets, ipn)
+		}
+	}
+	cnGeoIPNets = nets
+	cnGeoIPCacheMtime = fi.ModTime()
+	return cnGeoIPNets
+}
+
+func isCNIPInNets(ipStr string, nets []*net.IPNet) bool {
+	clean := strings.TrimSpace(ipStr)
+	if idx := strings.Index(clean, "/"); idx > 0 {
+		clean = clean[:idx]
+	}
+	ip := net.ParseIP(clean)
+	if ip == nil {
+		return false
+	}
+	for _, n := range nets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func isCNIPOffline(ipStr string) bool {
+	return isCNIPInNets(ipStr, loadCNGeoIPNetsCached())
+}
+
+func localDNSLookupTXT(host string, timeout time.Duration) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	r := &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			d := net.Dialer{Timeout: timeout}
+			return d.DialContext(ctx, "udp", "127.0.0.1:53")
+		},
+	}
+	return r.LookupTXT(ctx, host)
+}
+
+func parseDNSLeakTXT(source string, txts []string) (ip, ecs string) {
+	for _, raw := range txts {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if source == "Akamai" {
+			// Format from whoami.ds.akahelp.net: "ns" "172.64.212.61" / "ecs" "45.129.8.0/24/24"
+			fields := strings.Fields(strings.ReplaceAll(s, "\"", " "))
+			if len(fields) >= 2 {
+				k := strings.ToLower(fields[0])
+				v := fields[1]
+				if k == "ns" && net.ParseIP(v) != nil {
+					ip = v
+				} else if k == "ecs" {
+					// Trim trailing /scope if formatted as a.b.c.d/24/24
+					parts := strings.Split(v, "/")
+					if len(parts) >= 2 && net.ParseIP(parts[0]) != nil {
+						ecs = parts[0] + "/" + parts[1]
+					} else if net.ParseIP(v) != nil {
+						ecs = v
+					}
+				} else if k == "ip" && ip == "" && net.ParseIP(v) != nil {
+					ip = v
+				}
+			}
+			continue
+		}
+		// Google o-o.myaddr.l.google.com returns bare IP string or "edns0-client-subnet a.b.c.d/24"
+		if strings.HasPrefix(strings.ToLower(s), "edns0-client-subnet ") {
+			ecs = strings.TrimSpace(strings.TrimPrefix(s, "edns0-client-subnet "))
+		} else if parsed := net.ParseIP(strings.Trim(s, "\"")); parsed != nil && ip == "" {
+			ip = parsed.String()
+		}
+	}
+	return ip, ecs
+}
+
+func runDNSLeakTest() DNSLeakReport {
+	t0 := time.Now()
+	type probeDef struct {
+		source string
+		host   string
+	}
+	probes := []probeDef{
+		{source: "Google", host: "o-o.myaddr.l.google.com"},
+		{source: "Akamai", host: "whoami.ds.akahelp.net"},
+	}
+	resolvers := make([]DNSLeakResolver, len(probes))
+	var wg sync.WaitGroup
+	for i, pr := range probes {
+		i, pr := i, pr
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			txts, err := localDNSLookupTXT(pr.host, 4*time.Second)
+			if err != nil {
+				resolvers[i] = DNSLeakResolver{Source: pr.source, Error: err.Error()}
+				return
+			}
+			ip, ecs := parseDNSLeakTXT(pr.source, txts)
+			isCN := false
+			if ip != "" && isCNIPOffline(ip) {
+				isCN = true
+			}
+			if ecs != "" && isCNIPOffline(ecs) {
+				isCN = true
+			}
+			isp := ""
+			if ip != "" {
+				isp = lookupIPISPCached(ip)
+			}
+			resolvers[i] = DNSLeakResolver{
+				Source: pr.source,
+				IP:     ip,
+				ECS:    ecs,
+				IsCN:   isCN,
+				ISP:    isp,
+			}
+		}()
+	}
+	wg.Wait()
+
+	cfg := loadMosDNSConfig()
+	encForeign := false
+	for _, u := range cfg.ForeignUpstreams {
+		if u.Enabled && (strings.HasPrefix(u.Addr, "https://") || strings.HasPrefix(u.Addr, "tls://") || u.UseProxy) {
+			encForeign = true
+			break
+		}
+	}
+	prot := map[string]any{
+		"mode":              cfg.Mode,
+		"encrypted_foreign": encForeign,
+		"block_svcb":        cfg.BlockSpecialQTypes,
+		"ipv6_policy":       cfg.IPv6Policy,
+	}
+
+	okProbes := 0
+	leaked := false
+	var exitIPs []string
+	var leakIPs []string
+	var ecsList []string
+	for _, r := range resolvers {
+		if r.IP != "" {
+			okProbes++
+			exitIPs = append(exitIPs, r.IP)
+		}
+		if r.ECS != "" {
+			ecsList = append(ecsList, r.ECS)
+		}
+		if r.IsCN {
+			leaked = true
+			if r.IP != "" {
+				leakIPs = append(leakIPs, r.IP)
+			} else if r.ECS != "" {
+				leakIPs = append(leakIPs, r.ECS)
+			}
+		}
+	}
+
+	status := "clean"
+	verdict := "零 DNS 泄漏"
+	summary := ""
+	if leaked {
+		status = "leak"
+		verdict = "检测到 DNS 泄漏"
+		summary = fmt.Sprintf("海外查询经由国内出口 (%s)，请检查海外上游是否启用加密 DoH/代理或主路由 53 劫持", strings.Join(leakIPs, ", "))
+	} else if okProbes == 0 {
+		status = "warn"
+		verdict = "探测超时"
+		summary = "无法通过 127.0.0.1:53 完成 Google/Akamai 权威出口回显，请检查海外 DNS 上游连通性"
+	} else {
+		summary = fmt.Sprintf("海外递归出口 %s（非国内 IP）", exitIPs[0])
+		if len(ecsList) > 0 {
+			summary += " · ECS " + ecsList[0]
+		}
+	}
+
+	return DNSLeakReport{
+		OK:         true,
+		Leaked:     leaked,
+		Status:     status,
+		Verdict:    verdict,
+		Summary:    summary,
+		Resolvers:  resolvers,
+		Protection: prot,
+		DurationMs: time.Since(t0).Milliseconds(),
+	}
+}
+
+func doctorCheckDNSLeak() DoctorCheckItem {
+	rep := runDNSLeakTest()
+	st := "ok"
+	if rep.Status == "leak" {
+		st = "error"
+	} else if rep.Status == "warn" {
+		st = "warn"
+	}
+	var detailParts []string
+	for _, r := range rep.Resolvers {
+		if r.IP != "" {
+			tag := r.Source + " " + r.IP
+			if r.ECS != "" {
+				tag += " (ECS " + r.ECS + ")"
+			}
+			detailParts = append(detailParts, tag)
+		}
+	}
+	return DoctorCheckItem{
+		ID:        "dns_leak",
+		Name:      "DNS 泄漏检测",
+		Category:  "DNS",
+		Status:    st,
+		Summary:   rep.Verdict + " · " + rep.Summary,
+		Detail:    strings.Join(detailParts, " · "),
+		LatencyMs: rep.DurationMs,
+	}
+}
+
+func handleDNSLeakTest(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, runDNSLeakTest())
 }
 
 func doctorCheckFakeIPAndIPv6() DoctorCheckItem {
@@ -546,6 +821,7 @@ func runNetworkDoctor() DoctorReport {
 		doctorCheckCoreServices,
 		doctorCheckEgressRoute,
 		doctorCheckDNSSplit,
+		doctorCheckDNSLeak,
 		doctorCheckFakeIPAndIPv6,
 		doctorCheckNetOpt,
 		doctorCheckProxyNodes,
