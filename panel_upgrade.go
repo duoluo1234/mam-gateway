@@ -167,7 +167,9 @@ func unpackPanelBinary(src io.Reader, dstPath string) error {
 			if terr == io.EOF || terr != nil {
 				break
 			}
-			if hdr.Typeflag == tar.TypeReg && filepath.Base(hdr.Name) == "mam-panel" {
+			cleanName := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(hdr.Name)), "./")
+			isPanelBin := cleanName == "mam-panel" || cleanName == "bin/mam-panel" || strings.HasSuffix(cleanName, "/bin/mam-panel")
+			if hdr.Typeflag == tar.TypeReg && isPanelBin {
 				binBytes, err = io.ReadAll(io.LimitReader(tr, 80*1024*1024))
 				if err != nil {
 					return err

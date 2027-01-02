@@ -56,7 +56,7 @@ cp -p docker/mihomo-default.yaml "$STAGE/docker/mihomo-default.yaml"
 cp -p docker/Dockerfile docker/docker-compose.yml docker/entrypoint.sh docker/systemctl docker/journalctl "$STAGE/docker/"
 mkdir -p "$STAGE/procd/init.d"
 cp -p procd/mam-systemctl procd/mam-journalctl procd/mam-adaptive-guard "$STAGE/procd/"
-cp -p procd/init.d/mosdns procd/init.d/mihomo procd/init.d/sing-box procd/init.d/mam-ecmp procd/init.d/mam-panel "$STAGE/procd/init.d/"
+cp -p procd/init.d/mosdns.init procd/init.d/mihomo.init procd/init.d/sing-box.init procd/init.d/mam-ecmp.init procd/init.d/mam-panel.init "$STAGE/procd/init.d/"
 cp -p LICENSE README.md THIRD_PARTY_NOTICES.md cores.lock "$STAGE/"
 
 echo ">>> [4/5] 生成全平台通用 install.sh (支持 LXC / VM / 物理机 / systemd)..."
@@ -556,8 +556,10 @@ elif [[ "$INIT_SYSTEM" == "procd" ]]; then
   echo "    OpenWrt procd：写入 init.d 五服务 + systemctl/journalctl 兼容层..."
   mkdir -p /var/log/mam /usr/local/bin
   for svc in mosdns mihomo sing-box mam-ecmp mam-panel; do
+    src_init="$DIR/procd/init.d/${svc}.init"
+    [[ -f "$src_init" ]] || src_init="$DIR/procd/init.d/${svc}"
     sed -e "s/__MAM_PORT__/${MAM_PORT}/g" -e "s/__MOSDNS_API_PORT__/9099/g" -e "s/__MIHOMO_API_PORT__/9090/g" \
-      "$DIR/procd/init.d/${svc}" > "/etc/init.d/${svc}"
+      "$src_init" > "/etc/init.d/${svc}"
     chmod 0755 "/etc/init.d/${svc}"
   done
   cp -f "$DIR/procd/mam-adaptive-guard" /usr/local/bin/mam-adaptive-guard && chmod 0755 /usr/local/bin/mam-adaptive-guard

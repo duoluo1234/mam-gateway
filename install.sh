@@ -1294,10 +1294,12 @@ elif [[ "$INIT_SYSTEM" == "procd" ]]; then
   fi
   mkdir -p /var/log/mam /usr/local/bin
   for svc in mosdns mihomo sing-box mam-ecmp mam-panel; do
+    src_init="${PKG_TOP}/procd/init.d/${svc}.init"
+    [[ -f "$src_init" ]] || src_init="${PKG_TOP}/procd/init.d/${svc}"
     sed -e "s/__MAM_PORT__/${MAM_PORT}/g" \
         -e "s/__MOSDNS_API_PORT__/${MOSDNS_API_PORT}/g" \
         -e "s/__MIHOMO_API_PORT__/${MIHOMO_API_PORT}/g" \
-        "${PKG_TOP}/procd/init.d/${svc}" > "/etc/init.d/${svc}"
+        "$src_init" > "/etc/init.d/${svc}"
     chmod 0755 "/etc/init.d/${svc}"
   done
   install_bin "${PKG_TOP}/procd/mam-adaptive-guard" /usr/local/bin/mam-adaptive-guard
